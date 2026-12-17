@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="assets/app-icon.png" alt="Meuxe icon" width="112" />
+  <img src="assets/app-icon.png" alt="Asuna icon" width="112" />
 </p>
 
-<h1 align="center">Meuxe</h1>
+<h1 align="center">Asuna</h1>
 
 <p align="center">
-  A companion that lives on your desktop. Remembers you, talks back, and stays on your machine.
+  An AI companion that lives on your desktop. Remembers you, talks back, controls your Windows PC, and stays on your machine.
 </p>
 
 <p align="center">
@@ -14,178 +14,78 @@
   <a href="https://v2.tauri.app/"><img alt="Built with Tauri 2" src="https://img.shields.io/badge/built%20with-Tauri%202-24C8DB.svg"></a>
 </p>
 
-> [!WARNING]
-> **Early development.** Meuxe is actively changing. Expect rough edges, breaking config/API changes, and incomplete features. Feedback and issues are welcome - production use is at your own risk.
-
 <p align="center">
-  <a href="docs/DIRECTION.md">Direction</a> · <a href="docs/ROADMAP.md">Roadmap</a> · <a href="docs/DESIGN.md">Design</a> · <a href="docs/acp-agents.md">Agents</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="https://meet447.github.io/Meuxe/">Site</a>
+  <a href="docs/DIRECTION.md">Direction</a> · <a href="docs/ROADMAP.md">Roadmap</a> · <a href="docs/DESIGN.md">Design</a> · <a href="docs/acp-agents.md">Agents</a> · <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-<p align="center">
-  <img src="assets/screenshot-app.png" alt="Meuxe main window: companion on stage with the conversation panel open" width="880" />
-</p>
+## What is Asuna
 
-## What is Meuxe
-
-Meuxe is a character on your screen who remembers past conversations, speaks with a voice, and reacts with expressions. Everything about the relationship (memory, persona, mood) is stored locally on your machine. Chat is powered by a coding agent you already have installed (Claude Code, Codex, OpenCode, or any [ACP](https://agentclientprotocol.com) agent). Optional cloud voices only if you turn them on.
+Asuna is a local-first AI companion on your screen who remembers past conversations, speaks with a voice, reacts with Live2D & 3D VRM expressions, and can control your Windows laptop. Everything about the relationship (memory, persona, mood) is stored locally on your machine. Desktop chat is powered by an [ACP](https://agentclientprotocol.com) coding/system agent (`opencode`, `claude-agent-acp`, `codex-acp`, or any custom ACP agent), and standalone mobile builds use your configured LLM API directly.
 
 ## Highlights
 
-- **Remembers you.** Your companion writes down what matters as you talk: facts about you, moments you shared, and how they feel about you. Moods have a cause and stick around until you actually address them. They notice when you have been gone.
-- **Your agent, your choice.** Chat runs through the CLI agent you install and select; Meuxe is the Agent Client Protocol client, not a locked-in model API.
-- **Expressive avatars.** Live2D and VRM characters with lip sync, expression tags parsed from agent replies, and framing controls on stage.
-- **Voice in and out.** Your companion speaks aloud with live captions, and listens through your microphone with optional on-device Whisper transcription.
-- **Mini mode.** A transparent desktop widget with hover-to-reveal chat, size presets, and expand to the full app.
-- **Keyboard shortcuts.** Toggle mini mode, focus chat, and control the mic without reaching for the mouse.
+- **Full Windows laptop control.** Open and close apps (searches `PATH`, Start Menu, and Store apps), minimize/maximize/snap windows, search inside apps, type or send hotkeys, play music online (YouTube, YouTube Music, Spotify), control media/volume keys, search and organize files, and run coding/git/terminal tasks.
+- **Remembers you.** Asuna writes down what matters as you talk: facts about you, moments you shared, and how she feels about you. Moods have a cause and stick around until addressed.
+- **Expressive avatars.** Live2D and 3D VRM characters with lip sync, expression tags, framing controls, and **custom Live2D / VRM model import** (click **+** / **Add Character → Pick their look → Import Live2D / Import VRM**).
+- **Voice in and out.** Asuna speaks aloud with live captions (built-in Asuna TTS, system voice, ElevenLabs, or OpenAI), and listens through your microphone with optional on-device Whisper transcription.
+- **Mini mode.** A transparent always-on-top desktop widget with hover-to-reveal chat, size presets, and expand to the full app.
 - **Local-first privacy.** Memories, persona, sessions, and relationship state stay on your machine.
-- **Characters as files.** Layered companion profiles as editable `.yaml` and `.md` files (`soul.md`, `style.md`, `rules.md`, and more).
-
-## Screenshots
-
-<p align="center">
-  <img src="assets/screenshot-onboarding.png" alt="Meuxe onboarding: the first step of the guided setup" width="880" />
-</p>
-
-<p align="center"><em>First launch: a short guided setup for you, your companion, their voice, and the agent behind them.</em></p>
 
 ## Install
 
-Pre-built binaries are on [GitHub Releases](https://github.com/meet447/Meuxe/releases). This first release is a **prerelease** for **macOS 11+ (Apple Silicon)** and **Linux** (`.deb` for Ubuntu 22.04+ and AppImage). Intel Macs and Windows are not built yet.
+Pre-built Windows installers (`Asuna_*_x64-setup.exe` and `Asuna_*_x64_en-US.msi`) are on [GitHub Releases](https://github.com/IZUMI7764/Asuna/releases).
 
-### macOS (Apple Silicon)
+### Windows
 
-Builds are **not signed or notarized**, so Gatekeeper treats the download as quarantined. macOS may say the developer cannot be verified, or that the app is damaged.
+1. Download `Asuna_0.1.6_x64-setup.exe` (or `.msi`) from [Releases](https://github.com/IZUMI7764/Asuna/releases).
+2. Run the installer and launch **Asuna**.
+3. First launch walks you through setting up your profile, Asuna's look/voice, and picking an ACP agent (`OpenCode`, `Claude Code`, `Codex`, or `Custom`).
+4. In **Settings → Agent**, enable **Allow automatically** under Tool permissions if you want Asuna to control apps, windows, music, and files without asking confirmation on every step.
 
-1. Download the `.dmg` from [Releases](https://github.com/meet447/Meuxe/releases).
-2. Open it and drag **Meuxe** into **Applications**.
-3. Clear the quarantine flag (required once):
+### Custom Live2D & VRM Models
 
-```bash
-xattr -c /Applications/Meuxe.app
-```
-
-4. Open Meuxe from Applications or Spotlight.
-
-If you skip step 3, right-click the app → **Open** sometimes works, but the `xattr` command is the reliable fix.
-
-### Linux
-
-**Debian / Ubuntu (`.deb`)** — also pulls WebKitGTK 4.1 and AppIndicator:
-
-```bash
-sudo apt install ./Meuxe_*.deb
-```
-
-**AppImage** (some distros need FUSE):
-
-```bash
-chmod +x Meuxe_*.AppImage
-./Meuxe_*.AppImage
-```
-
-### After install
-
-First launch walks you through you, your companion, voice, and an assistant. **Chat will not start without an ACP agent** (see [Pick an agent](#pick-an-agent)).
-
-The first time you use the microphone, Meuxe downloads a ~75 MB speech model into app data (`models/whisper/ggml-tiny.bin`). After that, transcription stays on this computer.
-
-To hack on Meuxe instead of installing a release, see [Build from source](#build-from-source).
-
-### Pick an agent
-
-First launch walks you through choosing an agent, and you can change it later in Settings → Agent. Meuxe does not ship its own model: every message goes to the agent you pick, over ACP.
-
-| Preset | Typical install |
-|--------|-------------------|
-| **OpenCode** | `opencode` CLI (`npm i -g opencode-ai`), launched as `opencode acp` |
-| **Claude Code** | `npm i -g @agentclientprotocol/claude-agent-acp` (binary `claude-agent-acp`) |
-| **Codex** | `npm i -g @agentclientprotocol/codex-acp` (binary `codex-acp`) |
-| **Custom** | Any ACP agent: set command and args (or a full path) in Settings |
-
-## How it works
-
-Meuxe is an [Agent Client Protocol](https://agentclientprotocol.com) client. Before each turn it writes persona, memory, and relationship context into `companion-home/` in the app data directory and uses that tree as the agent's working directory. See [`docs/companion-home.md`](docs/companion-home.md) and [`docs/acp-agents.md`](docs/acp-agents.md) for details.
-
-For voice, Meuxe TTS is the default (free, no API key). You can switch to this computer’s system speech, or add ElevenLabs and OpenAI in Settings → Voice. Microphone input uses on-device Whisper after a one-time model download.
+You can import your own Live2D (`.model3.json` folder) or `.vrm` models directly in Asuna:
+1. Open the character switcher and click **Add Character**.
+2. On **Step 2 (Pick their look)**, click **Import Live2D** (select the folder containing `.model3.json`) or **Import VRM** (select a `.vrm` file).
+3. Your imported model is copied into Asuna's local `models/` directory and ready to use immediately.
 
 ## Development
 
-### Build from source
+### Build from source (Windows)
 
-- **Node.js** 22 (see [`.nvmrc`](.nvmrc))
-- **Rust** 1.88.0 with **Cargo** (pinned in [`rust-toolchain.toml`](rust-toolchain.toml); see [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for OS-specific packages)
-- **Linux:** WebKitGTK and related dev packages (the same set [used in CI](.github/actions/setup-desktop-build/action.yml) is a good reference)
-- **An ACP agent** for chat (see [Pick an agent](#pick-an-agent))
-- Network access during `npm run build` / `npm run tauri dev` to fetch Live2D Cubism Core (not committed; see `scripts/fetch-cubism-core.mjs`)
+- **Node.js** 22+
+- **Rust** 1.88.0 (`rust-toolchain.toml`)
+- **Visual Studio 2022 Build Tools** (Desktop development with C++ / MSVC)
+- **CMake** and **LLVM** (`libclang.dll` for `whisper-rs-sys`)
 
-```bash
-git clone https://github.com/meet447/Meuxe.git
-cd Meuxe
+```powershell
+git clone https://github.com/IZUMI7764/Asuna.git
+cd Asuna
 npm ci
-npm run tauri dev
+npm run tauri dev      # development mode
+npm run tauri build    # production executable + NSIS/MSI installers
 ```
 
-```bash
-npm run tauri build  # production desktop bundle
-npm run dev          # Vite frontend only (without Tauri shell)
-npm test             # Vitest unit tests
-npm run build        # typecheck + production frontend build
-npm run icons        # regenerate app icons from src-tauri/icons/source/icon.svg
-```
+### Android (Standalone)
 
-### Rust (Linux)
+Asuna includes mobile target gating (`#[cfg(not(any(target_os = "android", target_os = "ios")))]`) and a standalone OpenAI-compatible LLM chat runner for Android. With Android Studio's **SDK Command-line Tools** and **NDK (Side by side)** installed:
 
-`whisper-rs-sys` needs CMake and g++. On Linux, link against GCC's `libstdc++`:
-
-```bash
-export CC=gcc CXX=g++
-gcc_dir=$(dirname "$(gcc -print-file-name=libstdc++.so)")
-export RUSTFLAGS="-C link-arg=-L${gcc_dir}"
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+```powershell
+npx tauri android init
+npx tauri android build
 ```
 
 ### Project structure
 
 ```text
-Meuxe/
+Asuna/
 ├── src/                 # React (Vite) frontend
-├── src-tauri/           # Tauri shell, ACP client, Rust commands
-├── crates/meuxe-core/   # Shared Rust logic (persona, memory, sessions, TTS)
+├── src-tauri/           # Tauri 2 shell, ACP client, Windows control toolkit, Rust commands
+├── crates/meuxe-core/   # Shared Rust logic (persona, memory, sessions, characters, TTS)
 ├── characters/          # Local companion profiles
 ├── models/              # Live2D and VRM assets
-├── data/                # Local session and memory data (created at runtime)
-├── scripts/             # Build and asset helpers
 └── docs/                # Product docs and architecture notes
 ```
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how we handle issues, pull requests, and code review.
-
-## Migrating from MeuxCompanion
-
-The desktop app identifier is now `com.meuxe.app` (product name **Meuxe**). Local data no longer lives under `com.meuxcompanion.app`.
-
-Quit both apps, then copy the old app data directory into the new path (replace, do not merge piecemeal):
-
-| OS | Old → new |
-|----|-----------|
-| macOS | `~/Library/Application Support/com.meuxcompanion.app` → `~/Library/Application Support/com.meuxe.app` |
-| Linux | `~/.local/share/com.meuxcompanion.app` → `~/.local/share/com.meuxe.app` |
-
-Copy `config.json`, `data/`, `characters/`, `models/`, and `companion-home/` if they exist.
-
-## Releases
-
-Tagged releases are built with [GitHub Actions](.github/workflows/release.yml). Maintainers publish draft GitHub Releases from CI artifacts when ready.
-
-## Contributing
-
-We welcome issues and pull requests. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) before participating.
-
-## Security
-
-If you discover a security vulnerability in **this repository**, please follow [SECURITY.md](SECURITY.md) so we can address it responsibly.
 
 ## License
 
