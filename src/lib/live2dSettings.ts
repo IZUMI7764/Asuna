@@ -70,6 +70,17 @@ export function dirnamePath(filePath: string): string {
 
 export function joinDir(dir: string, relative: string): string {
   const base = dir.replace(/\\/g, "/").replace(/\/+$/, "");
-  const rel = relative.replace(/\\/g, "/").replace(/^\/+/, "");
-  return `${base}/${rel}`;
+  const parts = `${base}/${relative.replace(/\\/g, "/")}`.split("/");
+  const normalized: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part === "" && i > 0) continue;
+    if (part === ".") continue;
+    if (part === ".." && normalized.length > 0 && normalized[normalized.length - 1] !== "..") {
+      normalized.pop();
+      continue;
+    }
+    normalized.push(part);
+  }
+  return normalized.join("/");
 }

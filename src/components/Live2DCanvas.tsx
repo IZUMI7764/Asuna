@@ -81,7 +81,13 @@ export const Live2DCanvas = memo(function Live2DCanvas({
       })
       .catch((err) => {
         if (cancelled) return;
-        const message = err instanceof Error ? err.message : String(err);
+        let message = err instanceof Error ? err.message : String(err);
+        const netErr = err as { url?: string; status?: number } | null;
+        if (netErr && (netErr.url || typeof netErr.status === "number")) {
+          const statusPart = typeof netErr.status === "number" ? ` (status ${netErr.status})` : "";
+          const urlPart = netErr.url ? ` [${netErr.url}]` : "";
+          message = `${message}${statusPart}${urlPart}`;
+        }
         setLoadError(message);
       })
       .finally(() => {
