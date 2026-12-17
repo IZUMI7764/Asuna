@@ -4,7 +4,7 @@ param(
         "list-windows", "window", "snap", "open", "search", "organize",
         "media", "hotkey", "type", "search-in-app", "play-music",
         "mouse", "ui-find", "ui-click", "list-apps", "uninstall", "automate",
-        "power", "install", "file", "system"
+        "power", "install", "file", "system", "ensure-app"
     )]
     [string]$Command,
 
@@ -43,6 +43,21 @@ public static class MeuxeWin32 {
 
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    [DllImport("user32.dll")]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
 
     [DllImport("user32.dll")]
     public static extern bool IsIconic(IntPtr hWnd);
@@ -106,19 +121,158 @@ function Find-MatchingProcesses([string]$Pattern) {
         $_.ProcessName -like "*$needle*" -or $_.MainWindowTitle -like "*$needle*"
     })
     if ($matches.Count -eq 0) {
+        # Retry with any process having a MainWindowHandle (even if title was momentarily empty)
+        $matches = @(Get-Process | Where-Object {
+            $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.ProcessName -like "*$needle*"
+        })
+    }
+    if ($matches.Count -eq 0) {
         throw "No open window matched '$needle'."
     }
     return $matches
 }
 
-function Focus-TargetWindow([string]$Pattern) {
-    $proc = (Find-MatchingProcesses $Pattern)[0]
-    $hwnd = $proc.MainWindowHandle
-    if ([MeuxeWin32]::IsIconic($hwnd)) {
-        [void][MeuxeWin32]::ShowWindow($hwnd, 9)
+function Force-ForegroundWindow([IntPtr]$Hwnd) {
+    if ([MeuxeWin32]::IsIconic($Hwnd)) {
+        [void][MeuxeWin32]::ShowWindow($Hwnd, 9)
+        Start-Sleep -Milliseconds 120
     }
-    [void][MeuxeWin32]::SetForegroundWindow($hwnd)
-    Start-Sleep -Milliseconds 180
+    $fg = [MeuxeWin32]::GetForegroundWindow()
+    $dummyPid = [uint32]0
+    $fgThread = if ($fg -ne [IntPtr]::Zero) { [MeuxeWin32]::GetWindowThreadProcessId($fg, [ref]$dummyPid) } else { [uint32]0 }
+    $curThread = [MeuxeWin32]::GetCurrentThreadId()
+    $attached = $false
+    if ($fgThread -ne 0 -and $fgThread -ne $curThread) {
+        $attached = [MeuxeWin32]::AttachThreadInput($curThread, $fgThread, $true)
+    }
+    try {
+        [MeuxeWin32]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
+        [MeuxeWin32]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+        [void][MeuxeWin32]::BringWindowToTop($Hwnd)
+        [void][MeuxeWin32]::ShowWindow($Hwnd, 5)
+        [void][MeuxeWin32]::SetForegroundWindow($Hwnd)
+    } finally {
+        if ($attached) {
+            [void][MeuxeWin32]::AttachThreadInput($curThread, $fgThread, $false)
+        }
+    }
+}
+
+function Click-TaskbarIcon([string]$Pattern) {
+    try {
+        $taskbar = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst(
+            [System.Windows.Automation.TreeScope]::Children,
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ClassNameProperty, "Shell_TrayWnd"
+            ))
+        )
+        if (-not $taskbar) { return $false }
+        $buttons = $taskbar.FindAll(
+            [System.Windows.Automation.TreeScope]::Descendants,
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Button
+            ))
+        )
+        foreach ($btn in $buttons) {
+            $name = $btn.Current.Name
+            if ($name -and $name -like "*$Pattern*") {
+                $rect = $btn.Current.BoundingRectangle
+                if (-not $rect.IsEmpty -and $rect.Width -gt 0) {
+                    $cx = [int]($rect.Left + $rect.Width / 2)
+                    $cy = [int]($rect.Top + $rect.Height / 2)
+                    [void](Invoke-MouseAction "click" $cx $cy -1 -1 0)
+                    Start-Sleep -Milliseconds 250
+                    return $true
+                }
+            }
+        }
+    } catch { }
+    return $false
+}
+
+function Resolve-AppExecutable([string]$Name) {
+    $trimmed = $Name.Trim()
+    if ((Test-Path $trimmed) -or ($trimmed -match '^https?://') -or ($trimmed -match '^[a-zA-Z]+:')) {
+        return @{ target = $trimmed; method = "direct" }
+    }
+    if (Get-Command $trimmed -ErrorAction SilentlyContinue) {
+        return @{ target = $trimmed; method = "path" }
+    }
+    # Check Windows Registry App Paths (finds brave.exe, chrome.exe, msedge.exe, etc.)
+    foreach ($root in @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\*", "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\*")) {
+        $hit = Get-ItemProperty $root -ErrorAction SilentlyContinue | Where-Object {
+            $_.PSChildName -like "*$trimmed*"
+        } | Select-Object -First 1
+        if ($hit -and $hit.'(default)' -and (Test-Path $hit.'(default)')) {
+            return @{ target = $hit.'(default)'; method = "app-paths" }
+        }
+    }
+    $shortcut = Resolve-StartMenuApp $trimmed
+    if ($shortcut) {
+        return @{ target = $shortcut; method = "start-menu" }
+    }
+    # Check common install locations (Program Files & LocalAppData)
+    $commonDirs = @(
+        "$env:ProgramFiles",
+        "${env:ProgramFiles(x86)}",
+        "$env:LOCALAPPDATA",
+        "$env:LOCALAPPDATA\Programs"
+    )
+    foreach ($dir in $commonDirs) {
+        if (Test-Path $dir) {
+            $exe = Get-ChildItem -Path $dir -Filter "*$trimmed*.exe" -Recurse -Depth 3 -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -notmatch 'unins|update|crash|helper|setup' } |
+                Select-Object -First 1
+            if ($exe) {
+                return @{ target = $exe.FullName; method = "program-scan" }
+            }
+        }
+    }
+    $storeApp = Get-StartApps | Where-Object { $_.Name -like "*$trimmed*" } | Select-Object -First 1
+    if ($storeApp) {
+        return @{ target = "shell:AppsFolder\$($storeApp.AppID)"; method = "uwp" }
+    }
+    return $null
+}
+
+function Focus-TargetWindow([string]$Pattern) {
+    $proc = $null
+    try {
+        $proc = (Find-MatchingProcesses $Pattern)[0]
+    } catch {
+        # If not found among open windows, try clicking its taskbar icon first
+        if (Click-TaskbarIcon $Pattern) {
+            Start-Sleep -Milliseconds 300
+            $proc = (Find-MatchingProcesses $Pattern)[0]
+        } else {
+            # Auto-launch app if installed, wait for window, and focus it
+            $resolved = Resolve-AppExecutable $Pattern
+            if ($resolved) {
+                Start-Process -FilePath $resolved.target
+                for ($w = 0; $w -lt 20; $w++) {
+                    Start-Sleep -Milliseconds 250
+                    $found = @(Get-WindowProcesses | Where-Object {
+                        $_.ProcessName -like "*$Pattern*" -or $_.MainWindowTitle -like "*$Pattern*"
+                    })
+                    if ($found.Count -gt 0) {
+                        $proc = $found[0]
+                        break
+                    }
+                }
+            }
+            if (-not $proc) { throw "Could not find or launch '$Pattern'." }
+        }
+    }
+    $hwnd = $proc.MainWindowHandle
+    Force-ForegroundWindow $hwnd
+    Start-Sleep -Milliseconds 150
+    # Verify it actually came to foreground; if Windows blocked it, click its taskbar icon
+    if ([MeuxeWin32]::GetForegroundWindow() -ne $hwnd) {
+        [void](Click-TaskbarIcon $Pattern)
+        Force-ForegroundWindow $hwnd
+        Start-Sleep -Milliseconds 150
+    }
     return $proc
 }
 
@@ -357,31 +511,27 @@ switch ($Command) {
         if ([string]::IsNullOrWhiteSpace($Target)) {
             throw "Target is required."
         }
-        $trimmed = $Target.Trim()
-        if ((Test-Path $trimmed) -or ($trimmed -match '^https?://') -or ($trimmed -match '^[a-zA-Z]+:')) {
-            Start-Process -FilePath $trimmed
-            [PSCustomObject]@{ opened = $trimmed; method = "direct"; status = "launched" } | ConvertTo-Json -Depth 2
-            break
+        $resolved = Resolve-AppExecutable $Target
+        if ($resolved) {
+            Start-Process -FilePath $resolved.target
+            [PSCustomObject]@{ opened = $resolved.target; method = $resolved.method; status = "launched" } | ConvertTo-Json -Depth 2
+        } else {
+            Start-Process -FilePath $Target.Trim()
+            [PSCustomObject]@{ opened = $Target.Trim(); method = "fallback"; status = "launched" } | ConvertTo-Json -Depth 2
         }
-        if (Get-Command $trimmed -ErrorAction SilentlyContinue) {
-            Start-Process -FilePath $trimmed
-            [PSCustomObject]@{ opened = $trimmed; method = "path"; status = "launched" } | ConvertTo-Json -Depth 2
-            break
+    }
+
+    "ensure-app" {
+        if ([string]::IsNullOrWhiteSpace($Target)) {
+            throw "Target is required."
         }
-        $shortcut = Resolve-StartMenuApp $trimmed
-        if ($shortcut) {
-            Start-Process -FilePath $shortcut
-            [PSCustomObject]@{ opened = $shortcut; method = "start-menu"; status = "launched" } | ConvertTo-Json -Depth 2
-            break
-        }
-        $storeApp = Get-StartApps | Where-Object { $_.Name -like "*$trimmed*" } | Select-Object -First 1
-        if ($storeApp) {
-            Start-Process "shell:AppsFolder\$($storeApp.AppID)"
-            [PSCustomObject]@{ opened = $storeApp.Name; method = "uwp"; status = "launched" } | ConvertTo-Json -Depth 2
-            break
-        }
-        Start-Process -FilePath $trimmed
-        [PSCustomObject]@{ opened = $trimmed; method = "fallback"; status = "launched" } | ConvertTo-Json -Depth 2
+        $proc = Focus-TargetWindow $Target
+        [PSCustomObject]@{
+            pid     = $proc.Id
+            process = $proc.ProcessName
+            title   = $proc.MainWindowTitle
+            status  = "focused"
+        } | ConvertTo-Json -Depth 2
     }
 
     "mouse" {
@@ -481,16 +631,24 @@ switch ($Command) {
                     [void](Invoke-MouseAction "scroll" $sx $sy -1 -1 $amt)
                 }
                 "ui-click"   {
-                    $items = @(Find-UIElements ([string]$step.target) ([string]$step.query) 1)
+                    $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
+                    if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
+                    $items = @(Find-UIElements $stepTarget ([string]$step.query) 1)
                     if ($items.Count -eq 0) { throw "automate ui-click: '$($step.query)' not found" }
                     [void](Invoke-MouseAction "click" $items[0].x $items[0].y -1 -1 0)
                 }
                 "type"       {
+                    $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
+                    if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
                     $escaped = [System.Text.RegularExpressions.Regex]::Replace(([string]$step.text), '([+^%~(){}\[\]])', '{$1}')
                     [System.Windows.Forms.SendKeys]::SendWait($escaped)
                     if ($step.enter) { [System.Windows.Forms.SendKeys]::SendWait("{ENTER}") }
                 }
-                "hotkey"     { [System.Windows.Forms.SendKeys]::SendWait(([string]$step.keys)) }
+                "hotkey"     {
+                    $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
+                    if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
+                    [System.Windows.Forms.SendKeys]::SendWait(([string]$step.keys))
+                }
                 default      { throw "Unknown automate step op '$op'." }
             }
             $log += $op
