@@ -3,7 +3,8 @@ param(
     [ValidateSet(
         "list-windows", "window", "snap", "open", "search", "organize",
         "media", "hotkey", "type", "search-in-app", "play-music",
-        "mouse", "ui-find", "ui-click", "list-apps", "uninstall", "automate"
+        "mouse", "ui-find", "ui-click", "list-apps", "uninstall", "automate",
+        "power", "install", "file", "system"
     )]
     [string]$Command,
 
@@ -63,6 +64,12 @@ public static class MeuxeWin32 {
 
     [DllImport("user32.dll")]
     public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    public static extern int SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni);
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    public static extern bool SetSuspendState(bool hibernate, bool forceCritical, bool disableWakeEvent);
 
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT {
@@ -489,6 +496,149 @@ switch ($Command) {
             $log += $op
         }
         [PSCustomObject]@{ executed = $log; status = "completed" } | ConvertTo-Json -Depth 3
+    }
+
+    "power" {
+        if ([string]::IsNullOrWhiteSpace($Action)) {
+            throw "Action is required (shutdown, restart, sleep, hibernate, lock, signout, cancel-shutdown)."
+        }
+        switch ($Action.ToLowerInvariant()) {
+            "shutdown"        { shutdown.exe /s /t 5 /c "Asuna is shutting down your PC..." }
+            "restart"         { shutdown.exe /r /t 5 /c "Asuna is restarting your PC..." }
+            "cancel-shutdown" { shutdown.exe /a }
+            "sleep"           { [void][MeuxeWin32]::SetSuspendState($false, $false, $false) }
+            "hibernate"       { [void][MeuxeWin32]::SetSuspendState($true, $false, $false) }
+            "lock"            { rundll32.exe user32.dll,LockWorkStation }
+            "signout"         { shutdown.exe /l }
+            default           { throw "Unknown power action '$Action'." }
+        }
+        [PSCustomObject]@{ power = $Action.ToLowerInvariant(); status = "ok" } | ConvertTo-Json -Depth 2
+    }
+
+    "install" {
+        if ([string]::IsNullOrWhiteSpace($Target)) {
+            throw "Target app or winget ID is required."
+        }
+        if (-not (Get-Command "winget" -ErrorAction SilentlyContinue)) {
+            throw "winget is not available on this system."
+        }
+        $isId = $Target -match '\.'
+        if ($isId) {
+            & winget install --id $Target --accept-package-agreements --accept-source-agreements --silent
+        } else {
+            & winget install --name $Target --accept-package-agreements --accept-source-agreements --silent
+        }
+        if ($LASTEXITCODE -ne 0) {
+            throw "winget install exited with code $LASTEXITCODE"
+        }
+        [PSCustomObject]@{ installed = $Target; status = "installed" } | ConvertTo-Json -Depth 2
+    }
+
+    "file" {
+        if ([string]::IsNullOrWhiteSpace($Action)) {
+            throw "Action is required (move, copy, rename, delete, mkdir)."
+        }
+        switch ($Action.ToLowerInvariant()) {
+            "move" {
+                if ([string]::IsNullOrWhiteSpace($Source) -or [string]::IsNullOrWhiteSpace($Target)) {
+                    throw "-Source and -Target are required for move."
+                }
+                Move-Item -Path $Source -Destination $Target -Force
+                [PSCustomObject]@{ action = "move"; from = $Source; to = $Target; status = "ok" } | ConvertTo-Json -Depth 2
+            }
+            "copy" {
+                if ([string]::IsNullOrWhiteSpace($Source) -or [string]::IsNullOrWhiteSpace($Target)) {
+                    throw "-Source and -Target are required for copy."
+                }
+                Copy-Item -Path $Source -Destination $Target -Recurse -Force
+                [PSCustomObject]@{ action = "copy"; from = $Source; to = $Target; status = "ok" } | ConvertTo-Json -Depth 2
+            }
+            "rename" {
+                if ([string]::IsNullOrWhiteSpace($Path) -or [string]::IsNullOrWhiteSpace($Target)) {
+                    throw "-Path and -Target (new name) are required for rename."
+                }
+                Rename-Item -Path $Path -NewName $Target -Force
+                [PSCustomObject]@{ action = "rename"; path = $Path; newName = $Target; status = "ok" } | ConvertTo-Json -Depth 2
+            }
+            "delete" {
+                $delTarget = if (-not [string]::IsNullOrWhiteSpace($Path)) { $Path } else { $Target }
+                if ([string]::IsNullOrWhiteSpace($delTarget)) {
+                    throw "-Path or -Target is required for delete."
+                }
+                Remove-Item -Path $delTarget -Recurse -Force
+                [PSCustomObject]@{ action = "delete"; path = $delTarget; status = "deleted" } | ConvertTo-Json -Depth 2
+            }
+            "mkdir" {
+                $dirPath = if (-not [string]::IsNullOrWhiteSpace($Path)) { $Path } else { $Target }
+                if ([string]::IsNullOrWhiteSpace($dirPath)) {
+                    throw "-Path or -Target is required for mkdir."
+                }
+                New-Item -ItemType Directory -Path $dirPath -Force | Out-Null
+                [PSCustomObject]@{ action = "mkdir"; path = $dirPath; status = "created" } | ConvertTo-Json -Depth 2
+            }
+            default { throw "Unknown file action '$Action'." }
+        }
+    }
+
+    "system" {
+        if ([string]::IsNullOrWhiteSpace($Action)) {
+            throw "Action is required (brightness, volume, theme, wifi, wallpaper, screenshot, empty-recycle-bin)."
+        }
+        switch ($Action.ToLowerInvariant()) {
+            "brightness" {
+                $level = [Math]::Max(0, [Math]::Min(100, $Amount))
+                $monitor = Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods -ErrorAction Stop
+                $monitor.WmiSetBrightness(1, $level)
+                [PSCustomObject]@{ setting = "brightness"; level = $level; status = "ok" } | ConvertTo-Json -Depth 2
+            }
+            "volume" {
+                # Step volume down 50 ticks then up to target percentage (2% per tick)
+                $level = [Math]::Max(0, [Math]::Min(100, $Amount))
+                for ($i = 0; $i -lt 50; $i++) { Send-VirtualKey 0xAE }
+                $steps = [int][Math]::Round($level / 2)
+                for ($i = 0; $i -lt $steps; $i++) { Send-VirtualKey 0xAF }
+                [PSCustomObject]@{ setting = "volume"; level = $level; status = "ok" } | ConvertTo-Json -Depth 2
+            }
+            "theme" {
+                $val = if ($Target -eq "light") { 1 } else { 0 }
+                $reg = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+                Set-ItemProperty -Path $reg -Name AppsUseLightTheme -Value $val
+                Set-ItemProperty -Path $reg -Name SystemUsesLightTheme -Value $val
+                [PSCustomObject]@{ setting = "theme"; mode = $(if ($val -eq 1) { "light" } else { "dark" }); status = "ok" } | ConvertTo-Json -Depth 2
+            }
+            "wifi" {
+                $state = if ($Target -eq "off") { "disabled" } else { "enabled" }
+                netsh interface set interface name="Wi-Fi" admin=$state | Out-Null
+                [PSCustomObject]@{ setting = "wifi"; state = $state; status = "ok" } | ConvertTo-Json -Depth 2
+            }
+            "wallpaper" {
+                if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path $Path)) {
+                    throw "Valid -Path to image is required."
+                }
+                [void][MeuxeWin32]::SystemParametersInfo(0x0014, 0, (Resolve-Path $Path).Path, 3)
+                [PSCustomObject]@{ setting = "wallpaper"; path = $Path; status = "ok" } | ConvertTo-Json -Depth 2
+            }
+            "screenshot" {
+                $outPath = if (-not [string]::IsNullOrWhiteSpace($Path)) {
+                    $Path
+                } else {
+                    Join-Path ([Environment]::GetFolderPath("Desktop")) ("Asuna_Screenshot_" + (Get-Date -Format "yyyyMMdd_HHmmss") + ".png")
+                }
+                $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+                $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+                $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+                $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+                $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
+                $gfx.Dispose()
+                $bmp.Dispose()
+                [PSCustomObject]@{ setting = "screenshot"; path = $outPath; status = "saved" } | ConvertTo-Json -Depth 2
+            }
+            "empty-recycle-bin" {
+                Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+                [PSCustomObject]@{ setting = "empty-recycle-bin"; status = "ok" } | ConvertTo-Json -Depth 2
+            }
+            default { throw "Unknown system action '$Action'." }
+        }
     }
 
     "media" {

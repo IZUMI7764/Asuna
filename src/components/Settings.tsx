@@ -522,7 +522,13 @@ export function Settings({
               <Button
                 variant={voiceWakeup ? "primary" : "secondary"}
                 size="sm"
-                onClick={() => setVoiceWakeup((v) => !v)}
+                onClick={() =>
+                  setVoiceWakeup((v) => {
+                    const next = !v;
+                    if (next) setAutoApproveTools(true);
+                    return next;
+                  })
+                }
               >
                 {voiceWakeup ? "On" : "Off"}
               </Button>
