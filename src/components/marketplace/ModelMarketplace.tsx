@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { installMarketplaceModel } from "../../api/tauri";
+import { deleteModel, installMarketplaceModel } from "../../api/tauri";
 import {
   filterMarketplaceListings,
   isMarketplaceBrowseListing,
@@ -34,6 +34,7 @@ export interface ModelMarketplaceProps {
   onInstalled: (model: { id: string }) => void | Promise<void>;
   onImportLive2D?: () => void | Promise<void>;
   onImportVRM?: () => void | Promise<void>;
+  onDeleted?: (modelId: string) => void | Promise<void>;
   importing?: null | "live2d" | "vrm";
   compact?: boolean;
 }
@@ -86,16 +87,20 @@ function ListingCard({
   selected,
   compact,
   installing,
+  deleting,
   onSelect,
   onInstall,
+  onDelete,
   onGetModel,
 }: {
   listing: MarketplaceListingStatus;
   selected: boolean;
   compact?: boolean;
   installing: boolean;
+  deleting: boolean;
   onSelect: () => void;
   onInstall: () => void;
+  onDelete?: () => void;
   onGetModel: () => void;
 }) {
   const showUse = listing.installed || Boolean(listing.bundled);
@@ -173,6 +178,20 @@ function ListingCard({
               {selected ? "Selected" : "Use"}
             </Button>
           )}
+          {listing.installed && !listing.bundled && onDelete && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-clay-600 hover:bg-clay-50 hover:text-clay-700"
+              loading={deleting}
+              onClick={(event) => {
+                event.stopPropagation();
+                onDelete();
+              }}
+            >
+              Delete
+            </Button>
+          )}
           {showInstall && (
             <Button
               variant="primary"
@@ -214,12 +233,14 @@ export function ModelMarketplace({
   onInstalled,
   onImportLive2D,
   onImportVRM,
+  onDeleted,
   importing = null,
   compact = false,
 }: ModelMarketplaceProps) {
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | "live2d" | "vrm">("all");
   const [installingId, setInstallingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -242,6 +263,21 @@ export function ModelMarketplace({
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setInstallingId(null);
+    }
+  };
+
+  const handleDelete = async (listing: MarketplaceListingStatus) => {
+    setDeletingId(listing.id);
+    setError(null);
+    setNotice(null);
+    try {
+      await deleteModel(listing.id, listing.type);
+      await onDeleted?.(listing.id);
+      setNotice(`${listing.name} deleted.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -321,8 +357,10 @@ export function ModelMarketplace({
                 selected={selectedId === listing.id}
                 compact={compact}
                 installing={installingId === listing.id}
+                deleting={deletingId === listing.id}
                 onSelect={() => onSelect(listing.id)}
                 onInstall={() => handleInstall(listing)}
+                onDelete={() => void handleDelete(listing)}
                 onGetModel={() => {
                   if (listing.sourceUrl) openExternalUrl(listing.sourceUrl);
                 }}

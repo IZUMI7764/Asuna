@@ -467,8 +467,22 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
         if (!cubism) {
           throw new Error("Live2D Cubism Core did not load. Check /vendor/live2d/live2dcubismcore.min.js");
         }
-        const model = await Live2DModel.from(loadUrl, {
-          motionPreload: "IDLE" as any,
+        let timeoutId: number | undefined;
+        const model = await Promise.race([
+          Live2DModel.from(loadUrl, {
+            motionPreload: "IDLE" as any,
+          }),
+          new Promise<never>((_, reject) => {
+            timeoutId = window.setTimeout(() => {
+              reject(
+                new Error(
+                  "Timed out loading Live2D model (30s). The model textures may be too large or an asset failed to load.",
+                ),
+              );
+            }, 30_000);
+          }),
+        ]).finally(() => {
+          if (timeoutId !== undefined) window.clearTimeout(timeoutId);
         });
 
         if (generation !== loadGenerationRef.current) {

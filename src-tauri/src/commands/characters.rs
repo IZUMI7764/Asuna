@@ -263,6 +263,29 @@ pub async fn models_import_vrm_dialog(
     }
 }
 
+#[tauri::command]
+pub async fn models_delete(
+    state: State<'_, Arc<AppState>>,
+    model_id: String,
+    model_type: String,
+) -> Result<(), String> {
+    require_id(&model_id)?;
+    if model_id == "haru" || model_id == "utsuwa" {
+        return Err("Bundled default models cannot be deleted.".to_string());
+    }
+    let folder_name = match model_type.as_str() {
+        "live2d" => "live2d",
+        "vrm" => "vrm",
+        other => return Err(format!("Unsupported model type: {other}")),
+    };
+    let target_dir = state.data_dir.join("models").join(folder_name).join(&model_id);
+    if !target_dir.exists() {
+        return Err(format!("Model '{model_id}' not found in local models."));
+    }
+    fs::remove_dir_all(&target_dir).map_err(|e| format!("Failed to delete model: {e}"))?;
+    Ok(())
+}
+
 fn unique_dir_path(root: &Path, base_name: &str) -> PathBuf {
     let mut candidate = root.join(base_name);
     let mut counter = 2;

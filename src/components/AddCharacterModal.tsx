@@ -359,6 +359,13 @@ export function AddCharacterModal({
                       }}
                       onImportLive2D={() => handleImportModel("live2d")}
                       onImportVRM={() => handleImportModel("vrm")}
+                      onDeleted={async (deletedId) => {
+                        const refreshed = await listModels();
+                        setModels(refreshed);
+                        if (modelId === deletedId) {
+                          setModelId(defaultModelId(refreshed));
+                        }
+                      }}
                       importing={importing}
                     />
                     {importMessage ? (

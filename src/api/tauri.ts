@@ -172,6 +172,10 @@ export async function installMarketplaceModel(modelId: string, url: string) {
   return invoke<ModelInfo>("models_install_from_url", { modelId, url });
 }
 
+export async function deleteModel(modelId: string, modelType: string) {
+  return invoke<void>("models_delete", { modelId, modelType });
+}
+
 // Chat
 export async function sendChat(characterId: string, message: string, requestId: string) {
   return invoke("chat_send", { characterId, message, requestId });
