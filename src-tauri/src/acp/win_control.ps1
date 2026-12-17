@@ -3,8 +3,8 @@ param(
     [ValidateSet(
         "list-windows", "window", "snap", "open", "search", "organize",
         "media", "hotkey", "type", "search-in-app", "play-music", "web-search",
-        "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "list-apps", "uninstall", "automate",
-        "power", "install", "file", "system", "ensure-app"
+        "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read",
+        "list-apps", "uninstall", "automate", "power", "install", "file", "system", "ensure-app"
     )]
     [string]$Command,
 
@@ -123,9 +123,9 @@ if (-not ("MeuxeWin32" -as [type])) {
     }
 }
 
-$needsForms = $Command -in @("snap", "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "type", "search-in-app", "automate", "power")
-$needsUia = $Command -in @("ui-find", "ui-click", "automate")
-$needsOcr = $Command -in @("ocr-find", "ocr-click", "ui-click", "automate")
+$needsForms = $Command -in @("snap", "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read", "type", "search-in-app", "automate", "power", "system", "web-search")
+$needsUia = $Command -in @("ui-find", "ui-click", "screen-read", "automate")
+$needsOcr = $Command -in @("ocr-find", "ocr-click", "ui-find", "ui-click", "screen-read", "automate")
 
 if ($needsForms) {
     Add-Type -AssemblyName System.Windows.Forms
@@ -462,45 +462,53 @@ function Find-UIElements([string]$WindowTarget, [string]$SearchQuery, [int]$MaxI
         }
     }
 
-    # Fallback: scan interactive + text/custom controls with a 2.5s budget
+    # Fast bounded breadth-first walk so large Chromium/Electron trees never stall
     $interactiveTypes = @(
-        [System.Windows.Automation.ControlType]::Button,
-        [System.Windows.Automation.ControlType]::Edit,
-        [System.Windows.Automation.ControlType]::MenuItem,
-        [System.Windows.Automation.ControlType]::TabItem,
-        [System.Windows.Automation.ControlType]::Hyperlink,
-        [System.Windows.Automation.ControlType]::ListItem,
-        [System.Windows.Automation.ControlType]::Text,
-        [System.Windows.Automation.ControlType]::Custom
+        "ControlType.Button",
+        "ControlType.Edit",
+        "ControlType.MenuItem",
+        "ControlType.TabItem",
+        "ControlType.Hyperlink",
+        "ControlType.ListItem",
+        "ControlType.Text",
+        "ControlType.Custom"
     )
-    $conds = $interactiveTypes | ForEach-Object {
-        New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $_
-        )
-    }
-    $orCond = New-Object System.Windows.Automation.OrCondition($conds)
-    $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $orCond)
-
-    foreach ($el in $all) {
-        if ($stopwatch.ElapsedMilliseconds -gt 2500) { break }
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+    $queue = New-Object System.Collections.Generic.Queue[System.Windows.Automation.AutomationElement]
+    $queue.Enqueue($root)
+    $visited = 0
+    while ($queue.Count -gt 0 -and $visited -lt 350 -and $stopwatch.ElapsedMilliseconds -lt 1500) {
+        $curr = $queue.Dequeue()
+        $visited++
         try {
-            $name = $el.Current.Name
-            if ([string]::IsNullOrWhiteSpace($name)) { continue }
-            if (-not [string]::IsNullOrWhiteSpace($SearchQuery) -and ($name -notlike "*$SearchQuery*")) { continue }
-            $rect = $el.Current.BoundingRectangle
-            if ($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) { continue }
-            $results += [PSCustomObject]@{
-                name        = $name
-                controlType = ($el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '')
-                x           = [int]($rect.Left + ($rect.Width / 2))
-                y           = [int]($rect.Top + ($rect.Height / 2))
-                width       = [int]$rect.Width
-                height      = [int]$rect.Height
+            $child = $walker.GetFirstChild($curr)
+            while ($null -ne $child -and $stopwatch.ElapsedMilliseconds -lt 1500) {
+                $queue.Enqueue($child)
+                try {
+                    if (-not $child.Current.IsOffscreen) {
+                        $name = $child.Current.Name
+                        $ctype = $child.Current.ControlType.ProgrammaticName
+                        $rect = $child.Current.BoundingRectangle
+                        if (-not [string]::IsNullOrWhiteSpace($name) -and
+                            ($interactiveTypes -contains $ctype) -and
+                            (-not $rect.IsEmpty -and $rect.Width -gt 0 -and $rect.Height -gt 0)) {
+                            if ([string]::IsNullOrWhiteSpace($SearchQuery) -or ($name -like "*$SearchQuery*")) {
+                                $results += [PSCustomObject]@{
+                                    name        = $name
+                                    controlType = ($ctype -replace '^ControlType\.', '')
+                                    x           = [int]($rect.Left + ($rect.Width / 2))
+                                    y           = [int]($rect.Top + ($rect.Height / 2))
+                                    width       = [int]$rect.Width
+                                    height      = [int]$rect.Height
+                                }
+                                if ($results.Count -ge $MaxItems) { return $results }
+                            }
+                        }
+                    }
+                } catch { }
+                $child = $walker.GetNextSibling($child)
             }
-            if ($results.Count -ge $MaxItems) { break }
-        } catch {
-            continue
-        }
+        } catch { continue }
     }
     return $results
 }
@@ -559,14 +567,31 @@ function Find-OcrElements([string]$WindowTarget, [string]$SearchQuery, [int]$Max
     $ms.Dispose()
 
     $results = @()
+    $queryTokens = if (-not [string]::IsNullOrWhiteSpace($SearchQuery)) {
+        @($SearchQuery.ToLowerInvariant().Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries))
+    } else { @() }
     foreach ($line in $ocrResult.Lines) {
         $text = $line.Text
         if ([string]::IsNullOrWhiteSpace($text)) { continue }
         if (-not [string]::IsNullOrWhiteSpace($SearchQuery) -and ($text -notlike "*$SearchQuery*")) { continue }
 
+        $matchedWords = @()
+        if ($queryTokens.Count -gt 0) {
+            foreach ($w in $line.Words) {
+                $wt = $w.Text.ToLowerInvariant()
+                foreach ($qt in $queryTokens) {
+                    if ($wt -like "*$qt*" -or $qt -like "*$wt*") {
+                        $matchedWords += $w
+                        break
+                    }
+                }
+            }
+        }
+        $wordsToUse = if ($matchedWords.Count -gt 0) { $matchedWords } else { $line.Words }
+
         $minX = [double]::MaxValue; $minY = [double]::MaxValue
         $maxX = 0.0; $maxY = 0.0
-        foreach ($w in $line.Words) {
+        foreach ($w in $wordsToUse) {
             $r = $w.BoundingRect
             if ($r.X -lt $minX) { $minX = $r.X }
             if ($r.Y -lt $minY) { $minY = $r.Y }
@@ -585,6 +610,26 @@ function Find-OcrElements([string]$WindowTarget, [string]$SearchQuery, [int]$Max
         if ($results.Count -ge $MaxItems) { break }
     }
     return $results
+}
+
+function Send-TextReliable([string]$Value, [bool]$HitEnter) {
+    if ([string]::IsNullOrEmpty($Value)) { return }
+    $pasted = $false
+    try {
+        Set-Clipboard -Value $Value
+        Start-Sleep -Milliseconds 40
+        [System.Windows.Forms.SendKeys]::SendWait("^v")
+        Start-Sleep -Milliseconds 60
+        $pasted = $true
+    } catch { }
+    if (-not $pasted) {
+        $escaped = [System.Text.RegularExpressions.Regex]::Replace($Value, '([+^%~(){}\[\]])', '{$1}')
+        [System.Windows.Forms.SendKeys]::SendWait($escaped)
+    }
+    if ($HitEnter) {
+        Start-Sleep -Milliseconds 50
+        [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+    }
 }
 
 function Resolve-StartMenuApp([string]$Name) {
@@ -912,6 +957,32 @@ switch ($Command) {
         } | ConvertTo-Json -Depth 3
     }
 
+    "screen-read" {
+        $winTarget = $Target
+        $winInfo = $null
+        if (-not [string]::IsNullOrWhiteSpace($winTarget)) {
+            $proc = Focus-TargetWindow $winTarget
+            Start-Sleep -Milliseconds 150
+            $rect = New-Object MeuxeWin32+RECT
+            [void][MeuxeWin32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)
+            $winInfo = [PSCustomObject]@{
+                process = $proc.ProcessName
+                title   = $proc.MainWindowTitle
+                left    = $rect.Left
+                top     = $rect.Top
+                width   = ($rect.Right - $rect.Left)
+                height  = ($rect.Bottom - $rect.Top)
+            }
+        }
+        $ocrItems = @(Find-OcrElements $winTarget $Query $Limit | Sort-Object y, x)
+        $uiItems = @(Find-UIElements $winTarget $Query ([Math]::Min($Limit, 30)) | Sort-Object y, x)
+        [PSCustomObject]@{
+            window      = $winInfo
+            visibleText = $ocrItems
+            uiElements  = $uiItems
+        } | ConvertTo-Json -Depth 4
+    }
+
     "list-apps" {
         $apps = Get-InstalledAppsList $Query | Select-Object -First $Limit name, version, publisher
         $apps | ConvertTo-Json -Depth 3
@@ -987,9 +1058,7 @@ switch ($Command) {
                 "type"       {
                     $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
                     if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
-                    $escaped = [System.Text.RegularExpressions.Regex]::Replace(([string]$step.text), '([+^%~(){}\[\]])', '{$1}')
-                    [System.Windows.Forms.SendKeys]::SendWait($escaped)
-                    if ($step.enter) { [System.Windows.Forms.SendKeys]::SendWait("{ENTER}") }
+                    Send-TextReliable ([string]$step.text) ([bool]$step.enter)
                 }
                 "hotkey"     {
                     $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
@@ -1181,11 +1250,7 @@ switch ($Command) {
         if (-not [string]::IsNullOrWhiteSpace($Target)) {
             [void](Focus-TargetWindow $Target)
         }
-        $escaped = [System.Text.RegularExpressions.Regex]::Replace($Text, '([+^%~(){}\[\]])', '{$1}')
-        [System.Windows.Forms.SendKeys]::SendWait($escaped)
-        if ($PressEnter) {
-            [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-        }
+        Send-TextReliable $Text ([bool]$PressEnter)
         [PSCustomObject]@{ target = $Target; typed = $Text; enter = [bool]$PressEnter } | ConvertTo-Json -Depth 2
     }
 
