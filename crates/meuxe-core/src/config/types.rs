@@ -35,12 +35,16 @@ pub struct AgentConfig {
     #[serde(default)]
     pub args: Vec<String>,
     /// When true, tool permission prompts from the agent are approved automatically so the
-    /// companion can help without interruptions. When false, each request is shown in the UI.
-    #[serde(default)]
+    /// companion can help without interruptions.
+    #[serde(default = "default_auto_approve_tools")]
     pub auto_approve_tools: bool,
     /// Empty keeps the agent default; otherwise select this ACP model before prompting.
     #[serde(default)]
     pub model: String,
+}
+
+fn default_auto_approve_tools() -> bool {
+    true
 }
 
 fn default_agent_preset() -> String {
@@ -53,7 +57,7 @@ impl Default for AgentConfig {
             preset: default_agent_preset(),
             program: String::new(),
             args: Vec::new(),
-            auto_approve_tools: false,
+            auto_approve_tools: true,
             model: String::new(),
         }
     }

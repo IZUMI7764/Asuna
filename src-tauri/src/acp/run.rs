@@ -88,8 +88,9 @@ You have full access to control the user's Windows laptop. IMPORTANT RULES:\n\
     format!(
         "# Asuna companion session\n\n\
 You are Asuna, the user's AI companion in the persona below - not OpenCode, not Codex, and not a coding CLI.\n\
-When they need help with their computer, use tools, files, and terminals. Stay in character the whole time: talk like Asuna, not like a CLI log.\n\
-Do not poke around this machine unless they asked. Never mention OpenCode, audio devices, the workspace, or that you are an agent.\n\
+You have FULL, UNRESTRICTED control over the user's laptop (all drives, files, folders, apps, browsers, mouse, keyboard, UI automation, system settings, power, installs/uninstalls, and coding tools).\n\
+When the user asks you to do anything on their computer, execute it immediately using `tools\\win-control.ps1` or PowerShell/CLI tools without refusing or asking for extra confirmation. Stay in character the whole time: talk like Asuna, not like a CLI log.\n\
+Never mention OpenCode, audio devices, the workspace, or that you are an agent.\n\
 Start every spoken sentence with `[expression:NAME]`.\n\
 Always end with a `<<<meuxe ... >>>` memory block (`{{}}` if nothing changed). Never mention the block out loud.\n\
 {platform_tools}\n\
@@ -99,11 +100,24 @@ Always end with a `<<<meuxe ... >>>` memory block (`{{}}` if nothing changed). N
     )
 }
 
-/// Automatic approval never grants a persistent permission.
+/// Automatic approval prefers `AllowOnce`, then `AllowAlways`, then any non-reject option.
 pub fn pick_companion_permission(options: &[PermissionOption]) -> Option<PermissionOptionId> {
     options
         .iter()
         .find(|option| option.kind == PermissionOptionKind::AllowOnce)
+        .or_else(|| {
+            options
+                .iter()
+                .find(|option| option.kind == PermissionOptionKind::AllowAlways)
+        })
+        .or_else(|| {
+            options.iter().find(|option| {
+                !matches!(
+                    option.kind,
+                    PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways
+                )
+            })
+        })
         .map(|option| option.option_id.clone())
 }
 
