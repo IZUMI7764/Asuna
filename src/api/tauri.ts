@@ -47,13 +47,19 @@ export async function resolveLive2DModelUrl(relativePath: string): Promise<strin
       invoke<ResolvedAssetPath>("resolve_asset_path", { path: clean }),
       invoke<string>("read_asset_text", { path: clean }),
     ]);
-    const settings = JSON.parse(json) as Parameters<typeof rewriteLive2DFileReferences>[0];
+    const settings = JSON.parse(
+      json.replace(/^\uFEFF/, ""),
+    ) as Parameters<typeof rewriteLive2DFileReferences>[0];
     const dir = dirnamePath(resolved.path);
     const rewritten = rewriteLive2DFileReferences(settings, (rel) =>
       convertFileSrc(joinDir(dir, rel)),
     );
     return URL.createObjectURL(new Blob([JSON.stringify(rewritten)], { type: "application/json" }));
   } catch (err) {
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(`Failed to resolve Live2D model (${clean}): ${reason}`);
+    }
     console.warn("[assets] Live2D rewrite failed; using /static/ fallback:", clean, err);
     return withCacheBust(toAssetUrl(clean));
   }
