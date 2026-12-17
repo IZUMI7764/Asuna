@@ -578,7 +578,39 @@ switch ($Command) {
         if ([string]::IsNullOrWhiteSpace($Action)) {
             throw "Action is required (position, move, hover, click, double-click, right-click, scroll, drag)."
         }
-        (Invoke-MouseAction $Action $X $Y $ToX $ToY $Amount) | ConvertTo-Json -Depth 3
+        $posX = $X
+        $posY = $Y
+        if (-not [string]::IsNullOrWhiteSpace($Target)) {
+            $proc = Focus-TargetWindow $Target
+            if ($posX -lt 0 -or $posY -lt 0) {
+                $rect = New-Object MeuxeWin32+RECT
+                if ([MeuxeWin32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)) {
+                    $w = $rect.Right - $rect.Left
+                    $h = $rect.Bottom - $rect.Top
+                    if ($w -gt 0 -and $h -gt 0) {
+                        $posX = $rect.Left + [int]($w / 2)
+                        $posY = $rect.Top + [int]($h / 2)
+                    }
+                }
+            }
+        }
+        if ($Action.ToLowerInvariant() -eq "scroll") {
+            if ($posX -ge 0 -and $posY -ge 0) {
+                Move-CursorSmooth $posX $posY
+            }
+            $total = if ($Amount -eq 0) { -360 } else { $Amount }
+            $step = if ($total -lt 0) { -120 } else { 120 }
+            $ticks = [Math]::Max(1, [int][Math]::Ceiling([Math]::Abs($total) / 120.0))
+            for ($i = 0; $i -lt $ticks; $i++) {
+                [MeuxeWin32]::mouse_event(0x0800, 0, 0, $step, [UIntPtr]::Zero)
+                Start-Sleep -Milliseconds 35
+            }
+            $after = New-Object MeuxeWin32+POINT
+            [void][MeuxeWin32]::GetCursorPos([ref]$after)
+            [PSCustomObject]@{ action = "scroll"; target = $Target; x = $after.X; y = $after.Y; amount = $total; status = "ok" } | ConvertTo-Json -Depth 3
+            break
+        }
+        (Invoke-MouseAction $Action $posX $posY $ToX $ToY $Amount) | ConvertTo-Json -Depth 3
     }
 
     "ui-find" {
