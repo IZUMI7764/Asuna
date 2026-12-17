@@ -18,9 +18,7 @@ mod win32 {
     use std::ffi::c_void;
 
     const KEYEVENTF_KEYUP: u32 = 0x0002;
-    const MOUSEEVENTF_WHEEL: u32 = 0x0800;
 
-    pub const VK_BACK: u8 = 0x08;
     pub const VK_TAB: u8 = 0x09;
     pub const VK_CONTROL: u8 = 0x11;
     pub const VK_MENU: u8 = 0x12; // Alt
@@ -45,7 +43,6 @@ mod win32 {
     #[link(name = "user32")]
     extern "system" {
         fn keybd_event(b_vk: u8, b_scan: u8, dw_flags: u32, dw_extra_info: usize);
-        fn mouse_event(dw_flags: u32, dx: i32, dy: i32, dw_data: i32, dw_extra_info: usize);
         fn LockWorkStation() -> i32;
     }
 
@@ -66,12 +63,6 @@ mod win32 {
             for &m in mods.iter().rev() {
                 keybd_event(m, 0, KEYEVENTF_KEYUP, 0);
             }
-        }
-    }
-
-    pub fn scroll(delta: i32) {
-        unsafe {
-            mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0);
         }
     }
 
@@ -98,7 +89,6 @@ enum Win32Action {
     Tap(u8),
     TapRepeat(u8, usize),
     Chord(Vec<u8>, u8),
-    Scroll(i32),
     Lock,
 }
 
@@ -278,19 +268,47 @@ fn parse_fast_action(raw: &str) -> Option<FastAction> {
                     action: Win32Action::Chord(vec![win32::VK_MENU], win32::VK_TAB),
                 });
             }
-            "scroll down" => {
-                return Some(FastAction::Win32Reply {
-                    reply: "Scrolled down.".into(),
-                    action: Win32Action::Scroll(-600),
-                });
-            }
-            "scroll up" => {
-                return Some(FastAction::Win32Reply {
-                    reply: "Scrolled up.".into(),
-                    action: Win32Action::Scroll(600),
-                });
-            }
             _ => {}
+        }
+
+        // 1b. Scroll (focuses target or topmost non-Asuna window and avoids Asuna + left sidebars)
+        if lower == "scroll" || lower == "scroll down" || lower == "scroll up" {
+            let amount = if lower == "scroll up" { "600" } else { "-600" };
+            let dir = if lower == "scroll up" { "up" } else { "down" };
+            return Some(FastAction::PsCommand {
+                args: vec![
+                    "mouse".into(),
+                    "-Action".into(),
+                    "scroll".into(),
+                    "-Amount".into(),
+                    amount.into(),
+                ],
+                reply: format!("Scrolled {dir}."),
+            });
+        }
+        for (prefix, amount, dir) in [
+            ("scroll down on ", "-600", "down"),
+            ("scroll down in ", "-600", "down"),
+            ("scroll up on ", "600", "up"),
+            ("scroll up in ", "600", "up"),
+        ] {
+            if lower.starts_with(prefix) {
+                let target = cleaned[prefix.len()..].trim();
+                if !target.is_empty() && target.split_whitespace().count() <= 4 {
+                    return Some(FastAction::PsCommand {
+                        args: vec![
+                            "mouse".into(),
+                            "-Target".into(),
+                            target.into(),
+                            "-Action".into(),
+                            "scroll".into(),
+                            "-Amount".into(),
+                            amount.into(),
+                        ],
+                        reply: format!("Scrolled {dir} on {target}."),
+                    });
+                }
+            }
         }
 
         // 2. Window operations -> win-control.ps1 window / snap
@@ -508,7 +526,6 @@ pub async fn try_fast_path(
                         }
                     }
                     Win32Action::Chord(mods, key) => win32::chord(&mods, key),
-                    Win32Action::Scroll(delta) => win32::scroll(delta),
                     Win32Action::Lock => {
                         if !win32::lock_workstation() {
                             return Ok(false);

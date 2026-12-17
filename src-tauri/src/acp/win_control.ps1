@@ -108,20 +108,18 @@ public static class MeuxeWin32 {
 $cacheDir = Join-Path $env:LOCALAPPDATA "Asuna"
 $win32Dll = Join-Path $cacheDir "MeuxeWin32_v1.dll"
 if (-not ("MeuxeWin32" -as [type])) {
-    if (Test-Path $win32Dll) {
-        try {
+    try {
+        if (Test-Path $win32Dll -ErrorAction SilentlyContinue) {
             Add-Type -Path $win32Dll
-        } catch {
-            Add-Type -TypeDefinition $win32Source
-        }
-    } else {
-        try {
-            if (-not (Test-Path $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null }
+        } else {
+            if (-not (Test-Path $cacheDir -ErrorAction SilentlyContinue)) {
+                New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+            }
             Add-Type -TypeDefinition $win32Source -OutputAssembly $win32Dll
             Add-Type -Path $win32Dll
-        } catch {
-            Add-Type -TypeDefinition $win32Source
         }
+    } catch {
+        Add-Type -TypeDefinition $win32Source
     }
 }
 
@@ -764,32 +762,90 @@ switch ($Command) {
         if ([string]::IsNullOrWhiteSpace($Action)) {
             throw "Action is required (position, move, hover, click, double-click, right-click, scroll, drag)."
         }
+        $isScroll = $Action.ToLowerInvariant() -eq "scroll"
         $posX = $X
         $posY = $Y
+        $targetProc = $null
         if (-not [string]::IsNullOrWhiteSpace($Target)) {
-            $proc = Focus-TargetWindow $Target
-            if ($posX -lt 0 -or $posY -lt 0) {
-                $rect = New-Object MeuxeWin32+RECT
-                if ([MeuxeWin32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)) {
-                    $w = $rect.Right - $rect.Left
-                    $h = $rect.Bottom - $rect.Top
-                    if ($w -gt 0 -and $h -gt 0) {
+            $targetProc = Focus-TargetWindow $Target
+        } elseif ($isScroll) {
+            # If scrolling without -Target, avoid scrolling Asuna itself; pick the topmost non-Asuna app window.
+            $fgHwnd = [MeuxeWin32]::GetForegroundWindow()
+            $fgPid = [uint32]0
+            if ($fgHwnd -ne [IntPtr]::Zero) {
+                [void][MeuxeWin32]::GetWindowThreadProcessId($fgHwnd, [ref]$fgPid)
+            }
+            $fgProc = if ($fgPid -gt 0) { Get-Process -Id $fgPid -ErrorAction SilentlyContinue } else { $null }
+            if (-not $fgProc -or $fgProc.ProcessName -match 'meuxe|asuna') {
+                $fallback = Get-WindowProcesses | Where-Object {
+                    $_.ProcessName -notmatch '^(meuxe-desktop|asuna|ApplicationFrameHost|TextInputHost|ShellExperienceHost|SearchHost)$'
+                } | Select-Object -First 1
+                if ($fallback) {
+                    $targetProc = Focus-TargetWindow $fallback.ProcessName
+                }
+            } else {
+                $targetProc = $fgProc
+            }
+        }
+        if ($targetProc -and ($posX -lt 0 -or $posY -lt 0)) {
+            $rect = New-Object MeuxeWin32+RECT
+            if ([MeuxeWin32]::GetWindowRect($targetProc.MainWindowHandle, [ref]$rect)) {
+                $w = $rect.Right - $rect.Left
+                $h = $rect.Bottom - $rect.Top
+                if ($w -gt 0 -and $h -gt 0) {
+                    if ($isScroll) {
+                        # Pick an uncovered content point away from left sidebars and outside Asuna's window rect
+                        $asunaRects = @()
+                        foreach ($ap in (Get-Process -Name "meuxe-desktop" -ErrorAction SilentlyContinue)) {
+                            if ($ap.MainWindowHandle -ne [IntPtr]::Zero) {
+                                $ar = New-Object MeuxeWin32+RECT
+                                if ([MeuxeWin32]::GetWindowRect($ap.MainWindowHandle, [ref]$ar)) {
+                                    $asunaRects += $ar
+                                }
+                            }
+                        }
+                        $candidates = @(
+                            @([int]($rect.Left + $w * 0.65), [int]($rect.Top + $h * 0.50)),
+                            @([int]($rect.Left + $w * 0.55), [int]($rect.Top + $h * 0.50)),
+                            @([int]($rect.Left + $w * 0.75), [int]($rect.Top + $h * 0.30)),
+                            @([int]($rect.Left + $w * 0.75), [int]($rect.Top + $h * 0.75)),
+                            @([int]($rect.Left + $w * 0.35), [int]($rect.Top + $h * 0.50)),
+                            @([int]($rect.Left + $w * 0.50), [int]($rect.Top + $h * 0.80))
+                        )
+                        $posX = $candidates[0][0]
+                        $posY = $candidates[0][1]
+                        foreach ($cand in $candidates) {
+                            $cx = $cand[0]; $cy = $cand[1]
+                            $blocked = $false
+                            foreach ($ar in $asunaRects) {
+                                if ($cx -ge $ar.Left -and $cx -le $ar.Right -and $cy -ge $ar.Top -and $cy -le $ar.Bottom) {
+                                    $blocked = $true
+                                    break
+                                }
+                            }
+                            if (-not $blocked) {
+                                $posX = $cx
+                                $posY = $cy
+                                break
+                            }
+                        }
+                    } else {
                         $posX = $rect.Left + [int]($w / 2)
                         $posY = $rect.Top + [int]($h / 2)
                     }
                 }
             }
         }
-        if ($Action.ToLowerInvariant() -eq "scroll") {
+        if ($isScroll) {
             if ($posX -ge 0 -and $posY -ge 0) {
                 Move-CursorSmooth $posX $posY
             }
-            $total = if ($Amount -eq 0) { -360 } else { $Amount }
+            $total = if ($Amount -eq 0) { -480 } else { $Amount }
             $step = if ($total -lt 0) { -120 } else { 120 }
             $ticks = [Math]::Max(1, [int][Math]::Ceiling([Math]::Abs($total) / 120.0))
             for ($i = 0; $i -lt $ticks; $i++) {
                 [MeuxeWin32]::mouse_event(0x0800, 0, 0, $step, [UIntPtr]::Zero)
-                Start-Sleep -Milliseconds 35
+                Start-Sleep -Milliseconds 30
             }
             $after = New-Object MeuxeWin32+POINT
             [void][MeuxeWin32]::GetCursorPos([ref]$after)
