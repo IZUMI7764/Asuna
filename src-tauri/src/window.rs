@@ -276,8 +276,11 @@ pub async fn desktop_list_items() -> Result<Vec<DesktopItem>, String> {
 pub async fn desktop_open_item(path: String) -> Result<(), String> {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
         std::process::Command::new("cmd")
             .args(["/C", "start", "", &path])
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("Failed to open {path}: {e}"))?;
         Ok(())

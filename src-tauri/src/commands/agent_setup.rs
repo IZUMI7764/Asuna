@@ -242,17 +242,19 @@ fn trim_version(stdout: &[u8]) -> Option<String> {
 
 async fn command_version(program: &str) -> Option<String> {
     let executable = find_executable_on_path(program)?;
-    let output = timeout(
-        Duration::from_secs(5),
-        AsyncCommand::new(&executable)
-            .arg("--version")
-            .env("PATH", augmented_path_env())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
+    let mut cmd = AsyncCommand::new(&executable);
+    cmd.arg("--version")
+        .env("PATH", augmented_path_env())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = timeout(Duration::from_secs(5), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -445,21 +447,27 @@ async fn run_npm_global_install(package: &str) -> Result<(), String> {
     })?;
 
     let prefix_str = prefix.to_string_lossy().into_owned();
-    let child = AsyncCommand::new(&npm)
-        .args([
-            "install",
-            "-g",
-            "--prefix",
-            &prefix_str,
-            "--no-audit",
-            "--no-fund",
-            package,
-        ])
-        .env("NPM_CONFIG_PREFIX", &prefix_str)
-        .env("PATH", augmented_path_env())
-        .kill_on_drop(true)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+    let mut cmd = AsyncCommand::new(&npm);
+    cmd.args([
+        "install",
+        "-g",
+        "--prefix",
+        &prefix_str,
+        "--no-audit",
+        "--no-fund",
+        package,
+    ])
+    .env("NPM_CONFIG_PREFIX", &prefix_str)
+    .env("PATH", augmented_path_env())
+    .kill_on_drop(true)
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = cmd
         .spawn()
         .map_err(|e| format!("Failed to run npm: {e}"))?;
 

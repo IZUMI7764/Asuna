@@ -847,7 +847,7 @@ switch ($Command) {
             $app = $matched[0]
             $cmdStr = if (-not [string]::IsNullOrWhiteSpace($app.quietUninstall)) { $app.quietUninstall } else { $app.uninstallString }
             if (-not [string]::IsNullOrWhiteSpace($cmdStr)) {
-                Start-Process "cmd.exe" -ArgumentList "/C $cmdStr"
+                Start-Process "cmd.exe" -ArgumentList "/C $cmdStr" -WindowStyle Hidden
                 [PSCustomObject]@{ app = $app.name; method = "registry"; command = $cmdStr; status = "started" } | ConvertTo-Json -Depth 2
                 break
             }
