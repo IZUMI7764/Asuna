@@ -60,6 +60,9 @@ public static class MeuxeWin32 {
     public static extern uint GetCurrentThreadId();
 
     [DllImport("user32.dll")]
+    public static extern bool SetProcessDPIAware();
+
+    [DllImport("user32.dll")]
     public static extern bool IsIconic(IntPtr hWnd);
 
     [DllImport("user32.dll")]
@@ -107,6 +110,8 @@ Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
+
+[void][MeuxeWin32]::SetProcessDPIAware()
 
 function Get-WindowProcesses {
     Get-Process | Where-Object {
@@ -482,21 +487,24 @@ function Await-WinRT($AsyncOp, [Type]$ResultType) {
 }
 
 function Find-OcrElements([string]$WindowTarget, [string]$SearchQuery, [int]$MaxItems) {
-    $left = 0; $top = 0; $width = 0; $height = 0
+    $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $left = $vs.Left; $top = $vs.Top; $width = $vs.Width; $height = $vs.Height
     if (-not [string]::IsNullOrWhiteSpace($WindowTarget)) {
         $proc = Focus-TargetWindow $WindowTarget
         Start-Sleep -Milliseconds 150
         $rect = New-Object MeuxeWin32+RECT
         if ([MeuxeWin32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)) {
-            $left = $rect.Left
-            $top = $rect.Top
-            $width = $rect.Right - $rect.Left
-            $height = $rect.Bottom - $rect.Top
+            $rLeft = [Math]::Max($vs.Left, $rect.Left)
+            $rTop = [Math]::Max($vs.Top, $rect.Top)
+            $rRight = [Math]::Min($vs.Right, $rect.Right)
+            $rBottom = [Math]::Min($vs.Bottom, $rect.Bottom)
+            if (($rRight - $rLeft) -gt 20 -and ($rBottom - $rTop) -gt 20) {
+                $left = $rLeft
+                $top = $rTop
+                $width = $rRight - $rLeft
+                $height = $rBottom - $rTop
+            }
         }
-    }
-    if ($width -le 0 -or $height -le 0) {
-        $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
-        $left = $vs.Left; $top = $vs.Top; $width = $vs.Width; $height = $vs.Height
     }
 
     $bmp = New-Object System.Drawing.Bitmap $width, $height
@@ -684,13 +692,28 @@ switch ($Command) {
         if ([string]::IsNullOrWhiteSpace($Target)) {
             throw "Target is required."
         }
-        $resolved = Resolve-AppExecutable $Target
+        $trimmed = $Target.Trim()
+        # If it's a URL, file path, or URI scheme, open directly
+        if ((Test-Path $trimmed) -or ($trimmed -match '^https?://') -or ($trimmed -match '^[a-zA-Z]+:')) {
+            Start-Process -FilePath $trimmed
+            [PSCustomObject]@{ opened = $trimmed; method = "direct"; status = "launched" } | ConvertTo-Json -Depth 2
+            break
+        }
+        # If the app is already open, focus it instead of opening a duplicate window
+        try {
+            $existing = (Find-MatchingProcesses $trimmed)[0]
+            Force-ForegroundWindow $existing.MainWindowHandle
+            [PSCustomObject]@{ opened = $existing.ProcessName; title = $existing.MainWindowTitle; method = "focused-existing"; status = "focused" } | ConvertTo-Json -Depth 2
+            break
+        } catch { }
+
+        $resolved = Resolve-AppExecutable $trimmed
         if ($resolved) {
             Start-Process -FilePath $resolved.target
             [PSCustomObject]@{ opened = $resolved.target; method = $resolved.method; status = "launched" } | ConvertTo-Json -Depth 2
         } else {
-            Start-Process -FilePath $Target.Trim()
-            [PSCustomObject]@{ opened = $Target.Trim(); method = "fallback"; status = "launched" } | ConvertTo-Json -Depth 2
+            Start-Process -FilePath $trimmed
+            [PSCustomObject]@{ opened = $trimmed; method = "fallback"; status = "launched" } | ConvertTo-Json -Depth 2
         }
     }
 
