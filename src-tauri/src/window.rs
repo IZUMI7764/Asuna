@@ -63,7 +63,7 @@ struct ModeChangedEvent {
 }
 
 #[tauri::command]
-pub fn window_toggle_mini(
+pub async fn window_toggle_mini(
     app: AppHandle,
     selected_character_id: Option<String>,
 ) -> Result<(), String> {
@@ -98,7 +98,7 @@ pub fn window_toggle_mini(
 }
 
 #[tauri::command]
-pub fn window_expand(app: AppHandle) -> Result<(), String> {
+pub async fn window_expand(app: AppHandle) -> Result<(), String> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         close_mini_widget(&app);
