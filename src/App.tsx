@@ -23,6 +23,7 @@ import {
   getAgentSetupStatus,
   setActiveCharacter,
   setAlwaysOnTop as setAlwaysOnTopApi,
+  deleteCharacter,
   listCharacters,
   listModels,
   getExpressions,
@@ -31,6 +32,11 @@ import {
   resolveLive2DModelUrl,
 } from "./api/tauri";
 import { DEFAULT_AVATAR_ZOOM, zoomForFraming } from "./lib/vrmCursorZoom";
+import {
+  COMPANION_ACTIONS,
+  getTouchReaction,
+  type CompanionActionId,
+} from "./lib/companionActions";
 import type { AppConfig, Character, ModelInfo } from "./types";
 
 const Live2DCanvas = lazy(() =>
@@ -128,7 +134,23 @@ function App() {
   const [agentReady, setAgentReady] = useState(true);
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const [voiceWakeup, setVoiceWakeup] = useState(false);
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const [activeAction, setActiveAction] = useState<CompanionActionId>("idle");
+  const [stageReaction, setStageReaction] = useState<string | null>(null);
+  const stageReactionTimerRef = useRef<number | null>(null);
+  const stageTapRef = useRef<{ x: number; y: number } | null>(null);
 
+  const showStageReaction = useCallback((text: string, durationMs = 4000) => {
+    setStageReaction(text);
+    if (stageReactionTimerRef.current !== null) {
+      window.clearTimeout(stageReactionTimerRef.current);
+    }
+    if (durationMs > 0) {
+      stageReactionTimerRef.current = window.setTimeout(() => {
+        setStageReaction(null);
+      }, durationMs);
+    }
+  }, []);
 
   const openSettings = useCallback(() => setSettingsOpen(true), []);
   const { setMessages, timeline, isStreaming, streamingText, toolCalls, handleConfirm, cancel,
@@ -139,6 +161,23 @@ function App() {
   const { miniComposerTrigger, fullChatInputRef } = useGlobalShortcuts({
     isMiniMode, selectedCharId, toggleMini, onMicToggle: handleMicToggle,
   });
+
+  const handleDeleteCharacter = useCallback(
+    async (id: string) => {
+      await deleteCharacter(id);
+      const list = await listCharacters();
+      setCharacters(list);
+      if (selectedCharId === id) {
+        const nextId = list[0]?.id ?? "";
+        setSelectedCharId(nextId);
+        if (nextId) {
+          await setActiveCharacter(nextId).catch(() => {});
+          loadHistory(nextId);
+        }
+      }
+    },
+    [selectedCharId, loadHistory],
+  );
 
   const refreshAgentReady = useCallback(async (cfg?: AppConfig) => {
     try {
@@ -491,6 +530,7 @@ function App() {
         caption={spokenCaption}
         onSend={handleSend}
         onMicToggle={handleMicToggle}
+        onExpressionChange={setCurrentExpression}
       />
     );
   }
@@ -581,7 +621,24 @@ function App() {
           </div>
         ) : (
           <>
-            <div className="absolute inset-0">
+            <div
+              className={`absolute inset-0 ${activeAction === "sleep" ? "freeroam-sleep" : ""}`}
+              onPointerDownCapture={(e) => {
+                stageTapRef.current = { x: e.clientX, y: e.clientY };
+              }}
+              onPointerUpCapture={(e) => {
+                const start = stageTapRef.current;
+                stageTapRef.current = null;
+                if (!start) return;
+                if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 6) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const relY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+                const reaction = getTouchReaction(relY);
+                setActiveAction("idle");
+                setCurrentExpression(reaction.expression);
+                showStageReaction(reaction.line, 4000);
+              }}
+            >
               {!addCharacterOpen ? avatarCanvas : null}
             </div>
 
@@ -592,22 +649,63 @@ function App() {
               selected={selectedCharId}
               onSelect={handleCharacterChange}
               onAddCharacter={() => setAddCharacterOpen(true)}
+              onDeleteCharacter={handleDeleteCharacter}
               open={charSelectOpen}
               onToggle={() => setCharSelectOpen(false)}
             />
 
-            <div className="pointer-events-none absolute left-5 top-5 z-20 flex items-center gap-2.5 rounded-full bg-surface-2/90 py-1.5 pl-1.5 pr-3.5 shadow-soft backdrop-blur">
-              <div className="flex h-7 w-7 items-center justify-center rounded-full bg-accent-100 text-xs font-bold text-accent-700">
-                {charName.charAt(0).toUpperCase()}
+            <div className="pointer-events-auto absolute left-5 top-5 z-20 flex flex-col items-start gap-2">
+              <div className="flex items-center gap-2.5 rounded-full bg-surface-2/90 py-1.5 pl-1.5 pr-2.5 shadow-soft backdrop-blur">
+                <div className="flex h-7 w-7 items-center justify-center rounded-full bg-accent-100 text-xs font-bold text-accent-700">
+                  {charName.charAt(0).toUpperCase()}
+                </div>
+                <span className="text-sm font-semibold text-ink">{charName}</span>
+                {companionStatus && (
+                  <Pill tone={companionStatus.tone} dot pulse>
+                    {companionStatus.label}
+                  </Pill>
+                )}
+                {activeAction === "sleep" && <Pill tone="accent">Zzz...</Pill>}
+                {avatarPreview && (
+                  <Pill tone="honey">{currentExpression}</Pill>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActionsMenuOpen((o) => !o)}
+                  className="rounded-full bg-well px-2.5 py-1 text-xs font-medium text-ink-2 transition-colors hover:bg-well-2 hover:text-ink"
+                >
+                  Actions
+                </button>
               </div>
-              <span className="text-sm font-semibold text-ink">{charName}</span>
-              {companionStatus && (
-                <Pill tone={companionStatus.tone} dot pulse>
-                  {companionStatus.label}
-                </Pill>
+
+              {actionsMenuOpen && (
+                <div className="flex flex-wrap gap-1.5 rounded-card bg-surface-2/95 p-2 shadow-float backdrop-blur">
+                  {COMPANION_ACTIONS.map((action) => (
+                    <button
+                      key={action.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveAction(action.id);
+                        setCurrentExpression(action.expression);
+                        showStageReaction(action.line, action.id === "sleep" ? 0 : 4000);
+                        setActionsMenuOpen(false);
+                      }}
+                      className={`rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+                        activeAction === action.id
+                          ? "bg-accent-100 text-accent-700"
+                          : "bg-well text-ink-2 hover:bg-well-2"
+                      }`}
+                    >
+                      {action.emoji} {action.label}
+                    </button>
+                  ))}
+                </div>
               )}
-              {avatarPreview && (
-                <Pill tone="honey">{currentExpression}</Pill>
+
+              {stageReaction && (
+                <div className="max-w-xs rounded-card bg-surface-2/95 px-3.5 py-2 text-xs text-ink shadow-soft backdrop-blur">
+                  {stageReaction}
+                </div>
               )}
             </div>
 

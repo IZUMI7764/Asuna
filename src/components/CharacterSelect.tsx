@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { lookLabelForModelId } from "../lib/marketplaceCatalog";
 import type { Character } from "../types";
 import {
@@ -15,6 +16,7 @@ interface Props {
   selected: string;
   onSelect: (id: string) => void;
   onAddCharacter: () => void;
+  onDeleteCharacter?: (id: string) => Promise<void> | void;
   open: boolean;
   onToggle: () => void;
   /** Corner toolbar mode: no trigger button, fixed panel */
@@ -27,10 +29,28 @@ export function CharacterSelect({
   selected,
   onSelect,
   onAddCharacter,
+  onDeleteCharacter,
   open,
   onToggle,
   menuOnly = false,
 }: Props) {
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const handleDelete = async (id: string) => {
+    if (!onDeleteCharacter) return;
+    setDeletingId(id);
+    setDeleteError(null);
+    try {
+      await onDeleteCharacter(id);
+      setConfirmDeleteId(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingId(null);
+    }
+  };
   const panel = open && (
     <>
       <div className="fixed inset-0 z-40" onClick={onToggle} aria-hidden />
@@ -48,39 +68,81 @@ export function CharacterSelect({
           <p className="mt-0.5 text-xs text-ink-3">Switch companion</p>
         </div>
         <div className="max-h-72 overflow-y-auto px-3 pb-3 scrollbar-thin">
+          {deleteError && (
+            <div className="mb-2 rounded-field bg-clay-50 px-3 py-2 text-xs text-clay-700">
+              {deleteError}
+            </div>
+          )}
           {characters.map((char) => (
-            <button
+            <div
               key={char.id}
-              type="button"
-              onClick={() => {
-                onSelect(char.id);
-                onToggle();
-              }}
               className={cn(
-                "mb-1 flex w-full items-center gap-3 rounded-card px-3 py-2.5 text-left transition-all",
+                "mb-1 flex w-full items-center gap-2 rounded-card px-2 py-1.5 transition-all",
                 selected === char.id
                   ? "bg-accent-100 text-accent-700"
                   : "text-ink hover:bg-well",
               )}
             >
-              <div
-                className={cn(
-                  "flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold",
-                  selected === char.id ? "bg-accent-200 text-accent-700" : "bg-well text-ink-2",
-                )}
+              <button
+                type="button"
+                onClick={() => {
+                  onSelect(char.id);
+                  onToggle();
+                }}
+                className="flex min-w-0 flex-1 items-center gap-3 px-1 py-1 text-left"
               >
-                {char.name.charAt(0).toUpperCase()}
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-semibold">{char.name}</div>
-                <div className="mt-0.5 text-xs text-ink-3">
-                  {lookLabelForModelId(
-                    char.live2d_model,
-                    models?.find((m) => m.id === char.live2d_model)?.type,
+                <div
+                  className={cn(
+                    "flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold",
+                    selected === char.id ? "bg-accent-200 text-accent-700" : "bg-well text-ink-2",
                   )}
+                >
+                  {char.name.charAt(0).toUpperCase()}
                 </div>
-              </div>
-            </button>
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-semibold">{char.name}</div>
+                  <div className="mt-0.5 truncate text-xs text-ink-3">
+                    {lookLabelForModelId(
+                      char.live2d_model,
+                      models?.find((m) => m.id === char.live2d_model)?.type,
+                    )}
+                  </div>
+                </div>
+              </button>
+              {onDeleteCharacter && characters.length > 1 && (
+                confirmDeleteId === char.id ? (
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      loading={deletingId === char.id}
+                      onClick={() => void handleDelete(char.id)}
+                    >
+                      Delete
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setConfirmDeleteId(null)}
+                    >
+                      No
+                    </Button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    title={`Delete ${char.name}`}
+                    onClick={() => {
+                      setDeleteError(null);
+                      setConfirmDeleteId(char.id);
+                    }}
+                    className="shrink-0 rounded-full px-2 py-1 text-xs text-ink-3 hover:bg-clay-50 hover:text-clay-700"
+                  >
+                    ✕
+                  </button>
+                )
+              )}
+            </div>
           ))}
           <button
             type="button"

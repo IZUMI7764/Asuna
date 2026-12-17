@@ -260,6 +260,7 @@ pub fn run() {
             commands::characters::characters_list,
             commands::characters::characters_get,
             commands::characters::characters_create,
+            commands::characters::characters_delete,
             commands::characters::models_list,
             commands::characters::models_import_live2d_dialog,
             commands::characters::models_import_vrm_dialog,

@@ -75,6 +75,49 @@ pub fn characters_create(
 }
 
 #[tauri::command]
+pub fn characters_delete(state: State<Arc<AppState>>, id: String) -> Result<(), String> {
+    require_id(&id)?;
+
+    let existing = state
+        .characters
+        .list_characters()
+        .map_err(|e| e.to_string())?;
+    if existing.len() <= 1 {
+        return Err("You need at least one companion. Create another before deleting this one.".into());
+    }
+
+    let chars_dir = state.data_dir.join("characters");
+    let dir_path = chars_dir.join(&id);
+    let md_path = chars_dir.join(format!("{id}.md"));
+
+    let mut removed = false;
+    if dir_path.is_dir() {
+        fs::remove_dir_all(&dir_path).map_err(|e| format!("Failed to delete companion: {e}"))?;
+        removed = true;
+    }
+    if md_path.is_file() {
+        fs::remove_file(&md_path).map_err(|e| format!("Failed to delete companion: {e}"))?;
+        removed = true;
+    }
+    if !removed {
+        return Err(format!("Companion '{id}' not found."));
+    }
+
+    state.characters.clear_cache();
+
+    if let Ok(mut cfg) = state.config.load() {
+        if cfg.active_character == id {
+            if let Some(next) = existing.into_iter().find(|c| c.id != id) {
+                cfg.active_character = next.id;
+                let _ = state.config.save(&cfg);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
 pub fn models_list(state: State<Arc<AppState>>) -> Result<Vec<ModelInfo>, String> {
     let extra_roots = state
         .resource_dir

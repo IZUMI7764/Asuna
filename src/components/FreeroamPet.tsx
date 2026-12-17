@@ -2,6 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { currentMonitor, getCurrentWindow, LogicalPosition } from "@tauri-apps/api/window";
 import { listDesktopItems, openDesktopItem, type DesktopItem } from "../api/tauri";
+import {
+  COMPANION_ACTIONS,
+  getTouchReaction,
+  type CompanionAction,
+  type CompanionActionId,
+} from "../lib/companionActions";
 import { useWindow } from "../hooks/useWindow";
 import { Button, ExpandIcon, IconButton, Pill } from "./ui";
 
@@ -13,6 +19,7 @@ interface FreeroamPetProps {
   caption?: string | null;
   onSend: (text: string) => void;
   onMicToggle: () => void;
+  onExpressionChange?: (expression: string) => void;
 }
 
 export function FreeroamPet({
@@ -23,11 +30,16 @@ export function FreeroamPet({
   caption,
   onSend,
   onMicToggle,
+  onExpressionChange,
 }: FreeroamPetProps) {
   const { expand } = useWindow();
   const [roaming, setRoaming] = useState(true);
+  const [facing, setFacing] = useState<"left" | "right">("right");
+  const [isWalking, setIsWalking] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [activeAction, setActiveAction] = useState<CompanionActionId>("idle");
   const [input, setInput] = useState("");
   const [desktopItems, setDesktopItems] = useState<DesktopItem[]>([]);
   const [spottedItem, setSpottedItem] = useState<DesktopItem | null>(null);
@@ -35,15 +47,31 @@ export function FreeroamPet({
 
   const draggingRef = useRef(false);
   const dragStartRef = useRef({ x: 0, y: 0, moved: false });
-  const posRef = useRef<{ x: number; y: number; vx: number }>({ x: 400, y: 400, vx: 1.8 });
+  const posRef = useRef<{ x: number; y: number; vx: number }>({ x: 400, y: 400, vx: 2.0 });
+  const bubbleTimerRef = useRef<number | null>(null);
+
+  const showBubble = (text: string, durationMs = 4500) => {
+    setBubbleText(text);
+    if (bubbleTimerRef.current !== null) {
+      window.clearTimeout(bubbleTimerRef.current);
+    }
+    if (durationMs > 0) {
+      bubbleTimerRef.current = window.setTimeout(() => {
+        setBubbleText(null);
+        setSpottedItem(null);
+      }, durationMs);
+    }
+  };
 
   useEffect(() => {
     void listDesktopItems()
       .then((items) => setDesktopItems(items))
       .catch(() => {});
+    return () => {
+      if (bubbleTimerRef.current !== null) window.clearTimeout(bubbleTimerRef.current);
+    };
   }, []);
 
-  // Initialize window position near bottom-right of current monitor
   useEffect(() => {
     let mounted = true;
     (async () => {
@@ -52,9 +80,9 @@ export function FreeroamPet({
         const pos = await win.outerPosition();
         const mon = await currentMonitor();
         const scale = mon?.scaleFactor ?? 1;
+        if (!mounted) return;
         posRef.current.x = pos.x / scale;
         posRef.current.y = pos.y / scale;
-        if (!mounted) return;
       } catch {
         // ignore
       }
@@ -64,9 +92,14 @@ export function FreeroamPet({
     };
   }, []);
 
-  // Autonomous roaming loop along the screen
+  const isSleeping = activeAction === "sleep";
+
+  // Autonomous sideways roaming loop along the screen
   useEffect(() => {
-    if (!roaming || hovered || chatOpen || listening || speaking || isStreaming) return;
+    if (!roaming || isSleeping || hovered || chatOpen || actionsOpen || listening || speaking || isStreaming) {
+      setIsWalking(false);
+      return;
+    }
 
     let cancelled = false;
     let pausedUntil = 0;
@@ -74,7 +107,10 @@ export function FreeroamPet({
     const tick = async () => {
       if (cancelled || draggingRef.current) return;
       const now = Date.now();
-      if (now < pausedUntil) return;
+      if (now < pausedUntil) {
+        setIsWalking(false);
+        return;
+      }
 
       try {
         const win = getCurrentWindow();
@@ -94,18 +130,21 @@ export function FreeroamPet({
           vx = -Math.abs(vx);
         }
 
-        // Keep comfortably near the lower part of the screen unless user dragged elsewhere
+        setFacing(vx < 0 ? "left" : "right");
+        setIsWalking(true);
+
         y = Math.max(20, Math.min(screenH - 330, y));
         posRef.current = { x, y, vx };
         await win.setPosition(new LogicalPosition(Math.round(x), Math.round(y)));
 
-        // Occasionally pause & comment on a desktop icon
-        if (Math.random() < 0.012) {
+        // Occasionally pause & interact with a desktop icon
+        if (Math.random() < 0.01) {
           pausedUntil = now + 5000;
+          setIsWalking(false);
           if (desktopItems.length > 0) {
             const pick = desktopItems[Math.floor(Math.random() * desktopItems.length)];
             setSpottedItem(pick);
-            setBubbleText(`I spotted "${pick.name}" on your desktop!`);
+            showBubble(`I spotted "${pick.name}" on your desktop!`, 5000);
           }
         }
       } catch {
@@ -115,13 +154,14 @@ export function FreeroamPet({
 
     const id = window.setInterval(() => {
       void tick();
-    }, 60);
+    }, 55);
 
     return () => {
       cancelled = true;
+      setIsWalking(false);
       window.clearInterval(id);
     };
-  }, [roaming, hovered, chatOpen, listening, speaking, isStreaming, desktopItems]);
+  }, [roaming, isSleeping, hovered, chatOpen, actionsOpen, listening, speaking, isStreaming, desktopItems]);
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("[data-pet-ui='true']")) return;
@@ -133,7 +173,7 @@ export function FreeroamPet({
     if (!draggingRef.current || dragStartRef.current.moved) return;
     const dx = e.clientX - dragStartRef.current.x;
     const dy = e.clientY - dragStartRef.current.y;
-    if (Math.hypot(dx, dy) > 5) {
+    if (Math.hypot(dx, dy) > 6) {
       dragStartRef.current.moved = true;
       void getCurrentWindow()
         .startDragging()
@@ -153,18 +193,38 @@ export function FreeroamPet({
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return;
+    const wasMoved = dragStartRef.current.moved;
     draggingRef.current = false;
+    if (wasMoved || (e.target as HTMLElement).closest("[data-pet-ui='true']")) return;
+
+    // Human-like touch interaction based on tap height
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+    const reaction = getTouchReaction(relY);
+    setActiveAction("idle");
+    setSpottedItem(null);
+    onExpressionChange?.(reaction.expression);
+    showBubble(reaction.line, 4000);
+  };
+
+  const triggerAction = (action: CompanionAction) => {
+    setActiveAction(action.id);
+    setActionsOpen(false);
+    setSpottedItem(null);
+    onExpressionChange?.(action.expression);
+    showBubble(action.line, action.id === "sleep" ? 0 : 4000);
   };
 
   const triggerInteract = () => {
     if (desktopItems.length > 0) {
       const pick = desktopItems[Math.floor(Math.random() * desktopItems.length)];
       setSpottedItem(pick);
-      setBubbleText(`Want me to open "${pick.name}"?`);
+      showBubble(`Want me to open "${pick.name}"?`, 6000);
     } else {
       setSpottedItem(null);
-      setBubbleText("Roaming your desktop!");
+      showBubble("Roaming your desktop!", 3000);
     }
   };
 
@@ -188,12 +248,28 @@ export function FreeroamPet({
       className="relative h-screen w-screen overflow-hidden select-none"
       style={{ background: "transparent" }}
     >
-      {avatarComponent}
+      <div
+        className="h-full w-full transition-transform duration-200"
+        style={{ transform: facing === "left" ? "scaleX(-1)" : "scaleX(1)" }}
+      >
+        <div
+          className={`h-full w-full ${
+            isSleeping ? "freeroam-sleep" : isWalking ? "freeroam-walk" : ""
+          }`}
+        >
+          {avatarComponent}
+        </div>
+      </div>
 
-      {(listening || speaking || isStreaming) && (
+      {(listening || speaking || isStreaming || isSleeping) && (
         <div className="pointer-events-none absolute right-2 top-2 z-20">
-          <Pill tone={listening ? "peach" : isStreaming ? "honey" : "accent"} dot pulse className="bg-surface-2/95 shadow-soft">
-            {listening ? "Listening" : isStreaming ? "Thinking" : "Speaking"}
+          <Pill
+            tone={listening ? "peach" : isStreaming ? "honey" : "accent"}
+            dot
+            pulse={!isSleeping}
+            className="bg-surface-2/95 shadow-soft"
+          >
+            {listening ? "Listening" : isStreaming ? "Thinking" : isSleeping ? "Zzz..." : "Speaking"}
           </Pill>
         </div>
       )}
@@ -211,7 +287,7 @@ export function FreeroamPet({
                 variant="primary"
                 onClick={() => {
                   void openDesktopItem(spottedItem.path);
-                  setBubbleText(`Opened ${spottedItem.name}!`);
+                  showBubble(`Opened ${spottedItem.name}!`, 3000);
                   setSpottedItem(null);
                 }}
               >
@@ -229,6 +305,28 @@ export function FreeroamPet({
               </Button>
             </div>
           )}
+        </div>
+      )}
+
+      {actionsOpen && (
+        <div
+          data-pet-ui="true"
+          className="absolute bottom-12 left-2 right-2 z-30 flex flex-wrap justify-center gap-1 rounded-card bg-surface-2/95 p-1.5 shadow-float"
+        >
+          {COMPANION_ACTIONS.map((action) => (
+            <button
+              key={action.id}
+              type="button"
+              onClick={() => triggerAction(action)}
+              className={`rounded-full px-2 py-1 text-[11px] font-medium transition-colors ${
+                activeAction === action.id
+                  ? "bg-accent-100 text-accent-700"
+                  : "bg-well text-ink-2 hover:bg-well-2"
+              }`}
+            >
+              {action.emoji} {action.label}
+            </button>
+          ))}
         </div>
       )}
 
@@ -257,17 +355,34 @@ export function FreeroamPet({
 
       <div
         data-pet-ui="true"
-        className={`absolute bottom-2 left-2 right-2 z-20 flex items-center justify-center gap-1 rounded-full bg-surface-2/90 px-2 py-1 shadow-soft backdrop-blur transition-opacity ${
-          hovered || chatOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+        className={`absolute bottom-2 left-1 right-1 z-20 flex items-center justify-center gap-0.5 rounded-full bg-surface-2/90 px-1.5 py-1 shadow-soft backdrop-blur transition-opacity ${
+          hovered || chatOpen || actionsOpen ? "opacity-100" : "opacity-0 pointer-events-none"
         }`}
       >
         <Button size="sm" variant="ghost" onClick={() => setRoaming((r) => !r)}>
           {roaming ? "Pause" : "Walk"}
         </Button>
+        <Button
+          size="sm"
+          variant={actionsOpen ? "primary" : "ghost"}
+          onClick={() => {
+            setActionsOpen((o) => !o);
+            setChatOpen(false);
+          }}
+        >
+          Mood
+        </Button>
         <Button size="sm" variant="ghost" onClick={triggerInteract}>
           Icons
         </Button>
-        <Button size="sm" variant="ghost" onClick={() => setChatOpen((o) => !o)}>
+        <Button
+          size="sm"
+          variant={chatOpen ? "primary" : "ghost"}
+          onClick={() => {
+            setChatOpen((o) => !o);
+            setActionsOpen(false);
+          }}
+        >
           Chat
         </Button>
         <Button size="sm" variant={listening ? "primary" : "ghost"} onClick={onMicToggle}>

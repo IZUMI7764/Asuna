@@ -155,6 +155,10 @@ export async function createCharacter(data: {
   });
 }
 
+export async function deleteCharacter(id: string) {
+  return invoke<void>("characters_delete", { id });
+}
+
 // Models
 export async function listModels() {
   return invoke<ModelInfo[]>("models_list");
