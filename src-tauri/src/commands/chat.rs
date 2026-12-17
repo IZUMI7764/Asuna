@@ -638,6 +638,23 @@ async fn run_chat_stream(
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
+        if crate::acp::fast_path::try_fast_path(
+            &app,
+            &state,
+            &character_id,
+            &user_id,
+            &message,
+            &request_id,
+            &cancel,
+            &model_id,
+            &config.tts,
+            &state.data_dir,
+        )
+        .await?
+        {
+            return Ok(());
+        }
+
         let include_history = {
             let acp = state.acp.lock().unwrap_or_else(|p| p.into_inner());
             !acp.has_live_session(&character_id, &config.agent)

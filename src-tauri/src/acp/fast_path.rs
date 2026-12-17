@@ -1,0 +1,568 @@
+use std::path::Path;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter};
+use tokio_util::sync::CancellationToken;
+
+use crate::AppState;
+
+use super::run::{companion_home_dir, ensure_companion_home};
+
+#[derive(Clone, serde::Serialize)]
+struct FastPathDoneEvent {
+    request_id: String,
+    state_update: serde_json::Value,
+}
+
+#[cfg(windows)]
+mod win32 {
+    use std::ffi::c_void;
+
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+
+    pub const VK_BACK: u8 = 0x08;
+    pub const VK_TAB: u8 = 0x09;
+    pub const VK_CONTROL: u8 = 0x11;
+    pub const VK_MENU: u8 = 0x12; // Alt
+    pub const VK_SHIFT: u8 = 0x10;
+    pub const VK_LWIN: u8 = 0x5B;
+    pub const VK_C: u8 = 0x43;
+    pub const VK_D: u8 = 0x44;
+    pub const VK_R: u8 = 0x52;
+    pub const VK_S: u8 = 0x53;
+    pub const VK_T: u8 = 0x54;
+    pub const VK_V: u8 = 0x56;
+    pub const VK_W: u8 = 0x57;
+    pub const VK_Y: u8 = 0x59;
+    pub const VK_Z: u8 = 0x5A;
+    pub const VK_VOLUME_MUTE: u8 = 0xAD;
+    pub const VK_VOLUME_DOWN: u8 = 0xAE;
+    pub const VK_VOLUME_UP: u8 = 0xAF;
+    pub const VK_MEDIA_NEXT_TRACK: u8 = 0xB0;
+    pub const VK_MEDIA_PREV_TRACK: u8 = 0xB1;
+    pub const VK_MEDIA_PLAY_PAUSE: u8 = 0xB3;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn keybd_event(b_vk: u8, b_scan: u8, dw_flags: u32, dw_extra_info: usize);
+        fn mouse_event(dw_flags: u32, dx: i32, dy: i32, dw_data: i32, dw_extra_info: usize);
+        fn LockWorkStation() -> i32;
+    }
+
+    pub fn tap_key(vk: u8) {
+        unsafe {
+            keybd_event(vk, 0, 0, 0);
+            keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+        }
+    }
+
+    pub fn chord(mods: &[u8], key: u8) {
+        unsafe {
+            for &m in mods {
+                keybd_event(m, 0, 0, 0);
+            }
+            keybd_event(key, 0, 0, 0);
+            keybd_event(key, 0, KEYEVENTF_KEYUP, 0);
+            for &m in mods.iter().rev() {
+                keybd_event(m, 0, KEYEVENTF_KEYUP, 0);
+            }
+        }
+    }
+
+    pub fn scroll(delta: i32) {
+        unsafe {
+            mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0);
+        }
+    }
+
+    pub fn lock_workstation() -> bool {
+        unsafe { LockWorkStation() != 0 }
+    }
+
+    #[allow(dead_code)]
+    fn _unused(_: *const c_void) {}
+}
+
+enum FastAction {
+    Win32Reply {
+        reply: String,
+        action: Win32Action,
+    },
+    PsCommand {
+        args: Vec<String>,
+        reply: String,
+    },
+}
+
+enum Win32Action {
+    Tap(u8),
+    TapRepeat(u8, usize),
+    Chord(Vec<u8>, u8),
+    Scroll(i32),
+    Lock,
+}
+
+fn strip_politeness(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    for prefix in [
+        "asuna ",
+        "hey asuna ",
+        "asuna, ",
+        "please ",
+        "can you ",
+        "could you ",
+        "would you ",
+        "go ahead and ",
+        "just ",
+    ] {
+        if s.to_lowercase().starts_with(prefix) {
+            s = s[prefix.len()..].trim().to_string();
+        }
+    }
+    s.trim_end_matches(['.', '!', ' ']).to_string()
+}
+
+fn is_complex_or_conversational(lower: &str) -> bool {
+    if lower.is_empty() || lower.len() > 140 || lower.contains('?') {
+        return true;
+    }
+    for marker in [
+        " and ",
+        " then ",
+        ";",
+        ",",
+        "why ",
+        "how ",
+        "what ",
+        "who ",
+        "when ",
+        "explain",
+        "write ",
+        "create ",
+        "fix ",
+        "debug ",
+        "code ",
+        "script ",
+        "install ",
+        "uninstall ",
+        "organize ",
+        "click ",
+        "hover ",
+        "drag ",
+        "type ",
+    ] {
+        if lower.contains(marker) {
+            return true;
+        }
+    }
+    false
+}
+
+fn parse_fast_action(raw: &str) -> Option<FastAction> {
+    let cleaned = strip_politeness(raw);
+    let lower = cleaned.to_lowercase();
+    if is_complex_or_conversational(&lower) {
+        return None;
+    }
+
+    #[cfg(windows)]
+    {
+        // 1. Instant Win32 media / volume / lock / hotkeys (<10ms)
+        match lower.as_str() {
+            "pause" | "pause music" | "pause song" | "pause video" | "resume" | "resume music"
+            | "play music" | "play pause" | "play/pause" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Toggled playback.".into(),
+                    action: Win32Action::Tap(win32::VK_MEDIA_PLAY_PAUSE),
+                });
+            }
+            "next" | "next song" | "next track" | "skip" | "skip song" | "skip track" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Skipped to the next track.".into(),
+                    action: Win32Action::Tap(win32::VK_MEDIA_NEXT_TRACK),
+                });
+            }
+            "previous" | "prev" | "previous song" | "previous track" | "prev song" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Went back to the previous track.".into(),
+                    action: Win32Action::Tap(win32::VK_MEDIA_PREV_TRACK),
+                });
+            }
+            "mute" | "unmute" | "mute volume" | "mute audio" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Toggled mute.".into(),
+                    action: Win32Action::Tap(win32::VK_VOLUME_MUTE),
+                });
+            }
+            "volume up" | "turn volume up" | "louder" | "increase volume" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Turned the volume up.".into(),
+                    action: Win32Action::TapRepeat(win32::VK_VOLUME_UP, 5),
+                });
+            }
+            "volume down" | "turn volume down" | "quieter" | "decrease volume" | "lower volume" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Turned the volume down.".into(),
+                    action: Win32Action::TapRepeat(win32::VK_VOLUME_DOWN, 5),
+                });
+            }
+            "lock" | "lock pc" | "lock screen" | "lock computer" | "lock laptop" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Locking your PC.".into(),
+                    action: Win32Action::Lock,
+                });
+            }
+            "show desktop" | "minimize all" | "minimize everything" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Minimized all windows.".into(),
+                    action: Win32Action::Chord(vec![win32::VK_LWIN], win32::VK_D),
+                });
+            }
+            "screenshot" | "take screenshot" | "take a screenshot" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Opened snipping tool.".into(),
+                    action: Win32Action::Chord(vec![win32::VK_LWIN, win32::VK_SHIFT], win32::VK_S),
+                });
+            }
+            "copy" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Copied.".into(),
+                    action: Win32Action::Chord(vec![win32::VK_CONTROL], win32::VK_C),
+                });
+            }
+            "paste" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Pasted.".into(),
+                    action: Win32Action::Chord(vec![win32::VK_CONTROL], win32::VK_V),
+                });
+            }
+            "undo" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Undid the last action.".into(),
+                    action: Win32Action::Chord(vec![win32::VK_CONTROL], win32::VK_Z),
+                });
+            }
+            "redo" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Redid that.".into(),
+                    action: Win32Action::Chord(vec![win32::VK_CONTROL], win32::VK_Y),
+                });
+            }
+            "save" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Saved.".into(),
+                    action: Win32Action::Chord(vec![win32::VK_CONTROL], win32::VK_S),
+                });
+            }
+            "refresh" | "reload" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Refreshed.".into(),
+                    action: Win32Action::Chord(vec![win32::VK_CONTROL], win32::VK_R),
+                });
+            }
+            "new tab" | "open new tab" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Opened a new tab.".into(),
+                    action: Win32Action::Chord(vec![win32::VK_CONTROL], win32::VK_T),
+                });
+            }
+            "close tab" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Closed the tab.".into(),
+                    action: Win32Action::Chord(vec![win32::VK_CONTROL], win32::VK_W),
+                });
+            }
+            "alt tab" | "switch window" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Switched windows.".into(),
+                    action: Win32Action::Chord(vec![win32::VK_MENU], win32::VK_TAB),
+                });
+            }
+            "scroll down" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Scrolled down.".into(),
+                    action: Win32Action::Scroll(-600),
+                });
+            }
+            "scroll up" => {
+                return Some(FastAction::Win32Reply {
+                    reply: "Scrolled up.".into(),
+                    action: Win32Action::Scroll(600),
+                });
+            }
+            _ => {}
+        }
+
+        // 2. Window operations -> win-control.ps1 window / snap
+        for (verb, action) in [
+            ("minimize ", "minimize"),
+            ("minimise ", "minimize"),
+            ("maximize ", "maximize"),
+            ("maximise ", "maximize"),
+            ("restore ", "restore"),
+            ("close ", "close"),
+            ("focus ", "focus"),
+            ("switch to ", "focus"),
+        ] {
+            if let Some(rest) = lower.strip_prefix(verb) {
+                let target = cleaned[verb.len()..].trim();
+                if !target.is_empty() && target.split_whitespace().count() <= 4 {
+                    let _ = rest;
+                    return Some(FastAction::PsCommand {
+                        args: vec![
+                            "window".into(),
+                            "-Action".into(),
+                            action.into(),
+                            "-Target".into(),
+                            target.into(),
+                        ],
+                        reply: format!("Done! {}d {target}.", &action[..1].to_uppercase()),
+                    });
+                }
+            }
+        }
+
+        // 3. Web search: "search <query> on <site/browser>" / "google <query>" / "youtube <query>"
+        if let Some(rest) = lower.strip_prefix("search ") {
+            let orig_rest = cleaned["search ".len()..].trim();
+            if let Some(idx) = rest.rfind(" on ") {
+                let query = orig_rest[..idx].trim();
+                let target = orig_rest[idx + 4..].trim();
+                if !query.is_empty() && !target.is_empty() {
+                    return Some(FastAction::PsCommand {
+                        args: vec![
+                            "web-search".into(),
+                            "-Target".into(),
+                            target.into(),
+                            "-Query".into(),
+                            query.into(),
+                        ],
+                        reply: format!("Searching for {query} on {target}."),
+                    });
+                }
+            } else if !orig_rest.is_empty() {
+                return Some(FastAction::PsCommand {
+                    args: vec!["web-search".into(), "-Query".into(), orig_rest.into()],
+                    reply: format!("Searching for {orig_rest}."),
+                });
+            }
+        }
+        if let Some(rest) = lower.strip_prefix("google ") {
+            let query = cleaned["google ".len()..].trim();
+            if !query.is_empty() && !rest.is_empty() {
+                return Some(FastAction::PsCommand {
+                    args: vec![
+                        "web-search".into(),
+                        "-Target".into(),
+                        "google".into(),
+                        "-Query".into(),
+                        query.into(),
+                    ],
+                    reply: format!("Searching Google for {query}."),
+                });
+            }
+        }
+        if let Some(rest) = lower.strip_prefix("youtube ") {
+            let query = cleaned["youtube ".len()..].trim();
+            if !query.is_empty() && !rest.is_empty() {
+                return Some(FastAction::PsCommand {
+                    args: vec![
+                        "web-search".into(),
+                        "-Target".into(),
+                        "youtube".into(),
+                        "-Query".into(),
+                        query.into(),
+                    ],
+                    reply: format!("Searching YouTube for {query}."),
+                });
+            }
+        }
+
+        // 4. Play music: "play <song> [on youtube|youtube music|spotify]"
+        if let Some(rest) = lower.strip_prefix("play ") {
+            let orig_rest = cleaned["play ".len()..].trim();
+            let (query, service) = if let Some(idx) = rest.rfind(" on spotify") {
+                (orig_rest[..idx].trim(), "spotify")
+            } else if let Some(idx) = rest.rfind(" on youtube music") {
+                (orig_rest[..idx].trim(), "youtube-music")
+            } else if let Some(idx) = rest.rfind(" on youtube") {
+                (orig_rest[..idx].trim(), "youtube")
+            } else {
+                (orig_rest, "youtube")
+            };
+            if !query.is_empty() && !matches!(query.to_lowercase().as_str(), "music" | "song") {
+                return Some(FastAction::PsCommand {
+                    args: vec![
+                        "play-music".into(),
+                        "-Service".into(),
+                        service.into(),
+                        "-Query".into(),
+                        query.into(),
+                    ],
+                    reply: format!("Playing {query}."),
+                });
+            }
+        }
+
+        // 5. Open / Launch single app or URL
+        for verb in ["open ", "launch ", "start "] {
+            if lower.starts_with(verb) {
+                let target = cleaned[verb.len()..].trim();
+                if !target.is_empty() && target.split_whitespace().count() <= 4 {
+                    return Some(FastAction::PsCommand {
+                        args: vec!["open".into(), "-Target".into(), target.into()],
+                        reply: format!("Opened {target}."),
+                    });
+                }
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(windows)]
+async fn execute_ps_command(companion_home: &Path, args: &[String]) -> Result<(), String> {
+    use tokio::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let script_path = companion_home.join("tools").join("win-control.ps1");
+    if !script_path.exists() {
+        return Err("win-control.ps1 not found".into());
+    }
+
+    let mut cmd = Command::new("powershell");
+    cmd.arg("-NoProfile")
+        .arg("-ExecutionPolicy")
+        .arg("Bypass")
+        .arg("-File")
+        .arg(&script_path);
+    for arg in args {
+        cmd.arg(arg);
+    }
+    cmd.current_dir(companion_home)
+        .creation_flags(CREATE_NO_WINDOW);
+
+    let output = tokio::time::timeout(std::time::Duration::from_secs(12), cmd.output())
+        .await
+        .map_err(|_| "fast path timed out".to_string())?
+        .map_err(|e| e.to_string())?;
+
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if stderr.is_empty() {
+            "fast path failed".into()
+        } else {
+            stderr
+        })
+    }
+}
+
+/// Execute clear single-intent Windows commands in milliseconds without waiting for OpenCode.
+/// Returns `Ok(true)` if handled and emitted to the chat stream, `Ok(false)` to fall back to ACP.
+#[allow(clippy::too_many_arguments)]
+pub async fn try_fast_path(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    character_id: &str,
+    user_id: &str,
+    user_message: &str,
+    request_id: &str,
+    cancel: &CancellationToken,
+    model_id: &str,
+    tts_config: &meuxe_core::config::types::TtsConfig,
+    data_dir: &Path,
+) -> Result<bool, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            app,
+            state,
+            character_id,
+            user_id,
+            user_message,
+            request_id,
+            cancel,
+            model_id,
+            tts_config,
+            data_dir,
+        );
+        return Ok(false);
+    }
+
+    #[cfg(windows)]
+    {
+        let Some(action) = parse_fast_action(user_message) else {
+            return Ok(false);
+        };
+
+        let reply = match action {
+            FastAction::Win32Reply { reply, action } => {
+                match action {
+                    Win32Action::Tap(vk) => win32::tap_key(vk),
+                    Win32Action::TapRepeat(vk, count) => {
+                        for _ in 0..count {
+                            win32::tap_key(vk);
+                        }
+                    }
+                    Win32Action::Chord(mods, key) => win32::chord(&mods, key),
+                    Win32Action::Scroll(delta) => win32::scroll(delta),
+                    Win32Action::Lock => {
+                        if !win32::lock_workstation() {
+                            return Ok(false);
+                        }
+                    }
+                }
+                reply
+            }
+            FastAction::PsCommand { args, reply } => {
+                ensure_companion_home(data_dir).map_err(|e| e.to_string())?;
+                let home = companion_home_dir(data_dir);
+                if execute_ps_command(&home, &args).await.is_err() {
+                    return Ok(false);
+                }
+                reply
+            }
+        };
+
+        if cancel.is_cancelled() {
+            return Ok(true);
+        }
+
+        let mut current_expression = "happy".to_string();
+        let mut sentence_index = 0u32;
+        let mut buffer = format!("[expression:happy] {reply}");
+
+        crate::commands::chat::drain_buffer_sentences(
+            app,
+            state,
+            model_id,
+            &mut current_expression,
+            tts_config,
+            request_id,
+            cancel,
+            &mut sentence_index,
+            &mut buffer,
+            true,
+        );
+
+        let _ = state
+            .sessions
+            .append_message(character_id, user_id, "user", user_message, None);
+        let _ = state
+            .sessions
+            .append_message(character_id, user_id, "assistant", &reply, None);
+
+        let _ = app.emit(
+            "chat:done",
+            FastPathDoneEvent {
+                request_id: request_id.to_string(),
+                state_update: serde_json::Value::Null,
+            },
+        );
+
+        Ok(true)
+    }
+}

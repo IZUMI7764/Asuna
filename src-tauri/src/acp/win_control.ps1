@@ -33,7 +33,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-Add-Type @"
+$win32Source = @"
 using System;
 using System.Runtime.InteropServices;
 
@@ -105,11 +105,41 @@ public static class MeuxeWin32 {
 }
 "@
 
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$cacheDir = Join-Path $env:LOCALAPPDATA "Asuna"
+$win32Dll = Join-Path $cacheDir "MeuxeWin32_v1.dll"
+if (-not ("MeuxeWin32" -as [type])) {
+    if (Test-Path $win32Dll) {
+        try {
+            Add-Type -Path $win32Dll
+        } catch {
+            Add-Type -TypeDefinition $win32Source
+        }
+    } else {
+        try {
+            if (-not (Test-Path $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null }
+            Add-Type -TypeDefinition $win32Source -OutputAssembly $win32Dll
+            Add-Type -Path $win32Dll
+        } catch {
+            Add-Type -TypeDefinition $win32Source
+        }
+    }
+}
+
+$needsForms = $Command -in @("snap", "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "type", "search-in-app", "automate", "power")
+$needsUia = $Command -in @("ui-find", "ui-click", "automate")
+$needsOcr = $Command -in @("ocr-find", "ocr-click", "ui-click", "automate")
+
+if ($needsForms) {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+}
+if ($needsUia) {
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+}
+if ($needsOcr) {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+}
 
 [void][MeuxeWin32]::SetProcessDPIAware()
 
