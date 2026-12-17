@@ -6,6 +6,7 @@ use reqwest::Client;
 use std::collections::HashSet;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext};
 
 #[derive(Clone)]
@@ -96,6 +97,7 @@ fn transcription_backends(config: &AppConfig) -> Vec<TranscriptionBackend> {
     backends
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn whisper_transcribe_inner(ctx: &WhisperContext, pcm_samples: &[f32]) -> Result<String, String> {
     let mut state = ctx
         .create_state()
@@ -114,14 +116,14 @@ fn whisper_transcribe_inner(ctx: &WhisperContext, pcm_samples: &[f32]) -> Result
         .full(params, pcm_samples)
         .map_err(|e| format!("whisper full: {e}"))?;
 
-    let num_segments = state
-        .full_n_segments()
-        .map_err(|e| format!("whisper segments: {e}"))?;
+    let num_segments = state.full_n_segments();
 
     let mut text = String::new();
     for i in 0..num_segments {
-        if let Ok(segment) = state.full_get_segment_text(i) {
-            text.push_str(&segment);
+        if let Some(segment) = state.get_segment(i) {
+            if let Ok(s) = segment.to_str_lossy() {
+                text.push_str(&s);
+            }
         }
     }
 
@@ -138,34 +140,46 @@ fn num_cpus() -> i32 {
 /// Accepts base64-encoded f32 PCM audio at 16kHz mono.
 #[tauri::command]
 pub async fn voice_transcribe_local(pcm_base64: String) -> Result<String, String> {
-    let pcm_bytes = STANDARD
-        .decode(pcm_base64.trim())
-        .map_err(|e| format!("Invalid PCM payload: {e}"))?;
-
-    if pcm_bytes.len() % 4 != 0 {
-        return Err("PCM data length must be a multiple of 4 bytes (f32)".into());
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = pcm_base64;
+        return Err(
+            "On-device Whisper is only available on desktop. Configure a remote speech API in Settings."
+                .to_string(),
+        );
     }
 
-    let pcm_samples: Vec<f32> = pcm_bytes
-        .chunks_exact(4)
-        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-        .collect();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let pcm_bytes = STANDARD
+            .decode(pcm_base64.trim())
+            .map_err(|e| format!("Invalid PCM payload: {e}"))?;
 
-    if pcm_samples.is_empty() {
-        return Err("Empty PCM audio data".into());
+        if pcm_bytes.len() % 4 != 0 {
+            return Err("PCM data length must be a multiple of 4 bytes (f32)".into());
+        }
+
+        let pcm_samples: Vec<f32> = pcm_bytes
+            .chunks_exact(4)
+            .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+            .collect();
+
+        if pcm_samples.is_empty() {
+            return Err("Empty PCM audio data".into());
+        }
+
+        let ctx = crate::whisper::get_ctx()?;
+
+        let text = tokio::task::spawn_blocking(move || whisper_transcribe_inner(&ctx, &pcm_samples))
+            .await
+            .map_err(|e| format!("whisper task: {e}"))??;
+
+        if text.is_empty() {
+            return Err("No speech detected".into());
+        }
+
+        Ok(text)
     }
-
-    let ctx = crate::whisper::get_ctx()?;
-
-    let text = tokio::task::spawn_blocking(move || whisper_transcribe_inner(&ctx, &pcm_samples))
-        .await
-        .map_err(|e| format!("whisper task: {e}"))??;
-
-    if text.is_empty() {
-        return Err("No speech detected".into());
-    }
-
-    Ok(text)
 }
 
 /// Transcribe using remote API (OpenAI/Groq Whisper).
@@ -248,9 +262,28 @@ pub async fn voice_transcribe(
     })
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[derive(serde::Serialize)]
+pub struct WhisperStatus {
+    pub downloaded: bool,
+    pub loaded: bool,
+    pub model_size_mb: u64,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
 pub fn voice_whisper_status(state: State<'_, Arc<AppState>>) -> crate::whisper::WhisperStatus {
     crate::whisper::whisper_status(&state.data_dir)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub fn voice_whisper_status(_state: State<'_, Arc<AppState>>) -> WhisperStatus {
+    WhisperStatus {
+        downloaded: false,
+        loaded: false,
+        model_size_mb: 0,
+    }
 }
 
 #[tauri::command]
@@ -258,5 +291,13 @@ pub async fn voice_whisper_download(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    crate::whisper::download_whisper_model(&app, &state.data_dir).await
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        crate::whisper::download_whisper_model(&app, &state.data_dir).await
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, state);
+        Err("On-device Whisper download is not available on mobile.".to_string())
+    }
 }

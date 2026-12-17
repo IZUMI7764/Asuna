@@ -98,7 +98,7 @@ export function AgentSection({
       {showToolPermissions && (
         <Field
           label="Tool permissions"
-          hint="Agents ask before reading files or running commands. Choose whether Meuxe answers for you."
+          hint="Agents ask before reading files or running commands. Choose whether Asuna answers for you."
         >
           <div className="grid gap-2 sm:grid-cols-2">
             <ChoiceCard

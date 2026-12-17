@@ -4,13 +4,16 @@ version = "0.1.6"
 edition = "2021"
 license = "MIT"
 
+[lib]
+name = "meuxe_desktop"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2.6", features = [] }
 
 [dependencies]
-tauri = { version = "2.11", features = ["protocol-asset", "macos-private-api", "tray-icon"] }
+tauri = { version = "2.11", features = ["protocol-asset", "macos-private-api"] }
 tauri-plugin-shell = "2"
-tauri-plugin-global-shortcut = "2"
 meuxe-core = { path = "../crates/meuxe-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -18,12 +21,9 @@ tokio = { version = "1", features = ["full"] }
 regex = "1"
 base64 = "0.22"
 percent-encoding = "2"
-rfd = "0.15"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream"] }
-whisper-rs = "0.14"
 tokio-util = "0.7"
 bytes = "1.11.1"
-agent-client-protocol = "2"
 sha2 = "0.10"
 futures-util = "0.3"
 tauri-plugin-process = "2"
@@ -32,7 +32,12 @@ tauri-plugin-process = "2"
 webkit2gtk = { version = "2.0.2", default-features = false, features = ["v2_40"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri = { version = "2.11", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
 tauri-plugin-updater = "2"
+rfd = "0.15"
+whisper-rs = "0.16"
+agent-client-protocol = "2"
 
 [dev-dependencies]
 tempfile = "3"

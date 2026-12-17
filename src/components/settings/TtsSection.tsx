@@ -59,13 +59,13 @@ export function TtsSection({
             ? "Memory and chat stay on this device. Cloud voices send spoken text to the service you choose."
             : value.provider === "system"
               ? "Memory, chat, and this system voice stay on this device. Cloud voices are optional."
-              : "Memory and chat stay on this device. Meuxe TTS uses the network; studio voices are optional."}
+              : "Memory and chat stay on this device. Asuna TTS uses the network; studio voices are optional."}
         </Notice>
       )}
 
       {showBuiltInNotice && (
         <Notice tone="success" className="mb-4">
-          Meuxe TTS is built in and free - ready to use with no API key. System voice stays on this computer. ElevenLabs and OpenAI are optional if you want studio voices.
+          Asuna TTS is built in and free - ready to use with no API key. System voice stays on this computer. ElevenLabs and OpenAI are optional if you want studio voices.
         </Notice>
       )}
 
@@ -122,7 +122,7 @@ export function TtsSection({
         <Notice tone="success">
           {value.provider === "system"
             ? "System voice stays on this computer and does not need an API key."
-            : "Meuxe TTS is the default - built in and free, with no account or API key needed."}
+            : "Asuna TTS is the default - built in and free, with no account or API key needed."}
         </Notice>
       )}
 

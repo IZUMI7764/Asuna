@@ -24,7 +24,7 @@ export const ACP_AGENT_PRESETS: Record<
   custom: {
     title: "Custom",
     tagline: "Bring your own",
-    blurb: "Point Meuxe at any compatible assistant already on your machine.",
+    blurb: "Point Asuna at any compatible assistant already on your machine.",
   },
 };
 

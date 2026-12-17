@@ -1,5 +1,9 @@
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use tauri::AppHandle;
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn create_mini_widget(
     app: &AppHandle,
     selected_character_id: Option<&str>,
@@ -17,9 +21,10 @@ pub fn create_mini_widget(
     }
 
     WebviewWindowBuilder::new(app, "mini", WebviewUrl::App(query.into()))
-        .title("Meuxe")
+        .title("Asuna")
         .inner_size(280.0, 420.0)
         .transparent(true)
+        .shadow(false)
         .decorations(false)
         .always_on_top(true)
         .resizable(false)
@@ -29,6 +34,7 @@ pub fn create_mini_widget(
     Ok(())
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -36,18 +42,21 @@ pub fn show_main_window(app: &AppHandle) {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn hide_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn close_mini_widget(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("mini") {
         let _ = window.close();
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Clone, serde::Serialize)]
 struct ModeChangedEvent {
     mode: String,
@@ -58,7 +67,40 @@ pub fn window_toggle_mini(
     app: AppHandle,
     selected_character_id: Option<String>,
 ) -> Result<(), String> {
-    if app.get_webview_window("mini").is_some() {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if app.get_webview_window("mini").is_some() {
+            close_mini_widget(&app);
+            show_main_window(&app);
+            let _ = app.emit(
+                "app:mode-changed",
+                ModeChangedEvent {
+                    mode: "full".to_string(),
+                },
+            );
+        } else {
+            hide_main_window(&app);
+            create_mini_widget(&app, selected_character_id.as_deref())?;
+            let _ = app.emit(
+                "app:mode-changed",
+                ModeChangedEvent {
+                    mode: "mini".to_string(),
+                },
+            );
+        }
+        Ok(())
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, selected_character_id);
+        Err("Mini widget mode is only supported on desktop.".to_string())
+    }
+}
+
+#[tauri::command]
+pub fn window_expand(app: AppHandle) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
         close_mini_widget(&app);
         show_main_window(&app);
         let _ = app.emit(
@@ -67,28 +109,8 @@ pub fn window_toggle_mini(
                 mode: "full".to_string(),
             },
         );
-    } else {
-        hide_main_window(&app);
-        create_mini_widget(&app, selected_character_id.as_deref())?;
-        let _ = app.emit(
-            "app:mode-changed",
-            ModeChangedEvent {
-                mode: "mini".to_string(),
-            },
-        );
     }
-    Ok(())
-}
-
-#[tauri::command]
-pub fn window_expand(app: AppHandle) -> Result<(), String> {
-    close_mini_widget(&app);
-    show_main_window(&app);
-    let _ = app.emit(
-        "app:mode-changed",
-        ModeChangedEvent {
-            mode: "full".to_string(),
-        },
-    );
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = app;
     Ok(())
 }

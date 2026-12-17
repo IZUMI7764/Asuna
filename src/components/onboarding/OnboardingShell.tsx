@@ -21,7 +21,7 @@ const STEP_SUBTITLES = [
   "Pick a default look. You can explore more models later when you add another companion.",
   "Give them a name and a vibe that fits.",
   "Pick a voice and tap listen.",
-  "Meuxe is the face and memory. Choose the assistant on your computer that powers chat.",
+  "Asuna is the face and memory. Choose the assistant on your computer that powers chat.",
   "",
 ];
 
@@ -55,7 +55,7 @@ export function OnboardingShell({
       <header className="flex h-14 shrink-0 items-center justify-between px-5">
         <div className="flex items-center gap-2">
           <MeuxeMark className="h-7 w-7" />
-          <span className="text-sm font-semibold text-ink">Meuxe</span>
+          <span className="text-sm font-semibold text-ink">Asuna</span>
         </div>
         {!isDone && (
           <div

@@ -72,8 +72,8 @@ pub(crate) fn build_acp_agent_prompt(
     include_history: bool,
 ) -> String {
     let mut parts = vec![
-        "## Meuxe companion (required)".to_string(),
-        "You are the user's companion in the Meuxe desktop app - not OpenCode, not a generic coding CLI, and not a nameless assistant."
+        "## Asuna companion (required)".to_string(),
+        "You are Asuna, the user's AI companion in the Asuna desktop app - not OpenCode, not a generic coding CLI, and not a nameless assistant."
             .to_string(),
         "When asked who you are, answer as the companion described in the persona below. Stay in character for every reply."
             .to_string(),
@@ -636,33 +636,161 @@ async fn run_chat_stream(
     persona_context.push_str("\n\n## Memory notes (required)\n");
     persona_context.push_str(meuxe_core::memory::TURN_NOTES_INSTRUCTIONS);
 
-    let include_history = {
-        let acp = state.acp.lock().unwrap_or_else(|p| p.into_inner());
-        !acp.has_live_session(&character_id, &config.agent)
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let include_history = {
+            let acp = state.acp.lock().unwrap_or_else(|p| p.into_inner());
+            !acp.has_live_session(&character_id, &config.agent)
+        };
+
+        let acp_prompt = build_acp_agent_prompt(
+            &persona_context,
+            &prompt_result.messages,
+            &message,
+            include_history,
+        );
+
+        crate::acp::run_acp_chat_stream(crate::acp::RunAcpChatStreamParams {
+            app,
+            state,
+            character_id,
+            user_message: message,
+            agent_prompt: acp_prompt,
+            request_id,
+            cancel,
+            persona_context,
+            memory_snapshot: prompt_result.snapshot,
+            model_id,
+            tts_config: config.tts.clone(),
+            agent_config: config.agent.clone(),
+        })
+        .await
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        run_mobile_llm_chat_stream(
+            app,
+            state,
+            character_id,
+            message,
+            request_id,
+            cancel,
+            persona_context,
+            prompt_result.messages,
+            config.llm.clone(),
+        )
+        .await
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+async fn run_mobile_llm_chat_stream(
+    app: AppHandle,
+    state: Arc<AppState>,
+    character_id: String,
+    user_message: String,
+    request_id: String,
+    cancel: CancellationToken,
+    persona_context: String,
+    history: Vec<meuxe_core::llm::types::ChatMessage>,
+    llm: meuxe_core::config::types::LlmConfig,
+) -> Result<(), String> {
+    let api_key = llm
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "Configure an LLM API key in Settings before chatting on Android.".to_string()
+        })?;
+    let base_url = if llm.base_url.trim().is_empty() {
+        "https://api.openai.com/v1"
+    } else {
+        llm.base_url.trim().trim_end_matches('/')
+    };
+    let model = if llm.model.trim().is_empty() {
+        "gpt-4o-mini"
+    } else {
+        llm.model.trim()
     };
 
-    let acp_prompt = build_acp_agent_prompt(
-        &persona_context,
-        &prompt_result.messages,
-        &message,
-        include_history,
+    let mut api_messages = vec![serde_json::json!({
+        "role": "system",
+        "content": persona_context,
+    })];
+    for msg in &history {
+        if msg.role == "user" || msg.role == "assistant" {
+            let text = msg.content_str().trim().to_string();
+            if !text.is_empty() {
+                api_messages.push(serde_json::json!({
+                    "role": msg.role,
+                    "content": text,
+                }));
+            }
+        }
+    }
+    api_messages.push(serde_json::json!({
+        "role": "user",
+        "content": user_message,
+    }));
+
+    let client = reqwest::Client::new();
+    let req = client
+        .post(format!("{base_url}/chat/completions"))
+        .bearer_auth(api_key)
+        .json(&serde_json::json!({
+            "model": model,
+            "messages": api_messages,
+        }))
+        .send();
+
+    let response = tokio::select! {
+        _ = cancel.cancelled() => return Ok(()),
+        res = req => res.map_err(|e| format!("LLM request failed: {e}"))?,
+    };
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(format!("LLM API error ({status}): {body}"));
+    }
+
+    let payload: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|e| format!("Invalid LLM response JSON: {e}"))?;
+    let reply = payload["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+
+    if !reply.is_empty() {
+        let _ = app.emit(
+            "chat:token",
+            serde_json::json!({
+                "request_id": request_id,
+                "token": reply,
+            }),
+        );
+    }
+
+    let clean_reply = clean_text_for_memory(&reply);
+    let _ = state.sessions.append_messages(
+        &character_id,
+        &[
+            meuxe_core::llm::types::ChatMessage::user(&user_message),
+            meuxe_core::llm::types::ChatMessage::assistant(&clean_reply),
+        ],
     );
 
-    crate::acp::run_acp_chat_stream(crate::acp::RunAcpChatStreamParams {
-        app,
-        state,
-        character_id,
-        user_message: message,
-        agent_prompt: acp_prompt,
-        request_id,
-        cancel,
-        persona_context,
-        memory_snapshot: prompt_result.snapshot,
-        model_id,
-        tts_config: config.tts.clone(),
-        agent_config: config.agent.clone(),
-    })
-    .await
+    let _ = app.emit(
+        "chat:done",
+        ChatDoneEvent {
+            request_id,
+            state_update: serde_json::json!({}),
+        },
+    );
+    Ok(())
 }
 
 #[cfg(test)]

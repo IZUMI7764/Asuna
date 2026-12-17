@@ -8,9 +8,9 @@ export interface TtsPresetUi {
 
 export const TTS_PRESETS_UI: Record<string, TtsPresetUi> = {
   tiktok: {
-    name: "Meuxe TTS",
+    name: "Asuna TTS",
     needs_key: false,
-    hint: "Built into Meuxe - free, no API key needed",
+    hint: "Built into Asuna - free, no API key needed",
   },
   system: {
     name: "System voice",

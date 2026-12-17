@@ -61,11 +61,11 @@ const SETTINGS_TTS_PRESETS: Record<string, { name: string; needs_key: boolean; h
 const PAGE_META: Record<SettingsPage, { title: string; description: string }> = {
   llm: {
     title: "Agent",
-    description: "Your companion thinks with an assistant already on your computer. Meuxe adds their personality, memory, voice, and face.",
+    description: "Your companion thinks with an assistant already on your computer. Asuna adds their personality, memory, voice, and face.",
   },
   tts: {
     title: "Voice",
-    description: "Choose how your companion sounds. Meuxe TTS is free and ready; system and studio voices are optional.",
+    description: "Choose how your companion sounds. Asuna TTS is free and ready; system and studio voices are optional.",
   },
   avatar: {
     title: "Avatar on screen",
@@ -85,7 +85,7 @@ const PAGE_META: Record<SettingsPage, { title: string; description: string }> = 
   },
   updates: {
     title: "App updates",
-    description: "Keep Meuxe up to date with the latest improvements and fixes.",
+    description: "Keep Asuna up to date with the latest improvements and fixes.",
   },
   privacy: {
     title: "Privacy & data",
@@ -527,7 +527,7 @@ export function Settings({
           <PrivacyCard
             title="Uses the network when you choose"
             items={[
-              "Meuxe TTS (the default voice)",
+              "Asuna TTS (the default voice)",
               "Your chat assistant, and anything that assistant does online",
               "ElevenLabs or OpenAI voices, only if you turn them on",
               "One-time speech model download from Hugging Face when you first use the mic",

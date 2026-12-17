@@ -34,21 +34,55 @@ pub fn companion_home_dir(data_dir: &Path) -> std::path::PathBuf {
 
 pub fn ensure_companion_home(data_dir: &Path) -> std::io::Result<()> {
     let root = companion_home_dir(data_dir);
-    for sub in ["persona", "memory", "relationship", "journal", "workspace"] {
+    for sub in [
+        "persona",
+        "memory",
+        "relationship",
+        "journal",
+        "workspace",
+        "tools",
+    ] {
         std::fs::create_dir_all(root.join(sub))?;
+    }
+    #[cfg(windows)]
+    {
+        std::fs::write(
+            root.join("tools").join("win-control.ps1"),
+            include_str!("win_control.ps1"),
+        )?;
     }
     Ok(())
 }
 
 pub fn render_agents_md(persona_context: &str) -> String {
+    let platform_tools = if cfg!(windows) {
+        "\n## Windows laptop control\n\
+You have full access to help the user control their Windows laptop via PowerShell and `tools\\win-control.ps1` (relative to your current working directory):\n\
+- List open windows: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 list-windows`\n\
+- Minimize / maximize / restore / focus / close a window: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 window -Action minimize -Target \"<app or title>\"`\n\
+- Snap/arrange a window (`left`, `right`, `top`, `bottom`, `center`, `fullscreen`): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 snap -Target \"<app or title>\" -Position left`\n\
+- Open any installed app (searches PATH, Start Menu, and Windows Store apps), file, folder, or URL: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 open -Target \"<app, path, or url>\"`\n\
+- Search inside an open app (`Ctrl+F` + query + Enter): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 search-in-app -Target \"<app>\" -Query \"<text>\"`\n\
+- Send hotkeys or type into a window: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 hotkey -Target \"<app>\" -Keys \"^l\"` and `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 type -Target \"<app>\" -Text \"hello\" -PressEnter`\n\
+- Control media & volume (`play-pause`, `next`, `prev`, `stop`, `vol-up`, `vol-down`, `mute`): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 media -Action play-pause`\n\
+- Play/search music online (`youtube`, `youtube-music`, `spotify`): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 play-music -Service youtube-music -Query \"<song or artist>\"`\n\
+- Search files across the PC: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 search -Query \"<pattern>\" -Path \"<optional folder>\"`\n\
+- Organize files in a folder (`by-extension` or `by-date`, add `-DryRun` to preview): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 organize -Source \"<folder>\" -Mode by-extension`\n\
+- For coding, git, builds, web requests, or custom automation anywhere on the laptop, use PowerShell and standard developer tools directly.\n"
+    } else {
+        ""
+    };
+
     format!(
-        "# Meuxe companion session\n\n\
-You are the Meuxe companion in the persona below - not OpenCode, not Codex, and not a coding CLI.\n\
-When they need help with their computer, use tools, files, and terminals. Stay in character the whole time: talk like the companion, not like a CLI log.\n\
+        "# Asuna companion session\n\n\
+You are Asuna, the user's AI companion in the persona below - not OpenCode, not Codex, and not a coding CLI.\n\
+When they need help with their computer, use tools, files, and terminals. Stay in character the whole time: talk like Asuna, not like a CLI log.\n\
 Do not poke around this machine unless they asked. Never mention OpenCode, audio devices, the workspace, or that you are an agent.\n\
 Start every spoken sentence with `[expression:NAME]`.\n\
-Always end with a `<<<meuxe ... >>>` memory block (`{{}}` if nothing changed). Never mention the block out loud.\n\n\
+Always end with a `<<<meuxe ... >>>` memory block (`{{}}` if nothing changed). Never mention the block out loud.\n\
+{platform_tools}\n\
 {persona}\n",
+        platform_tools = platform_tools,
         persona = persona_context.trim()
     )
 }

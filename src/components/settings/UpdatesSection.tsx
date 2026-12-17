@@ -2,7 +2,7 @@ import { useAppUpdater } from "../../hooks/useAppUpdater";
 import { openExternalUrl } from "../../lib/openExternal";
 import { Button, Notice, Pill, SectionTitle, Surface } from "../ui";
 
-const RELEASES_URL = "https://github.com/meet447/Meuxe/releases";
+const RELEASES_URL = "https://github.com/IZUMI7764/Asuna/releases";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -18,7 +18,7 @@ export function UpdatesSection() {
       <Surface tone="well" elevation="none" className="p-5">
         <SectionTitle>App updates</SectionTitle>
         <p className="mt-2 text-sm leading-relaxed text-ink-2">
-          In-app updates are available in the installed Meuxe app. Downloads from{" "}
+          In-app updates are available in the installed Asuna app. Downloads from{" "}
           <button
             type="button"
             className="font-medium text-accent-600 underline-offset-2 hover:underline"
@@ -39,7 +39,7 @@ export function UpdatesSection() {
         <Pill tone="neutral">v{appVersion}</Pill>
       </div>
       <p className="mt-2 text-sm leading-relaxed text-ink-2">
-        Meuxe checks GitHub Releases for signed updates. Your chat, memories, and settings stay on this device.
+        Asuna checks GitHub Releases for signed updates. Your chat, memories, and settings stay on this device.
       </p>
 
       <div role="status" aria-live="polite">
@@ -48,7 +48,7 @@ export function UpdatesSection() {
         )}
 
         {state.status === "up-to-date" && (
-          <Notice tone="success" className="mt-4">You’re up to date. Meuxe {appVersion} is the latest version.</Notice>
+          <Notice tone="success" className="mt-4">You’re up to date. Asuna {appVersion} is the latest version.</Notice>
         )}
 
         {state.status === "error" && (
@@ -59,7 +59,7 @@ export function UpdatesSection() {
 
         {state.status === "available" && (
           <Notice tone="info" className="mt-4">
-            Meuxe {state.update.version} is available.
+            Asuna {state.update.version} is available.
             {state.update.notes ? (
               <span className="mt-2 block whitespace-pre-wrap text-ink-2">{state.update.notes}</span>
             ) : null}
@@ -68,7 +68,7 @@ export function UpdatesSection() {
 
         {state.status === "downloading" && (
           <Notice tone="info" className="mt-4">
-            Downloading Meuxe {state.update.version}…
+            Downloading Asuna {state.update.version}…
             {state.progress.total != null
               ? ` ${formatBytes(state.progress.downloaded)} / ${formatBytes(state.progress.total)}`
               : state.progress.downloaded > 0
@@ -79,7 +79,7 @@ export function UpdatesSection() {
 
         {state.status === "ready" && (
           <Notice tone="success" className="mt-4">
-            Meuxe {state.update.version} is installed. Restart to finish.
+            Asuna {state.update.version} is installed. Restart to finish.
           </Notice>
         )}
       </div>
@@ -87,7 +87,7 @@ export function UpdatesSection() {
       <div className="mt-4 flex flex-wrap items-center gap-3">
         {state.status === "ready" ? (
           <Button className="shrink-0" variant="primary" onClick={() => void restart()}>
-            Restart Meuxe
+            Restart Asuna
           </Button>
         ) : state.status === "available" || state.status === "downloading" ? (
           <Button className="shrink-0" variant="primary" loading={state.status === "downloading"} onClick={() => void install()}>

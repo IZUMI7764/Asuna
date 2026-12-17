@@ -2,8 +2,14 @@ import { useState, useEffect, useCallback } from "react";
 import { toggleMiniMode, expandWindow } from "../api/tauri";
 
 export function useWindow() {
-  const [isMiniMode, setIsMiniMode] = useState(false);
-  const [miniCharacterId, setMiniCharacterId] = useState<string | null>(null);
+  const [isMiniMode, setIsMiniMode] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get("mode") === "mini";
+  });
+  const [miniCharacterId, setMiniCharacterId] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get("character");
+  });
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);

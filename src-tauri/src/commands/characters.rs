@@ -4,6 +4,7 @@ use crate::AppState;
 use meuxe_core::character::slugify;
 use meuxe_core::character::types::{Character, CharacterSummary, ModelInfo};
 use meuxe_core::MeuxeError;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use rfd::FileDialog;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -88,15 +89,23 @@ pub fn models_list(state: State<Arc<AppState>>) -> Result<Vec<ModelInfo>, String
 pub async fn models_import_live2d_dialog(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Option<ModelInfo>, String> {
-    let data_dir = state.data_dir.clone();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = state;
+        return Err("Folder picker is not available on mobile; use URL import instead.".to_string());
+    }
 
-    tokio::task::spawn_blocking(move || {
-        let Some(source_dir) = FileDialog::new()
-            .set_title("Select Live2D Model Folder")
-            .pick_folder()
-        else {
-            return Ok(None);
-        };
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let data_dir = state.data_dir.clone();
+
+        tokio::task::spawn_blocking(move || {
+            let Some(source_dir) = FileDialog::new()
+                .set_title("Select Live2D Model Folder")
+                .pick_folder()
+            else {
+                return Ok(None);
+            };
 
         if !contains_live2d_model(&source_dir) {
             return Err("Selected folder does not contain a Live2D .model3.json file.".to_string());
@@ -132,6 +141,7 @@ pub async fn models_import_live2d_dialog(
     })
     .await
     .map_err(|e| e.to_string())?
+    }
 }
 
 #[tauri::command]
@@ -193,16 +203,24 @@ pub async fn models_install_from_url(
 pub async fn models_import_vrm_dialog(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Option<ModelInfo>, String> {
-    let data_dir = state.data_dir.clone();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = state;
+        return Err("File picker is not available on mobile; use URL import instead.".to_string());
+    }
 
-    tokio::task::spawn_blocking(move || {
-        let Some(source_file) = FileDialog::new()
-            .set_title("Select VRM Model File")
-            .add_filter("VRM Model", &["vrm"])
-            .pick_file()
-        else {
-            return Ok(None);
-        };
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let data_dir = state.data_dir.clone();
+
+        tokio::task::spawn_blocking(move || {
+            let Some(source_file) = FileDialog::new()
+                .set_title("Select VRM Model File")
+                .add_filter("VRM Model", &["vrm"])
+                .pick_file()
+            else {
+                return Ok(None);
+            };
 
         let extension = source_file
             .extension()
@@ -242,6 +260,7 @@ pub async fn models_import_vrm_dialog(
     })
     .await
     .map_err(|e| e.to_string())?
+    }
 }
 
 fn unique_dir_path(root: &Path, base_name: &str) -> PathBuf {

@@ -1,7 +1,10 @@
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod acp;
 mod bundled_assets;
 mod commands;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod tray;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod whisper;
 mod window;
 
@@ -14,6 +17,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::acp::AcpConnectionManager;
 use tauri::Manager;
 
@@ -28,6 +32,7 @@ pub struct AppState {
     pub chat_cancel: std::sync::Mutex<Option<tokio_util::sync::CancellationToken>>,
     pub chat_permission_responders:
         std::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub acp: Mutex<AcpConnectionManager>,
 }
 
@@ -166,24 +171,33 @@ fn allow_webview_autoplay(app: &mut tauri::App) {
     let _ = app;
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     std::env::set_var("PATH", commands::agent_setup::augmented_path_env());
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_shell::init());
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build());
+
+    builder
         .setup(|app| {
             let data_dir = app
                 .path()
                 .app_data_dir()
                 .expect("Failed to get app data directory");
             std::fs::create_dir_all(&data_dir).expect("Failed to create data directory");
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if let Err(err) = acp::ensure_companion_home(&data_dir) {
                 eprintln!("[acp] failed to create companion-home: {err}");
             }
 
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             whisper::load_whisper_model(&data_dir);
 
             let resource_dir = app.path().resource_dir().ok();
@@ -208,12 +222,14 @@ pub fn run() {
                 ),
                 chat_cancel: std::sync::Mutex::new(None),
                 chat_permission_responders: std::sync::Mutex::new(HashMap::new()),
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 acp: Mutex::new(AcpConnectionManager::default()),
             };
 
             app.manage(Arc::new(state));
 
             // Setup system tray
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if let Err(err) = tray::setup_tray(app.handle()) {
                 eprintln!("[tray] disabled: {err}");
             }
@@ -269,6 +285,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if matches!(
                 event,
                 tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
@@ -277,5 +294,7 @@ pub fn run() {
                     acp::invalidate_acp(state.inner());
                 }
             }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let _ = (app, event);
         });
 }

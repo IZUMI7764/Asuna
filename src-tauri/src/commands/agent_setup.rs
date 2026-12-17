@@ -57,14 +57,22 @@ pub fn preset_system_binary_name(preset: &str) -> Option<&'static str> {
 }
 
 fn candidate_filenames(program: &str) -> Vec<String> {
-    let names = vec![program.to_string()];
     #[cfg(windows)]
     {
+        if Path::new(program).extension().is_some() {
+            return vec![program.to_string()];
+        }
+        let mut names = Vec::with_capacity(4);
         for ext in [".exe", ".cmd", ".bat"] {
             names.push(format!("{program}{ext}"));
         }
+        names.push(program.to_string());
+        names
     }
-    names
+    #[cfg(not(windows))]
+    {
+        vec![program.to_string()]
+    }
 }
 
 fn is_executable_file(path: &Path) -> bool {

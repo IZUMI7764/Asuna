@@ -80,7 +80,7 @@ export function useAppUpdater({ autoCheck = false }: UseAppUpdaterOptions = {}) 
     try {
       await relaunchApp();
     } catch (err) {
-      setState({ status: "error", message: updateErrorMessage(err, "Could not restart Meuxe. Please close and reopen the app.") });
+      setState({ status: "error", message: updateErrorMessage(err, "Could not restart Asuna. Please close and reopen the app.") });
     }
   }, []);
 

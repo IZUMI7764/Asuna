@@ -53,7 +53,7 @@ export function WhisperDownloadCard({
   return (
     <Notice tone="info" title="On-device listening">
       <p>
-        The first time you use the mic, Meuxe downloads a small speech model (~75 MB) from Hugging
+        The first time you use the mic, Asuna downloads a small speech model (~75 MB) from Hugging
         Face. After that, transcription stays on this computer.
       </p>
       {total > 0 && (
