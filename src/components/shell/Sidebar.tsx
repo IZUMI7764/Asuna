@@ -13,6 +13,9 @@ export function Sidebar({
   historyOpen,
   onHistoryToggle,
   onMini,
+  onFreeroam,
+  alwaysOnTop,
+  onToggleAlwaysOnTop,
   onSettings,
   settingsOpen,
   onCharacters,
@@ -23,6 +26,9 @@ export function Sidebar({
   historyOpen: boolean;
   onHistoryToggle: () => void;
   onMini: () => void;
+  onFreeroam?: () => void;
+  alwaysOnTop?: boolean;
+  onToggleAlwaysOnTop?: () => void;
   onSettings: () => void;
   settingsOpen: boolean;
   onCharacters: () => void;
@@ -56,6 +62,27 @@ export function Sidebar({
         <IconButton label="Mini mode" variant="ghost" size="md" onClick={onMini}>
           <MiniIcon />
         </IconButton>
+        {onFreeroam && (
+          <IconButton label="Free-roam pet mode" variant="ghost" size="md" onClick={onFreeroam}>
+            <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="5" r="2.2" />
+              <path d="M9 21l2-7 3 2 2 5M7 13l4-4 3 2 3-2" />
+            </svg>
+          </IconButton>
+        )}
+        {onToggleAlwaysOnTop && (
+          <IconButton
+            label={alwaysOnTop ? "Always on top: ON" : "Always on top: OFF"}
+            variant="ghost"
+            size="md"
+            active={alwaysOnTop}
+            onClick={onToggleAlwaysOnTop}
+          >
+            <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 17v5M9 3h6l-1 7 3 3v2H7v-2l3-3-1-7z" />
+            </svg>
+          </IconButton>
+        )}
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center py-3">

@@ -10,16 +10,19 @@ import { Onboarding } from "./components/Onboarding";
 import { Settings } from "./components/Settings";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { MiniWidget } from "./components/MiniWidget";
+import { FreeroamPet } from "./components/FreeroamPet";
 import { StageEmptyState } from "./components/stage/StageEmptyState";
 import { WhisperDownloadCard } from "./components/voice/WhisperDownloadCard";
 import { cleanCompanionDisplayText } from "./hooks/useChat";
 import { useCompanionSession } from "./hooks/useCompanionSession";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
+import { useVoiceWakeup } from "./hooks/useVoiceWakeup";
 import { useWindow } from "./hooks/useWindow";
 import {
   getConfig,
   getAgentSetupStatus,
   setActiveCharacter,
+  setAlwaysOnTop as setAlwaysOnTopApi,
   listCharacters,
   listModels,
   getExpressions,
@@ -98,7 +101,7 @@ function devAvatarPreview(): "haru" | "utsuwa" | null {
 
 function App() {
   const avatarPreview = useMemo(() => devAvatarPreview(), []);
-  const { isMiniMode, miniCharacterId, toggleMini } = useWindow();
+  const { isMiniMode, isFreeroamMode, miniCharacterId, toggleMini, toggleFreeroam } = useWindow();
 
   // Refs for global shortcut callbacks (so they always see latest state)
   const selectedCharIdRef = useRef("");
@@ -123,6 +126,8 @@ function App() {
   const [onboardingComplete, setOnboardingComplete] = useState<boolean | null>(null);
   const [userTyping, setUserTyping] = useState(false);
   const [agentReady, setAgentReady] = useState(true);
+  const [alwaysOnTop, setAlwaysOnTop] = useState(false);
+  const [voiceWakeup, setVoiceWakeup] = useState(false);
 
 
   const openSettings = useCallback(() => setSettingsOpen(true), []);
@@ -206,6 +211,8 @@ function App() {
       .then((data) => {
         const complete = !!data.onboarding_complete;
         setOnboardingComplete(complete);
+        setAlwaysOnTop(Boolean(data.always_on_top));
+        setVoiceWakeup(Boolean(data.voice_wakeup));
         const activeChar = data.active_character ?? "";
         if (miniCharacterId) {
           setSelectedCharId(miniCharacterId);
@@ -429,6 +436,29 @@ function App() {
     return null;
   }, [speakingSentence]);
 
+  useVoiceWakeup({
+    enabled: voiceWakeup,
+    paused: listening || speaking || isStreaming,
+    onWakeup: (inlineCommand) => {
+      setCurrentExpression("happy");
+      if (inlineCommand) {
+        void handleSend(inlineCommand);
+      } else {
+        void handleMicToggle();
+      }
+    },
+  });
+
+  const handleToggleAlwaysOnTop = useCallback(async () => {
+    const next = !alwaysOnTop;
+    setAlwaysOnTop(next);
+    try {
+      await setAlwaysOnTopApi(next);
+    } catch {
+      setAlwaysOnTop(!next);
+    }
+  }, [alwaysOnTop]);
+
   // Mini mode: render just the avatar in MiniWidget
   if (isMiniMode) {
     return (
@@ -447,6 +477,20 @@ function App() {
         onCancel={cancel}
         pendingConfirmation={pendingToolConfirm !== null}
         openComposerTrigger={miniComposerTrigger}
+      />
+    );
+  }
+
+  if (isFreeroamMode) {
+    return (
+      <FreeroamPet
+        avatarComponent={avatarCanvas}
+        listening={listening}
+        speaking={speaking}
+        isStreaming={isStreaming}
+        caption={spokenCaption}
+        onSend={handleSend}
+        onMicToggle={handleMicToggle}
       />
     );
   }
@@ -500,6 +544,9 @@ function App() {
             setCharSelectOpen(false);
           }}
           onMini={() => toggleMini(selectedCharId)}
+          onFreeroam={() => toggleFreeroam(selectedCharId)}
+          alwaysOnTop={alwaysOnTop}
+          onToggleAlwaysOnTop={() => void handleToggleAlwaysOnTop()}
           onSettings={() => {
             setSettingsOpen((o) => !o);
             setCharSelectOpen(false);

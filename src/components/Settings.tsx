@@ -219,6 +219,8 @@ export function Settings({
   const [agentArgs, setAgentArgs] = useState("");
   const [agentModel, setAgentModel] = useState("");
   const [autoApproveTools, setAutoApproveTools] = useState(false);
+  const [voiceWakeup, setVoiceWakeup] = useState(false);
+  const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
@@ -263,6 +265,8 @@ export function Settings({
         setAgentModel(cfg.agent?.model || "");
         setAgentArgs((cfg.agent?.args || []).join(" "));
         setAutoApproveTools(cfg.agent?.auto_approve_tools ?? false);
+        setVoiceWakeup(cfg.voice_wakeup ?? false);
+        setAlwaysOnTop(cfg.always_on_top ?? false);
       })
       .catch((err) => console.error("Failed to load config:", err));
   }, []);
@@ -285,6 +289,10 @@ export function Settings({
     setSaving(true);
     setSaveError(null);
     const update: Partial<AppConfig> = {
+      onboarding_complete: config?.onboarding_complete,
+      active_character: config?.active_character,
+      always_on_top: alwaysOnTop,
+      voice_wakeup: voiceWakeup,
       user: { name: userName, about: userAbout },
       tts: { provider: ttsProvider, voice: ttsVoice },
       agent: {
@@ -502,6 +510,24 @@ export function Settings({
               }}
             />
           )}
+
+          <Surface tone="well" elevation="none" className="p-4">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <h3 className="text-sm font-semibold text-ink">Voice wakeup ("Hey Asuna")</h3>
+                <p className="mt-1 text-xs text-ink-2">
+                  Keep listening in the background and wake up right away when you say &ldquo;Asuna&rdquo;.
+                </p>
+              </div>
+              <Button
+                variant={voiceWakeup ? "primary" : "secondary"}
+                size="sm"
+                onClick={() => setVoiceWakeup((v) => !v)}
+              >
+                {voiceWakeup ? "On" : "Off"}
+              </Button>
+            </div>
+          </Surface>
 
           <Button variant="primary" loading={saving} onClick={handleSave}>
             Save configuration

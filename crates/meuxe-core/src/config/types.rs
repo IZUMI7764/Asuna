@@ -18,6 +18,10 @@ pub struct AppConfig {
     #[serde(default)]
     pub onboarding_complete: bool,
     #[serde(default)]
+    pub always_on_top: bool,
+    #[serde(default)]
+    pub voice_wakeup: bool,
+    #[serde(default)]
     pub agent: AgentConfig,
 }
 

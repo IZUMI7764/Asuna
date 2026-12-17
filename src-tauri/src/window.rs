@@ -1,7 +1,9 @@
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 #[cfg(any(target_os = "android", target_os = "ios"))]
-use tauri::AppHandle;
+use tauri::{AppHandle, State};
+use std::sync::Arc;
+use crate::AppState;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn create_mini_widget(
@@ -57,6 +59,53 @@ pub fn close_mini_widget(app: &AppHandle) {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn close_freeroam_widget(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("freeroam") {
+        let _ = window.close();
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn create_freeroam_widget(
+    app: &AppHandle,
+    selected_character_id: Option<&str>,
+) -> Result<(), String> {
+    if app.get_webview_window("freeroam").is_some() {
+        return Ok(());
+    }
+    let mut query = "index.html?mode=freeroam".to_string();
+    if let Some(character_id) = selected_character_id.filter(|id| !id.is_empty()) {
+        let encoded =
+            percent_encoding::utf8_percent_encode(character_id, percent_encoding::NON_ALPHANUMERIC)
+                .to_string();
+        query.push_str("&character=");
+        query.push_str(&encoded);
+    }
+
+    let window = WebviewWindowBuilder::new(app, "freeroam", WebviewUrl::App(query.into()))
+        .title("Asuna")
+        .inner_size(240.0, 320.0)
+        .transparent(true)
+        .shadow(false)
+        .decorations(false)
+        .always_on_top(true)
+        .resizable(false)
+        .skip_taskbar(true)
+        .build()
+        .map_err(|e: tauri::Error| e.to_string())?;
+
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let size = monitor.size();
+        let scale = monitor.scale_factor();
+        let x = ((size.width as f64 / scale) - 280.0).max(20.0);
+        let y = ((size.height as f64 / scale) - 370.0).max(20.0);
+        let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+    }
+
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Clone, serde::Serialize)]
 struct ModeChangedEvent {
     mode: String,
@@ -102,6 +151,7 @@ pub async fn window_expand(app: AppHandle) -> Result<(), String> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         close_mini_widget(&app);
+        close_freeroam_widget(&app);
         show_main_window(&app);
         let _ = app.emit(
             "app:mode-changed",
@@ -113,4 +163,128 @@ pub async fn window_expand(app: AppHandle) -> Result<(), String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let _ = app;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn window_toggle_freeroam(
+    app: AppHandle,
+    selected_character_id: Option<String>,
+) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if app.get_webview_window("freeroam").is_some() {
+            close_freeroam_widget(&app);
+            show_main_window(&app);
+            let _ = app.emit(
+                "app:mode-changed",
+                ModeChangedEvent {
+                    mode: "full".to_string(),
+                },
+            );
+        } else {
+            close_mini_widget(&app);
+            hide_main_window(&app);
+            create_freeroam_widget(&app, selected_character_id.as_deref())?;
+            let _ = app.emit(
+                "app:mode-changed",
+                ModeChangedEvent {
+                    mode: "freeroam".to_string(),
+                },
+            );
+        }
+        Ok(())
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, selected_character_id);
+        Err("Free-roam mode is only supported on desktop.".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn window_set_always_on_top(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if let Some(window) = app.get_webview_window("main") {
+            window
+                .set_always_on_top(enabled)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = app;
+
+    let mut cfg = state.config.load().map_err(|e| e.to_string())?;
+    cfg.always_on_top = enabled;
+    state.config.save(&cfg).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct DesktopItem {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+}
+
+#[tauri::command]
+pub async fn desktop_list_items() -> Result<Vec<DesktopItem>, String> {
+    #[cfg(windows)]
+    {
+        let mut items = Vec::new();
+        let mut roots = Vec::new();
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            roots.push(std::path::PathBuf::from(profile).join("Desktop"));
+        }
+        if let Ok(pub_dir) = std::env::var("PUBLIC") {
+            roots.push(std::path::PathBuf::from(pub_dir).join("Desktop"));
+        }
+        for root in roots {
+            if let Ok(entries) = std::fs::read_dir(&root) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let raw_name = entry.file_name().to_string_lossy().to_string();
+                    if raw_name.starts_with('.') || raw_name.eq_ignore_ascii_case("desktop.ini") {
+                        continue;
+                    }
+                    let display = raw_name
+                        .strip_suffix(".lnk")
+                        .or_else(|| raw_name.strip_suffix(".url"))
+                        .unwrap_or(&raw_name)
+                        .to_string();
+                    items.push(DesktopItem {
+                        name: display,
+                        path: path.to_string_lossy().to_string(),
+                        is_dir: path.is_dir(),
+                    });
+                }
+            }
+        }
+        Ok(items)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(Vec::new())
+    }
+}
+
+#[tauri::command]
+pub async fn desktop_open_item(path: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &path])
+            .spawn()
+            .map_err(|e| format!("Failed to open {path}: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("Opening desktop items is only supported on Windows.".to_string())
+    }
 }

@@ -273,3 +273,27 @@ export async function toggleMiniMode(selectedCharacterId?: string) {
 export async function expandWindow() {
   return invoke("window_expand");
 }
+
+export async function toggleFreeroamMode(selectedCharacterId?: string) {
+  return invoke("window_toggle_freeroam", {
+    selectedCharacterId: selectedCharacterId || null,
+  });
+}
+
+export async function setAlwaysOnTop(enabled: boolean) {
+  return invoke("window_set_always_on_top", { enabled });
+}
+
+export interface DesktopItem {
+  name: string;
+  path: string;
+  is_dir: boolean;
+}
+
+export async function listDesktopItems() {
+  return invoke<DesktopItem[]>("desktop_list_items");
+}
+
+export async function openDesktopItem(path: string) {
+  return invoke("desktop_open_item", { path });
+}

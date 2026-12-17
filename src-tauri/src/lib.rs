@@ -226,7 +226,20 @@ pub fn run() {
                 acp: Mutex::new(AcpConnectionManager::default()),
             };
 
+            let initial_always_on_top = state
+                .config
+                .load()
+                .map(|c| c.always_on_top)
+                .unwrap_or(false);
+
             app.manage(Arc::new(state));
+
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if initial_always_on_top {
+                if let Some(main_win) = app.get_webview_window("main") {
+                    let _ = main_win.set_always_on_top(true);
+                }
+            }
 
             // Setup system tray
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -277,7 +290,11 @@ pub fn run() {
             commands::voice::voice_whisper_status,
             commands::voice::voice_whisper_download,
             window::window_toggle_mini,
+            window::window_toggle_freeroam,
+            window::window_set_always_on_top,
             window::window_expand,
+            window::desktop_list_items,
+            window::desktop_open_item,
             get_data_dir,
             broadcast_event,
             resolve_asset_path,

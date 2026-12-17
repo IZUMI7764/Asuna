@@ -165,5 +165,7 @@ export interface AppConfig {
   tts_providers?: Record<string, TtsProviderConfig>;
   active_character?: string;
   onboarding_complete?: boolean;
+  always_on_top?: boolean;
+  voice_wakeup?: boolean;
   agent?: AgentConfig;
 }
