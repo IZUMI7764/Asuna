@@ -120,13 +120,38 @@ function Find-MatchingProcesses([string]$Pattern) {
     }
     $needle = $Pattern.Trim()
     $matches = @(Get-WindowProcesses | Where-Object {
-        $_.ProcessName -like "*$needle*" -or $_.MainWindowTitle -like "*$needle*"
+        $_.ProcessName -like "*$needle*" -or
+        $_.MainWindowTitle -like "*$needle*" -or
+        ($_.Path -and $_.Path -like "*$needle*")
     })
     if ($matches.Count -eq 0) {
-        # Retry with any process having a MainWindowHandle (even if title was momentarily empty)
         $matches = @(Get-Process | Where-Object {
-            $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.ProcessName -like "*$needle*"
+            $_.MainWindowHandle -ne [IntPtr]::Zero -and (
+                $_.ProcessName -like "*$needle*" -or
+                ($_.Path -and $_.Path -like "*$needle*")
+            )
         })
+    }
+    if ($matches.Count -eq 0) {
+        # Resolve shortcut/exe name (e.g. HoYoPlay.lnk -> HYP.exe) and check if that exe is already running
+        $resolved = Resolve-AppExecutable $needle
+        if ($resolved -and $resolved.target -and (Test-Path $resolved.target)) {
+            $exePath = $resolved.target
+            if ($exePath -like "*.lnk") {
+                try {
+                    $shell = New-Object -ComObject WScript.Shell
+                    $exePath = $shell.CreateShortcut($exePath).TargetPath
+                } catch { }
+            }
+            if ($exePath) {
+                $baseName = [System.IO.Path]::GetFileNameWithoutExtension($exePath)
+                if ($baseName) {
+                    $matches = @(Get-Process -Name $baseName -ErrorAction SilentlyContinue | Where-Object {
+                        $_.MainWindowHandle -ne [IntPtr]::Zero
+                    })
+                }
+            }
+        }
     }
     if ($matches.Count -eq 0) {
         throw "No open window matched '$needle'."
@@ -248,18 +273,43 @@ function Focus-TargetWindow([string]$Pattern) {
             Start-Sleep -Milliseconds 300
             $proc = (Find-MatchingProcesses $Pattern)[0]
         } else {
-            # Auto-launch app if installed, wait for window, and focus it
+            # Auto-launch app if installed, wait for window (checking both Pattern and resolved exe name), and focus it
             $resolved = Resolve-AppExecutable $Pattern
             if ($resolved) {
-                Start-Process -FilePath $resolved.target
-                for ($w = 0; $w -lt 20; $w++) {
-                    Start-Sleep -Milliseconds 250
-                    $found = @(Get-WindowProcesses | Where-Object {
-                        $_.ProcessName -like "*$Pattern*" -or $_.MainWindowTitle -like "*$Pattern*"
-                    })
-                    if ($found.Count -gt 0) {
-                        $proc = $found[0]
-                        break
+                $baseName = $null
+                $launchPath = $resolved.target
+                if ($launchPath -like "*.lnk") {
+                    try {
+                        $shell = New-Object -ComObject WScript.Shell
+                        $targetExe = $shell.CreateShortcut($launchPath).TargetPath
+                        if ($targetExe) { $baseName = [System.IO.Path]::GetFileNameWithoutExtension($targetExe) }
+                    } catch { }
+                } elseif ($launchPath -like "*.exe") {
+                    $baseName = [System.IO.Path]::GetFileNameWithoutExtension($launchPath)
+                }
+
+                # Check one more time if already running before launching
+                if ($baseName) {
+                    $already = @(Get-Process -Name $baseName -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })
+                    if ($already.Count -gt 0) { $proc = $already[0] }
+                }
+
+                if (-not $proc) {
+                    Start-Process -FilePath $launchPath
+                    for ($w = 0; $w -lt 24; $w++) {
+                        Start-Sleep -Milliseconds 300
+                        $found = @(Get-Process | Where-Object {
+                            $_.MainWindowHandle -ne [IntPtr]::Zero -and (
+                                $_.ProcessName -like "*$Pattern*" -or
+                                $_.MainWindowTitle -like "*$Pattern*" -or
+                                ($_.Path -and $_.Path -like "*$Pattern*") -or
+                                ($baseName -and $_.ProcessName -eq $baseName)
+                            )
+                        })
+                        if ($found.Count -gt 0) {
+                            $proc = $found[0]
+                            break
+                        }
                     }
                 }
             }
