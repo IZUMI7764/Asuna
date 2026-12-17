@@ -3,7 +3,7 @@ param(
     [ValidateSet(
         "list-windows", "window", "snap", "open", "search", "organize",
         "media", "hotkey", "type", "search-in-app", "play-music", "web-search",
-        "mouse", "ui-find", "ui-click", "list-apps", "uninstall", "automate",
+        "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "list-apps", "uninstall", "automate",
         "power", "install", "file", "system", "ensure-app"
     )]
     [string]$Command,
@@ -103,8 +103,10 @@ public static class MeuxeWin32 {
 "@
 
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
 
 function Get-WindowProcesses {
     Get-Process | Where-Object {
@@ -377,14 +379,16 @@ function Find-UIElements([string]$WindowTarget, [string]$SearchQuery, [int]$MaxI
         }
     }
 
-    # Fallback: scan interactive controls only (Button, Edit, MenuItem, TabItem, Link, ListItem) with a 2.5s budget
+    # Fallback: scan interactive + text/custom controls with a 2.5s budget
     $interactiveTypes = @(
         [System.Windows.Automation.ControlType]::Button,
         [System.Windows.Automation.ControlType]::Edit,
         [System.Windows.Automation.ControlType]::MenuItem,
         [System.Windows.Automation.ControlType]::TabItem,
         [System.Windows.Automation.ControlType]::Hyperlink,
-        [System.Windows.Automation.ControlType]::ListItem
+        [System.Windows.Automation.ControlType]::ListItem,
+        [System.Windows.Automation.ControlType]::Text,
+        [System.Windows.Automation.ControlType]::Custom
     )
     $conds = $interactiveTypes | ForEach-Object {
         New-Object System.Windows.Automation.PropertyCondition(
@@ -414,6 +418,85 @@ function Find-UIElements([string]$WindowTarget, [string]$SearchQuery, [int]$MaxI
         } catch {
             continue
         }
+    }
+    return $results
+}
+
+function Await-WinRT($AsyncOp, [Type]$ResultType) {
+    $asTaskMethod = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1
+    })[0].MakeGenericMethod($ResultType)
+    $task = $asTaskMethod.Invoke($null, @($AsyncOp))
+    $task.Wait()
+    return $task.Result
+}
+
+function Find-OcrElements([string]$WindowTarget, [string]$SearchQuery, [int]$MaxItems) {
+    $left = 0; $top = 0; $width = 0; $height = 0
+    if (-not [string]::IsNullOrWhiteSpace($WindowTarget)) {
+        $proc = Focus-TargetWindow $WindowTarget
+        Start-Sleep -Milliseconds 150
+        $rect = New-Object MeuxeWin32+RECT
+        if ([MeuxeWin32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)) {
+            $left = $rect.Left
+            $top = $rect.Top
+            $width = $rect.Right - $rect.Left
+            $height = $rect.Bottom - $rect.Top
+        }
+    }
+    if ($width -le 0 -or $height -le 0) {
+        $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
+        $left = $vs.Left; $top = $vs.Top; $width = $vs.Width; $height = $vs.Height
+    }
+
+    $bmp = New-Object System.Drawing.Bitmap $width, $height
+    $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+    $gfx.CopyFromScreen($left, $top, 0, 0, (New-Object System.Drawing.Size($width, $height)))
+    $gfx.Dispose()
+
+    $ms = New-Object System.IO.MemoryStream
+    $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Bmp)
+    $bmp.Dispose()
+    $ms.Position = 0
+
+    [Windows.Storage.Streams.RandomAccessStreamReference, Windows.Storage.Streams, ContentType=WindowsRuntime] | Out-Null
+    [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime] | Out-Null
+    [Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType=WindowsRuntime] | Out-Null
+
+    $ras = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($ms)
+    $decoder = Await-WinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $softwareBmp = Await-WinRT ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    $ocrResult = Await-WinRT ($engine.RecognizeAsync($softwareBmp)) ([Windows.Media.Ocr.OcrResult])
+
+    $ras.Dispose()
+    $ms.Dispose()
+
+    $results = @()
+    foreach ($line in $ocrResult.Lines) {
+        $text = $line.Text
+        if ([string]::IsNullOrWhiteSpace($text)) { continue }
+        if (-not [string]::IsNullOrWhiteSpace($SearchQuery) -and ($text -notlike "*$SearchQuery*")) { continue }
+
+        $minX = [double]::MaxValue; $minY = [double]::MaxValue
+        $maxX = 0.0; $maxY = 0.0
+        foreach ($w in $line.Words) {
+            $r = $w.BoundingRect
+            if ($r.X -lt $minX) { $minX = $r.X }
+            if ($r.Y -lt $minY) { $minY = $r.Y }
+            if (($r.X + $r.Width) -gt $maxX) { $maxX = $r.X + $r.Width }
+            if (($r.Y + $r.Height) -gt $maxY) { $maxY = $r.Y + $r.Height }
+        }
+        if ($maxX -le $minX -or $maxY -le $minY) { continue }
+        $results += [PSCustomObject]@{
+            name        = $text
+            controlType = "OCR"
+            x           = [int]($left + ($minX + $maxX) / 2.0)
+            y           = [int]($top + ($minY + $maxY) / 2.0)
+            width       = [int]($maxX - $minX)
+            height      = [int]($maxY - $minY)
+        }
+        if ($results.Count -ge $MaxItems) { break }
     }
     return $results
 }
@@ -614,7 +697,10 @@ switch ($Command) {
     }
 
     "ui-find" {
-        $items = Find-UIElements $Target $Query $Limit
+        $items = @(Find-UIElements $Target $Query $Limit)
+        if ($items.Count -eq 0) {
+            $items = @(Find-OcrElements $Target $Query $Limit)
+        }
         $items | ConvertTo-Json -Depth 3
     }
 
@@ -627,7 +713,34 @@ switch ($Command) {
         }
         $items = @(Find-UIElements $Target $Query 1)
         if ($items.Count -eq 0) {
-            throw "No UI element matched '$Query'."
+            $items = @(Find-OcrElements $Target $Query 1)
+        }
+        if ($items.Count -eq 0) {
+            throw "No UI or OCR element matched '$Query'."
+        }
+        $el = $items[0]
+        $res = Invoke-MouseAction "click" $el.x $el.y -1 -1 0
+        [PSCustomObject]@{
+            clicked = $el.name
+            type    = $el.controlType
+            x       = $el.x
+            y       = $el.y
+            status  = $res.status
+        } | ConvertTo-Json -Depth 3
+    }
+
+    "ocr-find" {
+        $items = @(Find-OcrElements $Target $Query $Limit)
+        $items | ConvertTo-Json -Depth 3
+    }
+
+    "ocr-click" {
+        if ([string]::IsNullOrWhiteSpace($Query)) {
+            throw "Query is required for ocr-click."
+        }
+        $items = @(Find-OcrElements $Target $Query 1)
+        if ($items.Count -eq 0) {
+            throw "No visible text matched '$Query'."
         }
         $el = $items[0]
         $res = Invoke-MouseAction "click" $el.x $el.y -1 -1 0
@@ -706,6 +819,9 @@ switch ($Command) {
                     $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
                     if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
                     $items = @(Find-UIElements $stepTarget ([string]$step.query) 1)
+                    if ($items.Count -eq 0) {
+                        $items = @(Find-OcrElements $stepTarget ([string]$step.query) 1)
+                    }
                     if ($items.Count -eq 0) { throw "automate ui-click: '$($step.query)' not found" }
                     [void](Invoke-MouseAction "click" $items[0].x $items[0].y -1 -1 0)
                 }
