@@ -2,7 +2,7 @@ param(
     [Parameter(Position = 0, Mandatory = $true)]
     [ValidateSet(
         "list-windows", "window", "snap", "open", "search", "organize",
-        "media", "hotkey", "type", "search-in-app", "play-music",
+        "media", "hotkey", "type", "search-in-app", "play-music", "web-search",
         "mouse", "ui-find", "ui-click", "list-apps", "uninstall", "automate",
         "power", "install", "file", "system", "ensure-app"
     )]
@@ -348,23 +348,63 @@ function Find-UIElements([string]$WindowTarget, [string]$SearchQuery, [int]$MaxI
         $proc = (Find-MatchingProcesses $WindowTarget)[0]
         [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
     }
-    $condition = [System.Windows.Automation.Condition]::TrueCondition
-    $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
+
+    # Fast native UIA filter when searching by exact or partial name; limit scope to avoid Chrome/Brave DOM hangs
     $results = @()
+    $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+
+    if (-not [string]::IsNullOrWhiteSpace($SearchQuery)) {
+        $exactCond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::NameProperty,
+            $SearchQuery,
+            [System.Windows.Automation.PropertyConditionFlags]::IgnoreCase
+        )
+        $exactHits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $exactCond)
+        foreach ($el in $exactHits) {
+            try {
+                $rect = $el.Current.BoundingRectangle
+                if ($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) { continue }
+                $results += [PSCustomObject]@{
+                    name        = $el.Current.Name
+                    controlType = ($el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '')
+                    x           = [int]($rect.Left + ($rect.Width / 2))
+                    y           = [int]($rect.Top + ($rect.Height / 2))
+                    width       = [int]$rect.Width
+                    height      = [int]$rect.Height
+                }
+                if ($results.Count -ge $MaxItems) { return $results }
+            } catch { continue }
+        }
+    }
+
+    # Fallback: scan interactive controls only (Button, Edit, MenuItem, TabItem, Link, ListItem) with a 2.5s budget
+    $interactiveTypes = @(
+        [System.Windows.Automation.ControlType]::Button,
+        [System.Windows.Automation.ControlType]::Edit,
+        [System.Windows.Automation.ControlType]::MenuItem,
+        [System.Windows.Automation.ControlType]::TabItem,
+        [System.Windows.Automation.ControlType]::Hyperlink,
+        [System.Windows.Automation.ControlType]::ListItem
+    )
+    $conds = $interactiveTypes | ForEach-Object {
+        New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $_
+        )
+    }
+    $orCond = New-Object System.Windows.Automation.OrCondition($conds)
+    $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $orCond)
+
     foreach ($el in $all) {
+        if ($stopwatch.ElapsedMilliseconds -gt 2500) { break }
         try {
             $name = $el.Current.Name
-            $ctrlType = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+            if ([string]::IsNullOrWhiteSpace($name)) { continue }
+            if (-not [string]::IsNullOrWhiteSpace($SearchQuery) -and ($name -notlike "*$SearchQuery*")) { continue }
             $rect = $el.Current.BoundingRectangle
             if ($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) { continue }
-            if (-not [string]::IsNullOrWhiteSpace($SearchQuery)) {
-                if ([string]::IsNullOrWhiteSpace($name) -or ($name -notlike "*$SearchQuery*")) { continue }
-            } elseif ([string]::IsNullOrWhiteSpace($name)) {
-                continue
-            }
             $results += [PSCustomObject]@{
                 name        = $name
-                controlType = $ctrlType
+                controlType = ($el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '')
                 x           = [int]($rect.Left + ($rect.Width / 2))
                 y           = [int]($rect.Top + ($rect.Height / 2))
                 width       = [int]$rect.Width
@@ -867,6 +907,26 @@ switch ($Command) {
         }
         Start-Process $url
         [PSCustomObject]@{ service = $Service; query = $Query; url = $url } | ConvertTo-Json -Depth 2
+    }
+
+    "web-search" {
+        if ([string]::IsNullOrWhiteSpace($Query)) {
+            throw "Query is required."
+        }
+        $browser = if ([string]::IsNullOrWhiteSpace($Target)) { "brave" } else { $Target.Trim() }
+        $proc = Focus-TargetWindow $browser
+        Start-Sleep -Milliseconds 120
+        [System.Windows.Forms.SendKeys]::SendWait("^t")
+        Start-Sleep -Milliseconds 120
+        $dest = if ($Query -match '^https?://') {
+            $Query
+        } else {
+            "https://www.google.com/search?q=" + [Uri]::EscapeDataString($Query)
+        }
+        $escaped = [System.Text.RegularExpressions.Regex]::Replace($dest, '([+^%~(){}\[\]])', '{$1}')
+        [System.Windows.Forms.SendKeys]::SendWait($escaped)
+        [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+        [PSCustomObject]@{ browser = $proc.ProcessName; query = $Query; url = $dest; status = "opened" } | ConvertTo-Json -Depth 2
     }
 
     "search" {

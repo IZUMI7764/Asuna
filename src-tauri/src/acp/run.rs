@@ -57,7 +57,11 @@ pub fn ensure_companion_home(data_dir: &Path) -> std::io::Result<()> {
 pub fn render_agents_md(persona_context: &str) -> String {
     let platform_tools = if cfg!(windows) {
         "\n## Windows laptop control\n\
-You have full access to help the user control their Windows laptop via PowerShell and `tools\\win-control.ps1` (relative to your current working directory):\n\
+You have full access to control the user's Windows laptop. IMPORTANT RULES:\n\
+1. ALWAYS use `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 ...` — NEVER write inline `powershell -Command \"... $var ...\"` because bash/sh strips `$variables` and causes syntax errors.\n\
+2. Do tasks in ONE fast call whenever possible; do not run extra slow discovery commands.\n\
+\nAvailable `tools\\win-control.ps1` commands:\n\
+- Search or open anything in a browser in one fast step (auto-launches or focuses Brave/Chrome/Edge, opens a new tab, and navigates/searches immediately): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 web-search -Target \"brave\" -Query \"instagram\"`\n\
 - List open windows: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 list-windows`\n\
 - Minimize / maximize / restore / focus / close a window: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 window -Action minimize -Target \"<app or title>\"`\n\
 - Snap/arrange a window (`left`, `right`, `top`, `bottom`, `center`, `fullscreen`): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 snap -Target \"<app or title>\" -Position left`\n\
