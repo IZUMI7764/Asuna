@@ -7,7 +7,10 @@ import {
   saveConfig,
   resetAllAppData,
   resetOnboarding,
+  autoReplyGet,
+  autoReplySet,
 } from "../api/tauri";
+import type { AutoReplyConfig, AutoReplyLog } from "../api/tauri";
 import { getVoices } from "../lib/ttsClient";
 import {
   DEFAULT_TTS_PROVIDER,
@@ -221,6 +224,17 @@ export function Settings({
   const [autoApproveTools, setAutoApproveTools] = useState(false);
   const [voiceWakeup, setVoiceWakeup] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
+  const [autoReplyCfg, setAutoReplyCfg] = useState<AutoReplyConfig>({
+    enabled: false,
+    platform: "instagram",
+    contact_filter: "",
+    mode: "both",
+    reply_text: "Hey! I'm currently offline — Asuna is replying for me. I'll get back to you soon!",
+    reaction: "heart",
+    poll_interval_secs: 8,
+  });
+  const [autoReplyLogs, setAutoReplyLogs] = useState<AutoReplyLog[]>([]);
+  const [autoReplySaving, setAutoReplySaving] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
@@ -269,6 +283,12 @@ export function Settings({
         setAlwaysOnTop(cfg.always_on_top ?? false);
       })
       .catch((err) => console.error("Failed to load config:", err));
+    autoReplyGet()
+      .then((res) => {
+        setAutoReplyCfg(res.config);
+        setAutoReplyLogs(res.logs);
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -416,6 +436,139 @@ export function Settings({
                 Saved
               </Pill>
             )}
+          </div>
+
+          <div className="pt-4">
+            <SectionTitle>Offline auto-reply &amp; reactions</SectionTitle>
+            <Surface tone="raised" elevation="soft" className="p-4 space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-[13px] font-medium text-ink">
+                    AFK Auto-Responder
+                  </div>
+                  <div className="text-xs text-ink-3">
+                    Watches your open messaging app and automatically reacts or replies to new DMs while you&apos;re offline.
+                  </div>
+                </div>
+                <Button
+                  variant={autoReplyCfg.enabled ? "primary" : "secondary"}
+                  loading={autoReplySaving}
+                  onClick={async () => {
+                    setAutoReplySaving(true);
+                    try {
+                      const res = await autoReplySet({
+                        ...autoReplyCfg,
+                        enabled: !autoReplyCfg.enabled,
+                      });
+                      setAutoReplyCfg(res.config);
+                      setAutoReplyLogs(res.logs);
+                    } finally {
+                      setAutoReplySaving(false);
+                    }
+                  }}
+                >
+                  {autoReplyCfg.enabled ? "Active (Turn Off)" : "Turn On"}
+                </Button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <Field label="Messaging App">
+                  <select
+                    className="w-full rounded-lg border border-line bg-surface-0 px-3 py-2 text-[13px] text-ink"
+                    value={autoReplyCfg.platform}
+                    onChange={(e) =>
+                      setAutoReplyCfg({ ...autoReplyCfg, platform: e.target.value })
+                    }
+                  >
+                    <option value="instagram">Instagram</option>
+                    <option value="whatsapp">WhatsApp</option>
+                    <option value="discord">Discord</option>
+                    <option value="messenger">Messenger</option>
+                    <option value="telegram">Telegram</option>
+                  </select>
+                </Field>
+
+                <Field label="Action">
+                  <select
+                    className="w-full rounded-lg border border-line bg-surface-0 px-3 py-2 text-[13px] text-ink"
+                    value={autoReplyCfg.mode}
+                    onChange={(e) =>
+                      setAutoReplyCfg({
+                        ...autoReplyCfg,
+                        mode: e.target.value as AutoReplyConfig["mode"],
+                      })
+                    }
+                  >
+                    <option value="both">React + Reply</option>
+                    <option value="reply">Reply only</option>
+                    <option value="react">React only</option>
+                  </select>
+                </Field>
+
+                <Field label="Reaction">
+                  <select
+                    className="w-full rounded-lg border border-line bg-surface-0 px-3 py-2 text-[13px] text-ink"
+                    value={autoReplyCfg.reaction}
+                    onChange={(e) =>
+                      setAutoReplyCfg({
+                        ...autoReplyCfg,
+                        reaction: e.target.value as AutoReplyConfig["reaction"],
+                      })
+                    }
+                  >
+                    <option value="heart">❤️ Heart</option>
+                    <option value="like">👍 Like</option>
+                    <option value="laugh">😂 Laugh</option>
+                    <option value="wow">😮 Wow</option>
+                    <option value="sad">😢 Sad</option>
+                  </select>
+                </Field>
+              </div>
+
+              <Field label="Contact filter (optional — leave blank for active open chat)">
+                <Input
+                  value={autoReplyCfg.contact_filter}
+                  onChange={(e) =>
+                    setAutoReplyCfg({ ...autoReplyCfg, contact_filter: e.target.value })
+                  }
+                  placeholder="e.g. pyara billaaa"
+                />
+              </Field>
+
+              <Field label="Offline reply message">
+                <Textarea
+                  rows={2}
+                  value={autoReplyCfg.reply_text}
+                  onChange={(e) =>
+                    setAutoReplyCfg({ ...autoReplyCfg, reply_text: e.target.value })
+                  }
+                />
+              </Field>
+
+              <div className="flex items-center justify-between">
+                <Button
+                  variant="secondary"
+                  loading={autoReplySaving}
+                  onClick={async () => {
+                    setAutoReplySaving(true);
+                    try {
+                      const res = await autoReplySet(autoReplyCfg);
+                      setAutoReplyCfg(res.config);
+                      setAutoReplyLogs(res.logs);
+                    } finally {
+                      setAutoReplySaving(false);
+                    }
+                  }}
+                >
+                  Save auto-reply settings
+                </Button>
+                {autoReplyLogs.length > 0 && (
+                  <span className="text-xs text-ink-3">
+                    Last: {autoReplyLogs[0].action} on {autoReplyLogs[0].platform}
+                  </span>
+                )}
+              </div>
+            </Surface>
           </div>
 
           <div className="pt-4">

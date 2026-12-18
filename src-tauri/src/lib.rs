@@ -296,6 +296,8 @@ pub fn run() {
             window::window_expand,
             window::desktop_list_items,
             window::desktop_open_item,
+            acp::auto_reply::auto_reply_get,
+            acp::auto_reply::auto_reply_set,
             get_data_dir,
             broadcast_event,
             resolve_asset_path,

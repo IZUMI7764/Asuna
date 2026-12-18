@@ -1,0 +1,292 @@
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+use tokio::task::JoinHandle;
+
+use super::run::{companion_home_dir, ensure_companion_home};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoReplyConfig {
+    pub enabled: bool,
+    pub platform: String,
+    pub contact_filter: String,
+    pub mode: String, // "reply" | "react" | "both"
+    pub reply_text: String,
+    pub reaction: String, // "heart" | "like" | "laugh" | "wow" | "sad"
+    pub poll_interval_secs: u64,
+}
+
+impl Default for AutoReplyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            platform: "instagram".to_string(),
+            contact_filter: String::new(),
+            mode: "both".to_string(),
+            reply_text: "Hey! I'm currently offline — Asuna is replying for me. I'll get back to you soon!".to_string(),
+            reaction: "heart".to_string(),
+            poll_interval_secs: 8,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoReplyLog {
+    pub timestamp: u64,
+    pub platform: String,
+    pub target: String,
+    pub action: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoReplyStatus {
+    pub config: AutoReplyConfig,
+    pub logs: Vec<AutoReplyLog>,
+}
+
+struct AutoReplyInner {
+    config: AutoReplyConfig,
+    logs: Vec<AutoReplyLog>,
+    worker: Option<JoinHandle<()>>,
+}
+
+fn controller() -> &'static Arc<Mutex<AutoReplyInner>> {
+    static CTRL: OnceLock<Arc<Mutex<AutoReplyInner>>> = OnceLock::new();
+    CTRL.get_or_init(|| {
+        Arc::new(Mutex::new(AutoReplyInner {
+            config: AutoReplyConfig::default(),
+            logs: Vec::new(),
+            worker: None,
+        }))
+    })
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[cfg(windows)]
+async fn run_win_control(companion_home: &Path, args: &[&str]) -> Result<String, String> {
+    use tokio::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    let script = companion_home.join("tools").join("win-control.ps1");
+    if !script.exists() {
+        return Err("win-control.ps1 missing".into());
+    }
+
+    let mut cmd = Command::new("powershell");
+    cmd.arg("-NoProfile")
+        .arg("-ExecutionPolicy")
+        .arg("Bypass")
+        .arg("-File")
+        .arg(&script);
+    for a in args {
+        cmd.arg(a);
+    }
+    cmd.current_dir(companion_home)
+        .creation_flags(CREATE_NO_WINDOW);
+
+    let out = tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output())
+        .await
+        .map_err(|_| "win-control timed out".to_string())?
+        .map_err(|e| e.to_string())?;
+
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+pub fn get_status() -> AutoReplyStatus {
+    let lock = controller().lock().unwrap_or_else(|p| p.into_inner());
+    AutoReplyStatus {
+        config: lock.config.clone(),
+        logs: lock.logs.clone(),
+    }
+}
+
+pub fn set_config(
+    app: AppHandle,
+    data_dir: PathBuf,
+    mut new_config: AutoReplyConfig,
+) -> Result<AutoReplyStatus, String> {
+    if new_config.poll_interval_secs < 4 {
+        new_config.poll_interval_secs = 4;
+    }
+    if new_config.reply_text.trim().is_empty() {
+        new_config.reply_text = AutoReplyConfig::default().reply_text;
+    }
+
+    let mut lock = controller().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(handle) = lock.worker.take() {
+        handle.abort();
+    }
+    lock.config = new_config.clone();
+
+    if new_config.enabled {
+        let _ = ensure_companion_home(&data_dir);
+        let home = companion_home_dir(&data_dir);
+        let handle = tokio::spawn(async move {
+            run_auto_reply_loop(app, home).await;
+        });
+        lock.worker = Some(handle);
+    }
+
+    Ok(AutoReplyStatus {
+        config: lock.config.clone(),
+        logs: lock.logs.clone(),
+    })
+}
+
+async fn run_auto_reply_loop(app: AppHandle, companion_home: PathBuf) {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, companion_home);
+        return;
+    }
+
+    #[cfg(windows)]
+    {
+        let mut last_chat_signature = String::new();
+        let mut initialized = false;
+
+        loop {
+            let cfg = {
+                let lock = controller().lock().unwrap_or_else(|p| p.into_inner());
+                lock.config.clone()
+            };
+            if !cfg.enabled {
+                break;
+            }
+
+            if let Ok(raw_json) = run_win_control(
+                &companion_home,
+                &["check-dm", "-Target", &cfg.platform],
+            )
+            .await
+            {
+                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw_json) {
+                    let chat_lines = parsed["chatLines"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str())
+                                .filter(|line| !line.contains(&cfg.reply_text))
+                                .collect::<Vec<_>>()
+                                .join("|")
+                        })
+                        .unwrap_or_default();
+
+                    if !initialized {
+                        last_chat_signature = chat_lines;
+                        initialized = true;
+                    } else if !chat_lines.is_empty() && chat_lines != last_chat_signature {
+                        let target_contact = if cfg.contact_filter.trim().is_empty() {
+                            parsed["windowTitle"]
+                                .as_str()
+                                .unwrap_or(&cfg.platform)
+                                .to_string()
+                        } else {
+                            cfg.contact_filter.trim().to_string()
+                        };
+
+                        let mut actions_done = Vec::new();
+                        if cfg.mode == "react" || cfg.mode == "both" {
+                            let react_args: Vec<&str> = if cfg.contact_filter.trim().is_empty() {
+                                vec!["react-dm", "-Target", &cfg.platform, "-Text", &cfg.reaction]
+                            } else {
+                                vec![
+                                    "react-dm",
+                                    "-Target",
+                                    &cfg.platform,
+                                    "-Query",
+                                    cfg.contact_filter.trim(),
+                                    "-Text",
+                                    &cfg.reaction,
+                                ]
+                            };
+                            if run_win_control(&companion_home, &react_args).await.is_ok() {
+                                actions_done.push(format!("reacted {}", cfg.reaction));
+                            }
+                        }
+
+                        if cfg.mode == "reply" || cfg.mode == "both" {
+                            let sent_ok = if cfg.contact_filter.trim().is_empty() {
+                                run_win_control(
+                                    &companion_home,
+                                    &["type", "-Target", &cfg.platform, "-Text", &cfg.reply_text, "-PressEnter"],
+                                )
+                                .await
+                                .is_ok()
+                            } else {
+                                run_win_control(
+                                    &companion_home,
+                                    &[
+                                        "send-dm",
+                                        "-Target",
+                                        &cfg.platform,
+                                        "-Query",
+                                        cfg.contact_filter.trim(),
+                                        "-Text",
+                                        &cfg.reply_text,
+                                    ],
+                                )
+                                .await
+                                .is_ok()
+                            };
+                            if sent_ok {
+                                actions_done.push("replied".to_string());
+                            }
+                        }
+
+                        if !actions_done.is_empty() {
+                            let entry = AutoReplyLog {
+                                timestamp: now_unix_secs(),
+                                platform: cfg.platform.clone(),
+                                target: target_contact,
+                                action: actions_done.join(" + "),
+                                detail: cfg.reply_text.clone(),
+                            };
+                            {
+                                let mut lock = controller().lock().unwrap_or_else(|p| p.into_inner());
+                                lock.logs.insert(0, entry.clone());
+                                if lock.logs.len() > 20 {
+                                    lock.logs.truncate(20);
+                                }
+                            }
+                            let _ = app.emit("auto-reply:event", entry);
+                        }
+
+                        last_chat_signature = chat_lines;
+                    }
+                }
+            }
+
+            tokio::time::sleep(std::time::Duration::from_secs(cfg.poll_interval_secs)).await;
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn auto_reply_get() -> Result<AutoReplyStatus, String> {
+    Ok(get_status())
+}
+
+#[tauri::command]
+pub async fn auto_reply_set(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<crate::AppState>>,
+    config: AutoReplyConfig,
+) -> Result<AutoReplyStatus, String> {
+    set_config(app, state.data_dir.clone(), config)
+}

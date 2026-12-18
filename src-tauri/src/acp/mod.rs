@@ -3,6 +3,7 @@
 //! See `docs/DIRECTION.md` and `docs/ROADMAP.md`. Phase 2 will spawn the user's
 //! CLI agent (Claude Code, Codex, etc.) and bridge session events to the React UI.
 
+pub mod auto_reply;
 pub mod fast_path;
 mod manager;
 mod models;

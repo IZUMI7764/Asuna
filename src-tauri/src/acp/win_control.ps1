@@ -1,9 +1,9 @@
-param(
+﻿param(
     [Parameter(Position = 0)]
     [ValidateSet(
         "", "list-windows", "window", "snap", "open", "search", "organize",
         "media", "hotkey", "type", "search-in-app", "play-music", "web-search",
-        "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read", "wait-text", "send-dm", "capture-screen",
+        "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read", "wait-text", "send-dm", "react-dm", "check-dm", "capture-screen",
         "list-apps", "uninstall", "automate", "power", "install", "file", "system", "ensure-app"
     )]
     [string]$Command = "",
@@ -222,9 +222,9 @@ if (-not ("MeuxeWin32" -as [type])) {
     }
 }
 
-$needsForms = $Daemon -or ($Command -in @("snap", "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read", "wait-text", "send-dm", "capture-screen", "type", "search-in-app", "automate", "power", "system", "web-search"))
-$needsUia = $Daemon -or ($Command -in @("ui-find", "ui-click", "screen-read", "wait-text", "send-dm", "automate"))
-$needsOcr = $Daemon -or ($Command -in @("ocr-find", "ocr-click", "ui-find", "ui-click", "screen-read", "wait-text", "send-dm", "automate"))
+$needsForms = $Daemon -or ($Command -in @("snap", "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read", "wait-text", "send-dm", "react-dm", "check-dm", "capture-screen", "type", "search-in-app", "automate", "power", "system", "web-search"))
+$needsUia = $Daemon -or ($Command -in @("ui-find", "ui-click", "screen-read", "wait-text", "send-dm", "react-dm", "check-dm", "automate"))
+$needsOcr = $Daemon -or ($Command -in @("ocr-find", "ocr-click", "ui-find", "ui-click", "screen-read", "wait-text", "send-dm", "react-dm", "check-dm", "automate"))
 
 if ($needsForms) {
     Add-Type -AssemblyName System.Windows.Forms
@@ -1146,16 +1146,26 @@ switch ($Command) {
         $appTarget = if ([string]::IsNullOrWhiteSpace($Target)) { "instagram" } else { $Target.Trim().ToLowerInvariant() }
         $browser = "brave"
         $dmUrl = $null
-        if ($appTarget -match 'insta') {
-            $dmUrl = "https://www.instagram.com/direct/inbox/"
-        } elseif ($appTarget -match 'whatsapp') {
-            $dmUrl = "https://web.whatsapp.com/"
-        } elseif ($appTarget -match 'messenger') {
-            $dmUrl = "https://www.messenger.com/"
-        } elseif ($appTarget -match 'telegram') {
-            $dmUrl = "https://web.telegram.org/"
-        } else {
-            $browser = $Target.Trim()
+        $nativeFound = $false
+        if ($appTarget -notmatch 'insta') {
+            try {
+                [void](Find-MatchingProcesses $appTarget)
+                $browser = $Target.Trim()
+                $nativeFound = $true
+            } catch { }
+        }
+        if (-not $nativeFound) {
+            if ($appTarget -match 'insta') {
+                $dmUrl = "https://www.instagram.com/direct/inbox/"
+            } elseif ($appTarget -match 'whatsapp') {
+                $dmUrl = "https://web.whatsapp.com/"
+            } elseif ($appTarget -match 'messenger') {
+                $dmUrl = "https://www.messenger.com/"
+            } elseif ($appTarget -match 'telegram') {
+                $dmUrl = "https://web.telegram.org/"
+            } else {
+                $browser = $Target.Trim()
+            }
         }
 
         $proc = Focus-TargetWindow $browser
@@ -1164,12 +1174,27 @@ switch ($Command) {
         $winW = $rect.Right - $rect.Left
         $winH = $rect.Bottom - $rect.Top
 
-        # Navigate to inbox URL if this is a web DM platform and window title isn't already on it
-        if ($dmUrl) {
+        # Check if we are already on the target chat header (makes repeat DMs instant)
+        $alreadyInChat = $false
+        $headerHits = @(Find-OcrElements $browser $Query 3 | Where-Object {
+            $_.x -gt ($rect.Left + $winW * 0.25) -and $_.y -gt ($rect.Top + 60) -and $_.y -lt ($rect.Top + 160)
+        })
+        if ($headerHits.Count -gt 0) {
+            $alreadyInChat = $true
+        }
+
+        # Navigate to inbox URL if this is a web DM platform and not already on it
+        if ($dmUrl -and -not $alreadyInChat) {
             $needNav = $true
             if ($appTarget -match 'insta' -and $proc.MainWindowTitle -match 'Direct|Chats|Instagram') {
                 $alreadyInbox = @(Find-OcrElements $browser "Messages" 1)
                 if ($alreadyInbox.Count -gt 0) { $needNav = $false }
+            } elseif ($appTarget -match 'whatsapp' -and $proc.MainWindowTitle -match 'WhatsApp') {
+                $needNav = $false
+            } elseif ($appTarget -match 'messenger' -and $proc.MainWindowTitle -match 'Messenger') {
+                $needNav = $false
+            } elseif ($appTarget -match 'telegram' -and $proc.MainWindowTitle -match 'Telegram') {
+                $needNav = $false
             }
             if ($needNav) {
                 [MeuxeWin32]::SendKeyVk(0x54, $true, $false, $false) # Ctrl+T
@@ -1177,44 +1202,47 @@ switch ($Command) {
                 [MeuxeWin32]::SendTextUnicode($dmUrl)
                 Start-Sleep -Milliseconds 50
                 [MeuxeWin32]::SendKeyVk(0x0D, $false, $false, $false) # Enter
-                # Wait for DM inbox UI to load
                 $loadSw = [System.Diagnostics.Stopwatch]::StartNew()
                 while ($loadSw.ElapsedMilliseconds -lt 10000) {
-                    Start-Sleep -Milliseconds 450
+                    Start-Sleep -Milliseconds 400
                     $loaded = @(Find-OcrElements $browser $Query 1)
-                    if ($loaded.Count -eq 0) {
-                        $loaded = @(Find-OcrElements $browser "Messages" 1)
-                    }
-                    if ($loaded.Count -eq 0) {
-                        $loaded = @(Find-OcrElements $browser "Search" 1)
-                    }
+                    if ($loaded.Count -eq 0) { $loaded = @(Find-OcrElements $browser "Messages" 1) }
+                    if ($loaded.Count -eq 0) { $loaded = @(Find-OcrElements $browser "Chats" 1) }
+                    if ($loaded.Count -eq 0) { $loaded = @(Find-OcrElements $browser "Search" 1) }
                     if ($loaded.Count -gt 0) { break }
                 }
-                Start-Sleep -Milliseconds 300
+                Start-Sleep -Milliseconds 250
             }
         }
 
-        # Step 1: Locate recipient on screen; if not visible, search for them
-        $chatHits = @(Find-OcrElements $browser $Query 3 | Where-Object { $_.y -gt ($rect.Top + 70) })
-        if ($chatHits.Count -eq 0) {
-            $searchHits = @(Find-OcrElements $browser "Search" 3 | Where-Object { $_.y -gt ($rect.Top + 70) -and $_.x -lt ($rect.Left + $winW * 0.45) })
-            if ($searchHits.Count -eq 0) {
-                $searchHits = @(Find-UIElements $browser "Search" 3)
+        $chatHits = $headerHits
+        if (-not $alreadyInChat) {
+            # Step 1: Locate recipient on screen; if not visible, search for them
+            $chatHits = @(Find-OcrElements $browser $Query 3 | Where-Object { $_.y -gt ($rect.Top + 70) })
+            if ($chatHits.Count -eq 0) {
+                $searchHits = @(Find-OcrElements $browser "Search" 3 | Where-Object { $_.y -gt ($rect.Top + 70) -and $_.x -lt ($rect.Left + $winW * 0.45) })
+                if ($searchHits.Count -eq 0) {
+                    $searchHits = @(Find-UIElements $browser "Search" 3)
+                }
+                if ($searchHits.Count -gt 0) {
+                    [void](Invoke-MouseAction "click" $searchHits[0].x $searchHits[0].y -1 -1 0)
+                    Start-Sleep -Milliseconds 200
+                    [MeuxeWin32]::SendTextUnicode($Query)
+                    Start-Sleep -Milliseconds 1200
+                    $chatHits = @(Find-OcrElements $browser $Query 5 | Where-Object { $_.y -gt ($searchHits[0].y + 20) })
+                }
             }
-            if ($searchHits.Count -gt 0) {
-                [void](Invoke-MouseAction "click" $searchHits[0].x $searchHits[0].y -1 -1 0)
-                Start-Sleep -Milliseconds 200
-                [MeuxeWin32]::SendTextUnicode($Query)
-                Start-Sleep -Milliseconds 1200
-                $chatHits = @(Find-OcrElements $browser $Query 5 | Where-Object { $_.y -gt ($searchHits[0].y + 20) })
+            if ($chatHits.Count -eq 0) {
+                throw "Could not find conversation or user '$Query' on screen."
             }
+            [void](Invoke-MouseAction "click" $chatHits[0].x $chatHits[0].y -1 -1 0)
+            Start-Sleep -Milliseconds 600
         }
-        if ($chatHits.Count -eq 0) {
-            throw "Could not find conversation or user '$Query' on screen."
-        }
-        # Click the recipient row
-        [void](Invoke-MouseAction "click" $chatHits[0].x $chatHits[0].y -1 -1 0)
-        Start-Sleep -Milliseconds 700
+
+        # Record prior occurrences of $Text so repeat identical messages verify cleanly
+        $beforeCount = @(Find-OcrElements $browser $Text 20 | Where-Object {
+            $_.x -gt ($rect.Left + $winW * 0.30) -and $_.y -gt ($rect.Top + 100)
+        }).Count
 
         # Step 2: Focus the message input box (bottom-right chat pane)
         $msgBox = @(Find-UIElements $browser "Message" 5 | Where-Object {
@@ -1242,10 +1270,10 @@ switch ($Command) {
         Start-Sleep -Milliseconds 650
 
         # Step 4: Verify message appears in the chat pane
-        $verifyHits = @(Find-OcrElements $browser $Text 5 | Where-Object {
+        $verifyHits = @(Find-OcrElements $browser $Text 20 | Where-Object {
             $_.x -gt ($rect.Left + $winW * 0.30) -and $_.y -gt ($rect.Top + 100)
         })
-        $verified = $verifyHits.Count -gt 0
+        $verified = ($verifyHits.Count -gt $beforeCount) -or ($beforeCount -eq 0 -and $verifyHits.Count -gt 0)
         if (-not $verified) {
             throw "Typed '$Text' for '$Query', but could not verify it appeared in the chat window."
         }
@@ -1255,6 +1283,95 @@ switch ($Command) {
             recipient = $chatHits[0].name
             message   = $Text
             platform  = $appTarget
+        } | ConvertTo-Json -Depth 3
+    }
+
+    "react-dm" {
+        $appTarget = if ([string]::IsNullOrWhiteSpace($Target)) { "instagram" } else { $Target.Trim().ToLowerInvariant() }
+        $reactionName = if ([string]::IsNullOrWhiteSpace($Text)) { "heart" } else { $Text.Trim().ToLowerInvariant() }
+        $winTarget = if ($appTarget -match 'insta|whatsapp|messenger|telegram') {
+            try { [void](Find-MatchingProcesses $appTarget); $Target.Trim() } catch { "brave" }
+        } else { $Target.Trim() }
+
+        $proc = Focus-TargetWindow $winTarget
+        $rect = New-Object MeuxeWin32+RECT
+        [void][MeuxeWin32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)
+        $winW = $rect.Right - $rect.Left
+        $winH = $rect.Bottom - $rect.Top
+
+        if (-not [string]::IsNullOrWhiteSpace($Query)) {
+            $chatHits = @(Find-OcrElements $winTarget $Query 3 | Where-Object { $_.y -gt ($rect.Top + 70) })
+            if ($chatHits.Count -gt 0) {
+                [void](Invoke-MouseAction "click" $chatHits[0].x $chatHits[0].y -1 -1 0)
+                Start-Sleep -Milliseconds 500
+            }
+        }
+
+        # Locate latest incoming message bubble (left/lower half of active chat pane)
+        $msgLines = @(Find-OcrElements $winTarget "" 60 | Where-Object {
+            $_.x -gt ($rect.Left + $winW * 0.30) -and
+            $_.x -lt ($rect.Left + $winW * 0.72) -and
+            $_.y -gt ($rect.Top + 140) -and
+            $_.y -lt ($rect.Bottom - 95)
+        } | Sort-Object y -Descending)
+        $bubbleX = if ($msgLines.Count -gt 0) { $msgLines[0].x } else { [int]($rect.Left + $winW * 0.44) }
+        $bubbleY = if ($msgLines.Count -gt 0) { $msgLines[0].y } else { [int]($rect.Bottom - 140) }
+
+        if ($appTarget -match 'insta' -and ($reactionName -match 'heart|love|❤️|❤')) {
+            [void](Invoke-MouseAction "double-click" $bubbleX $bubbleY -1 -1 0)
+        } else {
+            [void](Invoke-MouseAction "hover" $bubbleX $bubbleY -1 -1 0)
+            Start-Sleep -Milliseconds 350
+            $reactBtn = @(Find-UIElements $winTarget "React" 3)
+            if ($reactBtn.Count -eq 0) { $reactBtn = @(Find-UIElements $winTarget "Add reaction" 3) }
+            if ($reactBtn.Count -gt 0) {
+                [void](Invoke-MouseAction "click" $reactBtn[0].x $reactBtn[0].y -1 -1 0)
+                Start-Sleep -Milliseconds 300
+                $emoji = switch -Regex ($reactionName) {
+                    'heart|love' { "❤️" }
+                    'like|thumb' { "👍" }
+                    'laugh|haha' { "😂" }
+                    'wow'        { "😮" }
+                    'sad|cry'    { "😢" }
+                    default      { $Text }
+                }
+                $emojiHit = @(Find-UIElements $winTarget $emoji 1)
+                if ($emojiHit.Count -eq 0) { $emojiHit = @(Find-OcrElements $winTarget $emoji 1) }
+                if ($emojiHit.Count -gt 0) {
+                    [void](Invoke-MouseAction "click" $emojiHit[0].x $emojiHit[0].y -1 -1 0)
+                }
+            } else {
+                [void](Invoke-MouseAction "double-click" $bubbleX $bubbleY -1 -1 0)
+            }
+        }
+        [PSCustomObject]@{ status = "reacted"; platform = $appTarget; reaction = $reactionName; x = $bubbleX; y = $bubbleY } | ConvertTo-Json -Depth 2
+    }
+
+    "check-dm" {
+        $appTarget = if ([string]::IsNullOrWhiteSpace($Target)) { "instagram" } else { $Target.Trim().ToLowerInvariant() }
+        $winTarget = if ($appTarget -match 'insta|whatsapp|messenger|telegram') {
+            try { [void](Find-MatchingProcesses $appTarget); $Target.Trim() } catch { "brave" }
+        } else { $Target.Trim() }
+
+        $proc = (Find-MatchingProcesses $winTarget)[0]
+        $rect = New-Object MeuxeWin32+RECT
+        [void][MeuxeWin32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)
+        $winW = $rect.Right - $rect.Left
+        $winH = $rect.Bottom - $rect.Top
+
+        $ocr = @(Find-OcrElements $winTarget "" 60 | Sort-Object y, x)
+        $chatLines = @($ocr | Where-Object {
+            $_.x -gt ($rect.Left + $winW * 0.28) -and $_.y -gt ($rect.Top + 110) -and $_.y -lt ($rect.Bottom - 85)
+        } | ForEach-Object { $_.name })
+        $sidebarLines = @($ocr | Where-Object {
+            $_.x -le ($rect.Left + $winW * 0.30) -and $_.y -gt ($rect.Top + 100)
+        } | ForEach-Object { $_.name })
+
+        [PSCustomObject]@{
+            process      = $proc.ProcessName
+            windowTitle  = $proc.MainWindowTitle
+            chatLines    = $chatLines
+            sidebarLines = $sidebarLines
         } | ConvertTo-Json -Depth 3
     }
 

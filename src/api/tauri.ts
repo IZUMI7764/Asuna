@@ -301,3 +301,35 @@ export async function listDesktopItems() {
 export async function openDesktopItem(path: string) {
   return invoke("desktop_open_item", { path });
 }
+
+// Offline / AFK Auto-Reply & Reactions
+export interface AutoReplyConfig {
+  enabled: boolean;
+  platform: string;
+  contact_filter: string;
+  mode: "reply" | "react" | "both";
+  reply_text: string;
+  reaction: "heart" | "like" | "laugh" | "wow" | "sad";
+  poll_interval_secs: number;
+}
+
+export interface AutoReplyLog {
+  timestamp: number;
+  platform: string;
+  target: string;
+  action: string;
+  detail: string;
+}
+
+export interface AutoReplyStatus {
+  config: AutoReplyConfig;
+  logs: AutoReplyLog[];
+}
+
+export async function autoReplyGet() {
+  return invoke<AutoReplyStatus>("auto_reply_get");
+}
+
+export async function autoReplySet(config: AutoReplyConfig) {
+  return invoke<AutoReplyStatus>("auto_reply_set", { config });
+}

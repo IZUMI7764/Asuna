@@ -83,6 +83,11 @@ enum FastAction {
         args: Vec<String>,
         reply: String,
     },
+    AutoReplyToggle {
+        enable: bool,
+        platform: Option<String>,
+        reply: String,
+    },
 }
 
 enum Win32Action {
@@ -275,13 +280,97 @@ fn parse_dm_action(cleaned: &str) -> Option<FastAction> {
     None
 }
 
-fn parse_fast_action(raw: &str) -> Option<FastAction> {
+fn parse_single_fast_action(raw: &str) -> Option<FastAction> {
     let cleaned = strip_politeness(raw);
     #[cfg(windows)]
     if let Some(dm) = parse_dm_action(&cleaned) {
         return Some(dm);
     }
     let lower = cleaned.to_lowercase();
+
+    #[cfg(windows)]
+    {
+        // Auto-reply toggle via voice/chat ("turn on offline auto reply on instagram", "turn off auto reply")
+        if lower.contains("auto reply") || lower.contains("auto-reply") || lower.contains("autoreply") {
+            let enable = !(lower.contains("off") || lower.contains("disable") || lower.contains("stop"));
+            let platform = if lower.contains("whatsapp") {
+                Some("whatsapp".to_string())
+            } else if lower.contains("discord") {
+                Some("discord".to_string())
+            } else if lower.contains("messenger") {
+                Some("messenger".to_string())
+            } else if lower.contains("telegram") {
+                Some("telegram".to_string())
+            } else if lower.contains("insta") {
+                Some("instagram".to_string())
+            } else {
+                None
+            };
+            let reply = if enable {
+                let plat_label = platform.as_deref().unwrap_or("your messaging app");
+                format!("Turned on offline auto-reply for {plat_label}.")
+            } else {
+                "Turned off offline auto-reply.".to_string()
+            };
+            return Some(FastAction::AutoReplyToggle {
+                enable,
+                platform,
+                reply,
+            });
+        }
+
+        // Reaction in DM ("react heart to pyara billaaa on instagram", "react like")
+        if lower.starts_with("react ") {
+            let reaction = if lower.contains("like") || lower.contains("thumb") {
+                "like"
+            } else if lower.contains("laugh") || lower.contains("haha") {
+                "laugh"
+            } else if lower.contains("wow") {
+                "wow"
+            } else if lower.contains("sad") {
+                "sad"
+            } else {
+                "heart"
+            };
+            let platform = if lower.contains("whatsapp") {
+                "whatsapp"
+            } else if lower.contains("discord") {
+                "discord"
+            } else if lower.contains("messenger") {
+                "messenger"
+            } else if lower.contains("telegram") {
+                "telegram"
+            } else {
+                "instagram"
+            };
+            let mut args = vec![
+                "react-dm".into(),
+                "-Target".into(),
+                platform.into(),
+                "-Text".into(),
+                reaction.into(),
+            ];
+            if let Some(to_idx) = lower.find(" to ") {
+                let mut rec = cleaned[to_idx + 4..].trim();
+                let rec_lower = rec.to_lowercase();
+                for suffix in [" on instagram", " on insta", " on whatsapp", " on discord", " on messenger", " on telegram"] {
+                    if rec_lower.ends_with(suffix) {
+                        rec = rec[..rec.len() - suffix.len()].trim();
+                        break;
+                    }
+                }
+                if !rec.is_empty() && !rec.eq_ignore_ascii_case("latest message") && !rec.eq_ignore_ascii_case("message") {
+                    args.push("-Query".into());
+                    args.push(rec.into());
+                }
+            }
+            return Some(FastAction::PsCommand {
+                args,
+                reply: format!("Sent {reaction} reaction on {platform}."),
+            });
+        }
+    }
+
     if is_complex_or_conversational(&lower) {
         return None;
     }
@@ -571,6 +660,35 @@ fn parse_fast_action(raw: &str) -> Option<FastAction> {
 }
 
 #[cfg(windows)]
+fn parse_fast_actions(raw: &str) -> Option<Vec<FastAction>> {
+    if let Some(single) = parse_single_fast_action(raw) {
+        return Some(vec![single]);
+    }
+    // Split multi-task commands on ", and ", ", then ", " and then ", " and ", " then ", ",", ";"
+    let mut normalized = raw.trim().to_string();
+    for sep in [", and then ", ", and ", ", then ", " and then ", " then ", ";", ","] {
+        normalized = normalized.replace(sep, "\n");
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for line in normalized.lines() {
+        for sub in line.split(" and ") {
+            let trimmed = sub.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed.to_string());
+            }
+        }
+    }
+    if parts.len() < 2 || parts.len() > 6 {
+        return None;
+    }
+    let mut actions = Vec::with_capacity(parts.len());
+    for part in parts {
+        actions.push(parse_single_fast_action(&part)?);
+    }
+    Some(actions)
+}
+
+#[cfg(windows)]
 async fn execute_ps_command(companion_home: &Path, args: &[String]) -> Result<(), String> {
     use tokio::process::Command;
 
@@ -643,37 +761,58 @@ pub async fn try_fast_path(
 
     #[cfg(windows)]
     {
-        let Some(action) = parse_fast_action(user_message) else {
+        let Some(actions) = parse_fast_actions(user_message) else {
             return Ok(false);
         };
 
-        let reply = match action {
-            FastAction::Win32Reply { reply, action } => {
-                match action {
-                    Win32Action::Tap(vk) => win32::tap_key(vk),
-                    Win32Action::TapRepeat(vk, count) => {
-                        for _ in 0..count {
-                            win32::tap_key(vk);
+        let mut replies = Vec::with_capacity(actions.len());
+        for action in actions {
+            if cancel.is_cancelled() {
+                return Ok(true);
+            }
+            let r = match action {
+                FastAction::Win32Reply { reply, action } => {
+                    match action {
+                        Win32Action::Tap(vk) => win32::tap_key(vk),
+                        Win32Action::TapRepeat(vk, count) => {
+                            for _ in 0..count {
+                                win32::tap_key(vk);
+                            }
+                        }
+                        Win32Action::Chord(mods, key) => win32::chord(&mods, key),
+                        Win32Action::Lock => {
+                            if !win32::lock_workstation() {
+                                return Ok(false);
+                            }
                         }
                     }
-                    Win32Action::Chord(mods, key) => win32::chord(&mods, key),
-                    Win32Action::Lock => {
-                        if !win32::lock_workstation() {
-                            return Ok(false);
-                        }
+                    reply
+                }
+                FastAction::PsCommand { args, reply } => {
+                    ensure_companion_home(data_dir).map_err(|e| e.to_string())?;
+                    let home = companion_home_dir(data_dir);
+                    if execute_ps_command(&home, &args).await.is_err() {
+                        return Ok(false);
                     }
+                    reply
                 }
-                reply
-            }
-            FastAction::PsCommand { args, reply } => {
-                ensure_companion_home(data_dir).map_err(|e| e.to_string())?;
-                let home = companion_home_dir(data_dir);
-                if execute_ps_command(&home, &args).await.is_err() {
-                    return Ok(false);
+                FastAction::AutoReplyToggle { enable, platform, reply } => {
+                    let mut cfg = crate::acp::auto_reply::get_status().config;
+                    cfg.enabled = enable;
+                    if let Some(p) = platform {
+                        cfg.platform = p;
+                    }
+                    let _ = crate::acp::auto_reply::set_config(
+                        app.clone(),
+                        data_dir.to_path_buf(),
+                        cfg,
+                    );
+                    reply
                 }
-                reply
-            }
-        };
+            };
+            replies.push(r);
+        }
+        let reply = replies.join(" ");
 
         if cancel.is_cancelled() {
             return Ok(true);
