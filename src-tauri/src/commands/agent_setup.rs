@@ -50,6 +50,7 @@ pub struct AgentSetupStatusResponse {
 pub fn preset_system_binary_name(preset: &str) -> Option<&'static str> {
     match preset {
         "opencode" => Some("opencode"),
+        "gemini" => Some("gemini"),
         "claude" => Some("claude-agent-acp"),
         "codex" => Some("codex-acp"),
         _ => None,
@@ -219,7 +220,7 @@ pub async fn resolve_agent(_data_dir: &Path, preset: &str) -> AgentResolution {
     let prerequisites = check_prerequisites().await;
 
     match preset {
-        "claude" | "codex" if prerequisites.npx_available => AgentResolution {
+        "claude" | "codex" | "gemini" if prerequisites.npx_available => AgentResolution {
             source: AgentInstallSource::Npx,
             executable: None,
         },
@@ -311,6 +312,23 @@ fn status_from_resolution(preset: &str, resolution: AgentResolution) -> AgentPre
             };
             (needs_node, detail)
         }
+        "gemini" => {
+            let needs_node = resolution.source == AgentInstallSource::None;
+            let detail = match resolution.source {
+                AgentInstallSource::System => format!(
+                    "Using Gemini CLI on your system: {}",
+                    system_command.clone().unwrap_or_default()
+                ),
+                AgentInstallSource::Npx => {
+                    "Asuna can run Gemini CLI via Node.js. Click Install for instant local startup."
+                        .into()
+                }
+                AgentInstallSource::None => {
+                    "Gemini CLI isn't set up yet. Install Node.js, then click Install.".into()
+                }
+            };
+            (needs_node, detail)
+        }
         "codex" => {
             let needs_node = resolution.source == AgentInstallSource::None;
             let detail = match resolution.source {
@@ -371,7 +389,7 @@ pub async fn check_preset(
     program: Option<&str>,
 ) -> AgentPresetSetupStatus {
     match preset {
-        "opencode" | "claude" | "codex" => {
+        "opencode" | "gemini" | "claude" | "codex" => {
             let resolution = resolve_agent(data_dir, preset).await;
             status_from_resolution(preset, resolution)
         }
@@ -500,6 +518,7 @@ async fn run_npm_global_install(package: &str) -> Result<(), String> {
 pub(crate) fn preset_npm_package(preset: &str) -> Result<&'static str, String> {
     match preset {
         "opencode" => Ok("opencode-ai"),
+        "gemini" => Ok("@google/gemini-cli"),
         "claude" => Ok("@agentclientprotocol/claude-agent-acp"),
         "codex" => Ok("@agentclientprotocol/codex-acp"),
         "custom" => Err("Nothing to install for a custom agent.".into()),

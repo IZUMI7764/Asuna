@@ -1,12 +1,12 @@
 param(
-    [Parameter(Position = 0, Mandatory = $true)]
+    [Parameter(Position = 0)]
     [ValidateSet(
-        "list-windows", "window", "snap", "open", "search", "organize",
+        "", "list-windows", "window", "snap", "open", "search", "organize",
         "media", "hotkey", "type", "search-in-app", "play-music", "web-search",
-        "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read", "wait-text", "send-dm",
+        "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read", "wait-text", "send-dm", "capture-screen",
         "list-apps", "uninstall", "automate", "power", "install", "file", "system", "ensure-app"
     )]
-    [string]$Command,
+    [string]$Command = "",
 
     [string]$Action = "",
     [string]$Target = "",
@@ -28,7 +28,8 @@ param(
     [string]$Mode = "by-extension",
     [int]$Limit = 50,
     [switch]$PressEnter,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$Daemon
 )
 
 $ErrorActionPreference = "Stop"
@@ -145,6 +146,31 @@ public static class MeuxeWin32 {
     [DllImport("user32.dll", SetLastError = true)]
     static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+    public static System.Collections.Generic.List<IntPtr> GetVisibleTopWindows() {
+        var list = new System.Collections.Generic.List<IntPtr>();
+        EnumWindows((hWnd, lParam) => {
+            if (IsWindowVisible(hWnd)) {
+                RECT r;
+                if (GetWindowRect(hWnd, out r) && (r.Right - r.Left) > 30 && (r.Bottom - r.Top) > 30) {
+                    list.Add(hWnd);
+                }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
     public static void SendTextUnicode(string text) {
         if (string.IsNullOrEmpty(text)) return;
         int cb = Marshal.SizeOf(typeof(INPUT));
@@ -179,7 +205,7 @@ public static class MeuxeWin32 {
 "@
 
 $cacheDir = Join-Path $env:LOCALAPPDATA "Asuna"
-$win32Dll = Join-Path $cacheDir "MeuxeWin32_v2.dll"
+$win32Dll = Join-Path $cacheDir "MeuxeWin32_v3.dll"
 if (-not ("MeuxeWin32" -as [type])) {
     try {
         if (Test-Path $win32Dll -ErrorAction SilentlyContinue) {
@@ -196,9 +222,9 @@ if (-not ("MeuxeWin32" -as [type])) {
     }
 }
 
-$needsForms = $Command -in @("snap", "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read", "wait-text", "send-dm", "type", "search-in-app", "automate", "power", "system", "web-search")
-$needsUia = $Command -in @("ui-find", "ui-click", "screen-read", "wait-text", "send-dm", "automate")
-$needsOcr = $Command -in @("ocr-find", "ocr-click", "ui-find", "ui-click", "screen-read", "wait-text", "send-dm", "automate")
+$needsForms = $Daemon -or ($Command -in @("snap", "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read", "wait-text", "send-dm", "capture-screen", "type", "search-in-app", "automate", "power", "system", "web-search"))
+$needsUia = $Daemon -or ($Command -in @("ui-find", "ui-click", "screen-read", "wait-text", "send-dm", "automate"))
+$needsOcr = $Daemon -or ($Command -in @("ocr-find", "ocr-click", "ui-find", "ui-click", "screen-read", "wait-text", "send-dm", "automate"))
 
 if ($needsForms) {
     Add-Type -AssemblyName System.Windows.Forms
@@ -500,89 +526,107 @@ function Invoke-MouseAction([string]$Act, [int]$PosX, [int]$PosY, [int]$EndX, [i
 }
 
 function Find-UIElements([string]$WindowTarget, [string]$SearchQuery, [int]$MaxItems) {
-    $root = if ([string]::IsNullOrWhiteSpace($WindowTarget)) {
-        [System.Windows.Automation.AutomationElement]::RootElement
+    $roots = @()
+    if ([string]::IsNullOrWhiteSpace($WindowTarget) -or $WindowTarget -eq "overlay" -or $WindowTarget -eq "screen") {
+        $asunaPids = @(Get-Process -Name "meuxe-desktop" -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+        foreach ($hwnd in [MeuxeWin32]::GetVisibleTopWindows()) {
+            try {
+                $pidOut = [uint32]0
+                [void][MeuxeWin32]::GetWindowThreadProcessId($hwnd, [ref]$pidOut)
+                if ($asunaPids -contains [int]$pidOut) { continue }
+                $el = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+                if ($null -ne $el) { $roots += $el }
+                if ($roots.Count -ge 8) { break }
+            } catch { continue }
+        }
+        if ($roots.Count -eq 0) {
+            $roots = @([System.Windows.Automation.AutomationElement]::RootElement)
+        }
     } else {
         $proc = (Find-MatchingProcesses $WindowTarget)[0]
-        [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+        $roots = @([System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle))
     }
 
     # Fast native UIA filter when searching by exact or partial name; limit scope to avoid Chrome/Brave DOM hangs
     $results = @()
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
-    if (-not [string]::IsNullOrWhiteSpace($SearchQuery)) {
-        $exactCond = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::NameProperty,
-            $SearchQuery,
-            [System.Windows.Automation.PropertyConditionFlags]::IgnoreCase
-        )
-        $exactHits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $exactCond)
-        foreach ($el in $exactHits) {
-            try {
-                if ($el.Current.IsOffscreen) { continue }
-                $rect = $el.Current.BoundingRectangle
-                if ($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) { continue }
-                $results += [PSCustomObject]@{
-                    name        = $el.Current.Name
-                    controlType = ($el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '')
-                    x           = [int]($rect.Left + ($rect.Width / 2))
-                    y           = [int]($rect.Top + ($rect.Height / 2))
-                    width       = [int]$rect.Width
-                    height      = [int]$rect.Height
-                }
-                if ($results.Count -ge $MaxItems) { return $results }
-            } catch { continue }
-        }
-    }
-
-    # Fast bounded breadth-first walk so large Chromium/Electron trees never stall
-    $interactiveTypes = @(
-        "ControlType.Button",
-        "ControlType.Edit",
-        "ControlType.MenuItem",
-        "ControlType.TabItem",
-        "ControlType.Hyperlink",
-        "ControlType.ListItem",
-        "ControlType.Text",
-        "ControlType.Custom"
-    )
-    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-    $queue = New-Object System.Collections.Generic.Queue[System.Windows.Automation.AutomationElement]
-    $queue.Enqueue($root)
-    $visited = 0
-    while ($queue.Count -gt 0 -and $visited -lt 350 -and $stopwatch.ElapsedMilliseconds -lt 1500) {
-        $curr = $queue.Dequeue()
-        $visited++
-        try {
-            $child = $walker.GetFirstChild($curr)
-            while ($null -ne $child -and $stopwatch.ElapsedMilliseconds -lt 1500) {
-                $queue.Enqueue($child)
+    foreach ($root in $roots) {
+        if ($stopwatch.ElapsedMilliseconds -gt 1500) { break }
+        if (-not [string]::IsNullOrWhiteSpace($SearchQuery)) {
+            $exactCond = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty,
+                $SearchQuery,
+                [System.Windows.Automation.PropertyConditionFlags]::IgnoreCase
+            )
+            $exactHits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $exactCond)
+            foreach ($el in $exactHits) {
                 try {
-                    if (-not $child.Current.IsOffscreen) {
-                        $name = $child.Current.Name
-                        $ctype = $child.Current.ControlType.ProgrammaticName
-                        $rect = $child.Current.BoundingRectangle
-                        if (-not [string]::IsNullOrWhiteSpace($name) -and
-                            ($interactiveTypes -contains $ctype) -and
-                            (-not $rect.IsEmpty -and $rect.Width -gt 0 -and $rect.Height -gt 0)) {
-                            if ([string]::IsNullOrWhiteSpace($SearchQuery) -or ($name -like "*$SearchQuery*")) {
-                                $results += [PSCustomObject]@{
-                                    name        = $name
-                                    controlType = ($ctype -replace '^ControlType\.', '')
-                                    x           = [int]($rect.Left + ($rect.Width / 2))
-                                    y           = [int]($rect.Top + ($rect.Height / 2))
-                                    width       = [int]$rect.Width
-                                    height      = [int]$rect.Height
+                    if ($el.Current.IsOffscreen) { continue }
+                    $rect = $el.Current.BoundingRectangle
+                    if ($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) { continue }
+                    $results += [PSCustomObject]@{
+                        name        = $el.Current.Name
+                        controlType = ($el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '')
+                        x           = [int]($rect.Left + ($rect.Width / 2))
+                        y           = [int]($rect.Top + ($rect.Height / 2))
+                        width       = [int]$rect.Width
+                        height      = [int]$rect.Height
+                    }
+                    if ($results.Count -ge $MaxItems) { return $results }
+                } catch { continue }
+            }
+        }
+
+        # Fast bounded breadth-first walk so large Chromium/Electron trees never stall
+        $interactiveTypes = @(
+            "ControlType.Button",
+            "ControlType.Edit",
+            "ControlType.MenuItem",
+            "ControlType.TabItem",
+            "ControlType.Hyperlink",
+            "ControlType.ListItem",
+            "ControlType.Text",
+            "ControlType.Custom"
+        )
+        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+        $queue = New-Object System.Collections.Generic.Queue[System.Windows.Automation.AutomationElement]
+        $queue.Enqueue($root)
+        $visited = 0
+        $perRootCap = if ($roots.Count -gt 1) { 120 } else { 350 }
+        while ($queue.Count -gt 0 -and $visited -lt $perRootCap -and $stopwatch.ElapsedMilliseconds -lt 1500) {
+            $curr = $queue.Dequeue()
+            $visited++
+            try {
+                $child = $walker.GetFirstChild($curr)
+                while ($null -ne $child -and $stopwatch.ElapsedMilliseconds -lt 1500) {
+                    $queue.Enqueue($child)
+                    try {
+                        if (-not $child.Current.IsOffscreen) {
+                            $name = $child.Current.Name
+                            $ctype = $child.Current.ControlType.ProgrammaticName
+                            $rect = $child.Current.BoundingRectangle
+                            if (-not [string]::IsNullOrWhiteSpace($name) -and
+                                ($interactiveTypes -contains $ctype) -and
+                                (-not $rect.IsEmpty -and $rect.Width -gt 0 -and $rect.Height -gt 0)) {
+                                if ([string]::IsNullOrWhiteSpace($SearchQuery) -or ($name -like "*$SearchQuery*")) {
+                                    $results += [PSCustomObject]@{
+                                        name        = $name
+                                        controlType = ($ctype -replace '^ControlType\.', '')
+                                        x           = [int]($rect.Left + ($rect.Width / 2))
+                                        y           = [int]($rect.Top + ($rect.Height / 2))
+                                        width       = [int]$rect.Width
+                                        height      = [int]$rect.Height
+                                    }
+                                    if ($results.Count -ge $MaxItems) { return $results }
                                 }
-                                if ($results.Count -ge $MaxItems) { return $results }
                             }
                         }
-                    }
-                } catch { }
-                $child = $walker.GetNextSibling($child)
-            }
-        } catch { continue }
+                    } catch { }
+                    $child = $walker.GetNextSibling($child)
+                }
+            } catch { continue }
+        }
     }
     return $results
 }
@@ -736,6 +780,29 @@ function Get-InstalledAppsList([string]$FilterQuery) {
     $apps | Sort-Object name -Unique
 }
 
+function Invoke-WinControlCommand {
+param(
+    [string]$Command,
+    [string]$Action = "",
+    [string]$Target = "",
+    [string]$Position = "",
+    [string]$Query = "",
+    [string]$Path = "",
+    [string]$Source = "",
+    [string]$Keys = "",
+    [string]$Text = "",
+    [string]$StepsJson = "",
+    [int]$X = -1,
+    [int]$Y = -1,
+    [int]$ToX = -1,
+    [int]$ToY = -1,
+    [int]$Amount = 120,
+    [string]$Service = "youtube",
+    [string]$Mode = "by-extension",
+    [int]$Limit = 50,
+    [bool]$PressEnter = $false,
+    [bool]$DryRun = $false
+)
 switch ($Command) {
     "list-windows" {
         $windows = Get-WindowProcesses | ForEach-Object {
@@ -982,6 +1049,10 @@ switch ($Command) {
         if ($items.Count -eq 0) {
             $items = @(Find-OcrElements $Target $Query 1)
         }
+        if ($items.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($Target)) {
+            # Fallback to full screen (catches overlay apps / floating popups on top of the window)
+            $items = @(Find-OcrElements "" $Query 1)
+        }
         if ($items.Count -eq 0) {
             throw "No UI or OCR element matched '$Query'."
         }
@@ -994,6 +1065,33 @@ switch ($Command) {
             y       = $el.y
             status  = $res.status
         } | ConvertTo-Json -Depth 3
+    }
+
+    "capture-screen" {
+        $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
+        $left = $vs.Left; $top = $vs.Top; $width = $vs.Width; $height = $vs.Height
+        if (-not [string]::IsNullOrWhiteSpace($Target) -and $Target -ne "overlay" -and $Target -ne "screen") {
+            $proc = Focus-TargetWindow $Target
+            Start-Sleep -Milliseconds 120
+            $rect = New-Object MeuxeWin32+RECT
+            if ([MeuxeWin32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)) {
+                $rLeft = [Math]::Max($vs.Left, $rect.Left)
+                $rTop = [Math]::Max($vs.Top, $rect.Top)
+                $rRight = [Math]::Min($vs.Right, $rect.Right)
+                $rBottom = [Math]::Min($vs.Bottom, $rect.Bottom)
+                if (($rRight - $rLeft) -gt 20 -and ($rBottom - $rTop) -gt 20) {
+                    $left = $rLeft; $top = $rTop; $width = $rRight - $rLeft; $height = $rBottom - $rTop
+                }
+            }
+        }
+        $outPath = if (-not [string]::IsNullOrWhiteSpace($Path)) { $Path } else { Join-Path $env:TEMP "asuna_screen.png" }
+        $bmp = New-Object System.Drawing.Bitmap $width, $height
+        $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+        $gfx.CopyFromScreen($left, $top, 0, 0, (New-Object System.Drawing.Size($width, $height)))
+        $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
+        $gfx.Dispose()
+        $bmp.Dispose()
+        [PSCustomObject]@{ path = $outPath; left = $left; top = $top; width = $width; height = $height } | ConvertTo-Json -Depth 2
     }
 
     "ocr-find" {
@@ -1557,4 +1655,75 @@ switch ($Command) {
             moves  = $plan
         } | ConvertTo-Json -Depth 3
     }
+}
+}
+
+if ($Daemon) {
+    $listener = New-Object System.Net.HttpListener
+    $listener.Prefixes.Add("http://127.0.0.1:47891/")
+    try {
+        $listener.Start()
+    } catch {
+        # Another daemon instance is already listening
+        exit 0
+    }
+    while ($listener.IsListening) {
+        try {
+            $ctx = $listener.GetContext()
+            $req = $ctx.Request
+            $resp = $ctx.Response
+            $statusCode = 200
+            $outText = ""
+            try {
+                $reader = New-Object System.IO.StreamReader($req.InputStream, [System.Text.Encoding]::UTF8)
+                $body = $reader.ReadToEnd()
+                $reader.Dispose()
+                if ([string]::IsNullOrWhiteSpace($body)) {
+                    $outText = '{"status":"ok","daemon":"asuna-win-control"}'
+                } else {
+                    $j = $body | ConvertFrom-Json
+                    $res = Invoke-WinControlCommand `
+                        -Command ([string]$j.command) `
+                        -Action ([string]$j.action) `
+                        -Target ([string]$j.target) `
+                        -Position ([string]$j.position) `
+                        -Query ([string]$j.query) `
+                        -Path ([string]$j.path) `
+                        -Source ([string]$j.source) `
+                        -Keys ([string]$j.keys) `
+                        -Text ([string]$j.text) `
+                        -StepsJson ([string]$j.stepsJson) `
+                        -X $(if ($null -ne $j.x) { [int]$j.x } else { -1 }) `
+                        -Y $(if ($null -ne $j.y) { [int]$j.y } else { -1 }) `
+                        -ToX $(if ($null -ne $j.toX) { [int]$j.toX } else { -1 }) `
+                        -ToY $(if ($null -ne $j.toY) { [int]$j.toY } else { -1 }) `
+                        -Amount $(if ($null -ne $j.amount) { [int]$j.amount } else { 120 }) `
+                        -Service $(if (-not [string]::IsNullOrWhiteSpace($j.service)) { [string]$j.service } else { "youtube" }) `
+                        -Mode $(if (-not [string]::IsNullOrWhiteSpace($j.mode)) { [string]$j.mode } else { "by-extension" }) `
+                        -Limit $(if ($null -ne $j.limit) { [int]$j.limit } else { 50 }) `
+                        -PressEnter $(if ($null -ne $j.pressEnter) { [bool]$j.pressEnter } else { $false }) `
+                        -DryRun $(if ($null -ne $j.dryRun) { [bool]$j.dryRun } else { $false })
+                    $outText = ($res | Out-String).Trim()
+                }
+            } catch {
+                $statusCode = 500
+                $outText = ([PSCustomObject]@{ error = $_.Exception.Message } | ConvertTo-Json -Depth 2)
+            }
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($outText)
+            $resp.StatusCode = $statusCode
+            $resp.ContentType = "application/json; charset=utf-8"
+            $resp.ContentLength64 = $bytes.Length
+            $resp.OutputStream.Write($bytes, 0, $bytes.Length)
+            $resp.OutputStream.Close()
+        } catch { }
+    }
+} else {
+    if ([string]::IsNullOrWhiteSpace($Command)) {
+        throw "Command is required unless -Daemon is specified."
+    }
+    Invoke-WinControlCommand `
+        -Command $Command -Action $Action -Target $Target -Position $Position `
+        -Query $Query -Path $Path -Source $Source -Keys $Keys -Text $Text -StepsJson $StepsJson `
+        -X $X -Y $Y -ToX $ToX -ToY $ToY -Amount $Amount -Service $Service -Mode $Mode `
+        -Limit $Limit -PressEnter ([bool]$PressEnter) -DryRun ([bool]$DryRun)
 }

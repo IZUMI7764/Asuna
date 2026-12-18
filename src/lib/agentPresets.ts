@@ -1,6 +1,6 @@
 /** ACP CLI agent presets (shared by Onboarding + Settings). */
 
-export type AcpAgentPresetId = "opencode" | "claude" | "codex" | "custom";
+export type AcpAgentPresetId = "opencode" | "gemini" | "claude" | "codex" | "custom";
 
 export const ACP_AGENT_PRESETS: Record<
   AcpAgentPresetId,
@@ -10,6 +10,11 @@ export const ACP_AGENT_PRESETS: Record<
     title: "OpenCode",
     tagline: "Free and open source",
     blurb: "Installs with one command. No account needed to start.",
+  },
+  gemini: {
+    title: "Gemini CLI",
+    tagline: "Fast & multimodal by Google",
+    blurb: "Great for fast responses and reading screenshots/overlays.",
   },
   claude: {
     title: "Claude Code",
@@ -30,6 +35,7 @@ export const ACP_AGENT_PRESETS: Record<
 
 export const ACP_AGENT_PRESET_IDS: AcpAgentPresetId[] = [
   "opencode",
+  "gemini",
   "claude",
   "codex",
   "custom",

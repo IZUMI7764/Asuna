@@ -46,10 +46,25 @@ pub fn ensure_companion_home(data_dir: &Path) -> std::io::Result<()> {
     }
     #[cfg(windows)]
     {
-        std::fs::write(
-            root.join("tools").join("win-control.ps1"),
-            include_str!("win_control.ps1"),
-        )?;
+        let script_path = root.join("tools").join("win-control.ps1");
+        std::fs::write(&script_path, include_str!("win_control.ps1"))?;
+
+        static DAEMON_STARTED: std::sync::Once = std::sync::Once::new();
+        DAEMON_STARTED.call_once(|| {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let _ = std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    &script_path.to_string_lossy(),
+                    "-Daemon",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        });
     }
     Ok(())
 }
@@ -58,8 +73,9 @@ pub fn render_agents_md(persona_context: &str) -> String {
     let platform_tools = if cfg!(windows) {
         "\n## Windows laptop control\n\
 You have full access to control the user's Windows laptop. IMPORTANT RULES:\n\
-1. ALWAYS use `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 ...` — NEVER write inline `powershell -Command \"... $var ...\"` because bash/sh strips `$variables` and causes syntax errors.\n\
+1. **INSTANT EXECUTION (~20-100ms):** A warm action daemon is already running at `http://127.0.0.1:47891/act`! Prefer `curl.exe -s -X POST http://127.0.0.1:47891/act -H \"Content-Type: application/json\" -d '{\"command\":\"...\"}'` (fallback: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 ...`). NEVER write inline `powershell -Command \"... $var ...\"`.\n\
 2. Do tasks in ONE fast call whenever possible; NEVER claim a task is done unless the tool output succeeded and verified it. After UI/browser actions, use `screen-read` to verify the expected result actually happened on screen.\n\
+3. **Overlay apps & any window:** To read or click elements on a different overlay app or floating popup, use `target: \"overlay\"` (or omit `target` in `screen-read` / `ui-click` / `ocr-click`). Use `capture-screen` (`{\"command\":\"capture-screen\"}`) to save a screenshot PNG (`%TEMP%\\asuna_screen.png`) when you need to inspect icons or layout visually.\n\\
 \nAvailable `tools\\win-control.ps1` commands:\n\
 - Send a verified DM/message in one fast step (auto-opens Instagram/WhatsApp/Messenger/Telegram, finds or searches the person, clicks the message box, types with Win32 SendInput, presses Enter, and verifies via OCR that the message appeared): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 send-dm -Target \"instagram\" -Query \"<person>\" -Text \"<message>\"`\n\
 - Wait for UI/page text to finish loading: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 wait-text -Target \"<app>\" -Query \"<text>\"`\n\
@@ -226,7 +242,7 @@ pub async fn resolve_acp_agent(config: &AgentConfig, data_dir: &Path) -> Result<
     };
 
     let launch = match config.preset.as_str() {
-        "opencode" | "claude" | "codex" => {
+        "opencode" | "gemini" | "claude" | "codex" => {
             let resolution = resolve_agent(data_dir, &config.preset).await;
             match resolution.source {
                 AgentInstallSource::System => {
@@ -234,6 +250,8 @@ pub async fn resolve_acp_agent(config: &AgentConfig, data_dir: &Path) -> Result<
                     let launch = AcpAgentConfig::new(executable);
                     if config.preset == "opencode" {
                         launch.arg("acp")
+                    } else if config.preset == "gemini" {
+                        launch.arg("--experimental-acp")
                     } else {
                         launch
                     }
@@ -241,11 +259,16 @@ pub async fn resolve_acp_agent(config: &AgentConfig, data_dir: &Path) -> Result<
                 AgentInstallSource::Npx => {
                     let npx = find_executable_on_path("npx")
                         .ok_or("Could not find npx. Check Node.js in Settings → Agent.")?;
-                    AcpAgentConfig::new(npx).args([
+                    let base = AcpAgentConfig::new(npx).args([
                         "--yes",
                         "--prefer-offline",
                         preset_npm_package(&config.preset)?,
-                    ])
+                    ]);
+                    if config.preset == "gemini" {
+                        base.arg("--experimental-acp")
+                    } else {
+                        base
+                    }
                 }
                 AgentInstallSource::None => {
                     return Err(format!(
