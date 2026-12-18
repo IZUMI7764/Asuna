@@ -59,8 +59,10 @@ pub fn render_agents_md(persona_context: &str) -> String {
         "\n## Windows laptop control\n\
 You have full access to control the user's Windows laptop. IMPORTANT RULES:\n\
 1. ALWAYS use `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 ...` — NEVER write inline `powershell -Command \"... $var ...\"` because bash/sh strips `$variables` and causes syntax errors.\n\
-2. Do tasks in ONE fast call whenever possible; do not run extra slow discovery commands.\n\
+2. Do tasks in ONE fast call whenever possible; NEVER claim a task is done unless the tool output succeeded and verified it. After UI/browser actions, use `screen-read` to verify the expected result actually happened on screen.\n\
 \nAvailable `tools\\win-control.ps1` commands:\n\
+- Send a verified DM/message in one fast step (auto-opens Instagram/WhatsApp/Messenger/Telegram, finds or searches the person, clicks the message box, types with Win32 SendInput, presses Enter, and verifies via OCR that the message appeared): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 send-dm -Target \"instagram\" -Query \"<person>\" -Text \"<message>\"`\n\
+- Wait for UI/page text to finish loading: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 wait-text -Target \"<app>\" -Query \"<text>\"`\n\
 - Search or open anything in a browser in one fast step (auto-launches or focuses Brave/Chrome/Edge, opens a new tab, and navigates/searches immediately): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 web-search -Target \"brave\" -Query \"instagram\"`\n\
 - List open windows: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 list-windows`\n\
 - Minimize / maximize / restore / focus / close any window (use this directly for minimize/close buttons, even on custom-drawn game launchers!): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 window -Action minimize -Target \"<app or title>\"`\n\

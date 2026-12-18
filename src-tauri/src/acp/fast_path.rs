@@ -148,8 +148,139 @@ fn is_complex_or_conversational(lower: &str) -> bool {
     false
 }
 
+#[cfg(windows)]
+fn parse_dm_action(cleaned: &str) -> Option<FastAction> {
+    let lower = cleaned.to_lowercase();
+    if lower.contains('?') {
+        return None;
+    }
+
+    // Detect platform if explicitly named
+    let platform = if lower.contains("insta") {
+        "instagram"
+    } else if lower.contains("whatsapp") {
+        "whatsapp"
+    } else if lower.contains("messenger") {
+        "messenger"
+    } else if lower.contains("telegram") {
+        "telegram"
+    } else if lower.contains("discord") {
+        "discord"
+    } else {
+        "instagram"
+    };
+
+    // Case A: "... dm [my] <person> [a] <msg> [message]" or "open <app> and dm ..."
+    let dm_body = if let Some(idx) = lower.find(" dm ") {
+        Some(cleaned[idx + 4..].trim())
+    } else {
+        lower.strip_prefix("dm ").map(|_| cleaned[3..].trim())
+    };
+    if let Some(mut body) = dm_body {
+        let mut body_lower = body.to_lowercase();
+        for lead in ["my ", "to "] {
+            if body_lower.starts_with(lead) {
+                body = body[lead.len()..].trim();
+                body_lower = body.to_lowercase();
+            }
+        }
+        // Strip trailing " on instagram" / " on whatsapp" etc.
+        for plat_suffix in [
+            " on instagram",
+            " on insta",
+            " on whatsapp",
+            " on messenger",
+            " on telegram",
+            " on discord",
+        ] {
+            if body_lower.ends_with(plat_suffix) {
+                body = body[..body.len() - plat_suffix.len()].trim();
+                body_lower = body.to_lowercase();
+                break;
+            }
+        }
+
+        // Pattern 1: "<person> a <msg> message" / "<person> saying <msg>" / "<person> : <msg>"
+        for sep in [" saying ", " : ", ": ", " a "] {
+            if let Some(pos) = body_lower.find(sep) {
+                let recipient = body[..pos].trim();
+                let mut msg = body[pos + sep.len()..].trim();
+                if msg.to_lowercase().ends_with(" message") {
+                    msg = msg[..msg.len() - " message".len()].trim();
+                } else if msg.to_lowercase().ends_with(" msg") {
+                    msg = msg[..msg.len() - " msg".len()].trim();
+                }
+                if !recipient.is_empty() && !msg.is_empty() {
+                    return Some(FastAction::PsCommand {
+                        args: vec![
+                            "send-dm".into(),
+                            "-Target".into(),
+                            platform.into(),
+                            "-Query".into(),
+                            recipient.into(),
+                            "-Text".into(),
+                            msg.into(),
+                        ],
+                        reply: format!("Sent \"{msg}\" to {recipient} on {platform}."),
+                    });
+                }
+            }
+        }
+    }
+
+    // Case B: "send <msg> to <person> on <platform>"
+    if lower.starts_with("send ") {
+        let rest = cleaned[5..].trim();
+        let rest_lower = rest.to_lowercase();
+        if let Some(to_idx) = rest_lower.rfind(" to ") {
+            let mut msg = rest[..to_idx].trim();
+            if msg.to_lowercase().ends_with(" message") {
+                msg = msg[..msg.len() - " message".len()].trim();
+            }
+            if msg.to_lowercase().starts_with("a ") {
+                msg = msg[2..].trim();
+            }
+            let mut recipient = rest[to_idx + 4..].trim();
+            let rec_lower = recipient.to_lowercase();
+            for plat_suffix in [
+                " on instagram",
+                " on insta",
+                " on whatsapp",
+                " on messenger",
+                " on telegram",
+                " on discord",
+            ] {
+                if rec_lower.ends_with(plat_suffix) {
+                    recipient = recipient[..recipient.len() - plat_suffix.len()].trim();
+                    break;
+                }
+            }
+            if !msg.is_empty() && !recipient.is_empty() {
+                return Some(FastAction::PsCommand {
+                    args: vec![
+                        "send-dm".into(),
+                        "-Target".into(),
+                        platform.into(),
+                        "-Query".into(),
+                        recipient.into(),
+                        "-Text".into(),
+                        msg.into(),
+                    ],
+                    reply: format!("Sent \"{msg}\" to {recipient} on {platform}."),
+                });
+            }
+        }
+    }
+
+    None
+}
+
 fn parse_fast_action(raw: &str) -> Option<FastAction> {
     let cleaned = strip_politeness(raw);
+    #[cfg(windows)]
+    if let Some(dm) = parse_dm_action(&cleaned) {
+        return Some(dm);
+    }
     let lower = cleaned.to_lowercase();
     if is_complex_or_conversational(&lower) {
         return None;
@@ -461,7 +592,7 @@ async fn execute_ps_command(companion_home: &Path, args: &[String]) -> Result<()
     cmd.current_dir(companion_home)
         .creation_flags(CREATE_NO_WINDOW);
 
-    let output = tokio::time::timeout(std::time::Duration::from_secs(12), cmd.output())
+    let output = tokio::time::timeout(std::time::Duration::from_secs(25), cmd.output())
         .await
         .map_err(|_| "fast path timed out".to_string())?
         .map_err(|e| e.to_string())?;

@@ -3,7 +3,7 @@ param(
     [ValidateSet(
         "list-windows", "window", "snap", "open", "search", "organize",
         "media", "hotkey", "type", "search-in-app", "play-music", "web-search",
-        "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read",
+        "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read", "wait-text", "send-dm",
         "list-apps", "uninstall", "automate", "power", "install", "file", "system", "ensure-app"
     )]
     [string]$Command,
@@ -102,11 +102,84 @@ public static class MeuxeWin32 {
         public int X;
         public int Y;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct INPUT {
+        public uint type;
+        public INPUTUNION u;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    struct INPUTUNION {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+        [FieldOffset(0)] public HARDWAREINPUT hi;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MOUSEINPUT {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public UIntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct KEYBDINPUT {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public UIntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct HARDWAREINPUT {
+        public uint uMsg;
+        public ushort wParamL;
+        public ushort wParamR;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    public static void SendTextUnicode(string text) {
+        if (string.IsNullOrEmpty(text)) return;
+        int cb = Marshal.SizeOf(typeof(INPUT));
+        var list = new System.Collections.Generic.List<INPUT>(text.Length * 2);
+        foreach (char ch in text) {
+            var down = new INPUT { type = 1 };
+            down.u.ki = new KEYBDINPUT { wVk = 0, wScan = (ushort)ch, dwFlags = 0x0004 };
+            var up = new INPUT { type = 1 };
+            up.u.ki = new KEYBDINPUT { wVk = 0, wScan = (ushort)ch, dwFlags = 0x0004 | 0x0002 };
+            list.Add(down);
+            list.Add(up);
+        }
+        if (list.Count > 0) {
+            SendInput((uint)list.Count, list.ToArray(), cb);
+        }
+    }
+
+    public static void SendKeyVk(ushort vk, bool ctrl, bool shift, bool alt) {
+        int cb = Marshal.SizeOf(typeof(INPUT));
+        var list = new System.Collections.Generic.List<INPUT>();
+        if (ctrl)  list.Add(new INPUT { type = 1, u = new INPUTUNION { ki = new KEYBDINPUT { wVk = 0x11, dwFlags = 0 } } });
+        if (shift) list.Add(new INPUT { type = 1, u = new INPUTUNION { ki = new KEYBDINPUT { wVk = 0x10, dwFlags = 0 } } });
+        if (alt)   list.Add(new INPUT { type = 1, u = new INPUTUNION { ki = new KEYBDINPUT { wVk = 0x12, dwFlags = 0 } } });
+        list.Add(new INPUT { type = 1, u = new INPUTUNION { ki = new KEYBDINPUT { wVk = vk, dwFlags = 0 } } });
+        list.Add(new INPUT { type = 1, u = new INPUTUNION { ki = new KEYBDINPUT { wVk = vk, dwFlags = 0x0002 } } });
+        if (alt)   list.Add(new INPUT { type = 1, u = new INPUTUNION { ki = new KEYBDINPUT { wVk = 0x12, dwFlags = 0x0002 } } });
+        if (shift) list.Add(new INPUT { type = 1, u = new INPUTUNION { ki = new KEYBDINPUT { wVk = 0x10, dwFlags = 0x0002 } } });
+        if (ctrl)  list.Add(new INPUT { type = 1, u = new INPUTUNION { ki = new KEYBDINPUT { wVk = 0x11, dwFlags = 0x0002 } } });
+        SendInput((uint)list.Count, list.ToArray(), cb);
+    }
 }
 "@
 
 $cacheDir = Join-Path $env:LOCALAPPDATA "Asuna"
-$win32Dll = Join-Path $cacheDir "MeuxeWin32_v1.dll"
+$win32Dll = Join-Path $cacheDir "MeuxeWin32_v2.dll"
 if (-not ("MeuxeWin32" -as [type])) {
     try {
         if (Test-Path $win32Dll -ErrorAction SilentlyContinue) {
@@ -123,9 +196,9 @@ if (-not ("MeuxeWin32" -as [type])) {
     }
 }
 
-$needsForms = $Command -in @("snap", "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read", "type", "search-in-app", "automate", "power", "system", "web-search")
-$needsUia = $Command -in @("ui-find", "ui-click", "screen-read", "automate")
-$needsOcr = $Command -in @("ocr-find", "ocr-click", "ui-find", "ui-click", "screen-read", "automate")
+$needsForms = $Command -in @("snap", "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read", "wait-text", "send-dm", "type", "search-in-app", "automate", "power", "system", "web-search")
+$needsUia = $Command -in @("ui-find", "ui-click", "screen-read", "wait-text", "send-dm", "automate")
+$needsOcr = $Command -in @("ocr-find", "ocr-click", "ui-find", "ui-click", "screen-read", "wait-text", "send-dm", "automate")
 
 if ($needsForms) {
     Add-Type -AssemblyName System.Windows.Forms
@@ -447,6 +520,7 @@ function Find-UIElements([string]$WindowTarget, [string]$SearchQuery, [int]$MaxI
         $exactHits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $exactCond)
         foreach ($el in $exactHits) {
             try {
+                if ($el.Current.IsOffscreen) { continue }
                 $rect = $el.Current.BoundingRectangle
                 if ($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) { continue }
                 $results += [PSCustomObject]@{
@@ -614,21 +688,10 @@ function Find-OcrElements([string]$WindowTarget, [string]$SearchQuery, [int]$Max
 
 function Send-TextReliable([string]$Value, [bool]$HitEnter) {
     if ([string]::IsNullOrEmpty($Value)) { return }
-    $pasted = $false
-    try {
-        Set-Clipboard -Value $Value
-        Start-Sleep -Milliseconds 40
-        [System.Windows.Forms.SendKeys]::SendWait("^v")
-        Start-Sleep -Milliseconds 60
-        $pasted = $true
-    } catch { }
-    if (-not $pasted) {
-        $escaped = [System.Text.RegularExpressions.Regex]::Replace($Value, '([+^%~(){}\[\]])', '{$1}')
-        [System.Windows.Forms.SendKeys]::SendWait($escaped)
-    }
+    [MeuxeWin32]::SendTextUnicode($Value)
+    Start-Sleep -Milliseconds 60
     if ($HitEnter) {
-        Start-Sleep -Milliseconds 50
-        [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+        [MeuxeWin32]::SendKeyVk(0x0D, $false, $false, $false)
     }
 }
 
@@ -954,6 +1017,146 @@ switch ($Command) {
             x       = $el.x
             y       = $el.y
             status  = $res.status
+        } | ConvertTo-Json -Depth 3
+    }
+
+    "wait-text" {
+        if ([string]::IsNullOrWhiteSpace($Query)) {
+            throw "Query is required for wait-text."
+        }
+        $timeoutMs = if ($Amount -gt 0 -and $Amount -ne 120) { $Amount } else { 10000 }
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $found = @()
+        while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
+            $found = @(Find-OcrElements $Target $Query 1)
+            if ($found.Count -eq 0) {
+                $found = @(Find-UIElements $Target $Query 1)
+            }
+            if ($found.Count -gt 0) { break }
+            Start-Sleep -Milliseconds 300
+        }
+        if ($found.Count -eq 0) {
+            throw "Timed out after ${timeoutMs}ms waiting for '$Query'."
+        }
+        $found[0] | ConvertTo-Json -Depth 3
+    }
+
+    "send-dm" {
+        if ([string]::IsNullOrWhiteSpace($Query) -or [string]::IsNullOrWhiteSpace($Text)) {
+            throw "Both -Query (recipient) and -Text (message) are required for send-dm."
+        }
+        $appTarget = if ([string]::IsNullOrWhiteSpace($Target)) { "instagram" } else { $Target.Trim().ToLowerInvariant() }
+        $browser = "brave"
+        $dmUrl = $null
+        if ($appTarget -match 'insta') {
+            $dmUrl = "https://www.instagram.com/direct/inbox/"
+        } elseif ($appTarget -match 'whatsapp') {
+            $dmUrl = "https://web.whatsapp.com/"
+        } elseif ($appTarget -match 'messenger') {
+            $dmUrl = "https://www.messenger.com/"
+        } elseif ($appTarget -match 'telegram') {
+            $dmUrl = "https://web.telegram.org/"
+        } else {
+            $browser = $Target.Trim()
+        }
+
+        $proc = Focus-TargetWindow $browser
+        $rect = New-Object MeuxeWin32+RECT
+        [void][MeuxeWin32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)
+        $winW = $rect.Right - $rect.Left
+        $winH = $rect.Bottom - $rect.Top
+
+        # Navigate to inbox URL if this is a web DM platform and window title isn't already on it
+        if ($dmUrl) {
+            $needNav = $true
+            if ($appTarget -match 'insta' -and $proc.MainWindowTitle -match 'Direct|Chats|Instagram') {
+                $alreadyInbox = @(Find-OcrElements $browser "Messages" 1)
+                if ($alreadyInbox.Count -gt 0) { $needNav = $false }
+            }
+            if ($needNav) {
+                [MeuxeWin32]::SendKeyVk(0x54, $true, $false, $false) # Ctrl+T
+                Start-Sleep -Milliseconds 180
+                [MeuxeWin32]::SendTextUnicode($dmUrl)
+                Start-Sleep -Milliseconds 50
+                [MeuxeWin32]::SendKeyVk(0x0D, $false, $false, $false) # Enter
+                # Wait for DM inbox UI to load
+                $loadSw = [System.Diagnostics.Stopwatch]::StartNew()
+                while ($loadSw.ElapsedMilliseconds -lt 10000) {
+                    Start-Sleep -Milliseconds 450
+                    $loaded = @(Find-OcrElements $browser $Query 1)
+                    if ($loaded.Count -eq 0) {
+                        $loaded = @(Find-OcrElements $browser "Messages" 1)
+                    }
+                    if ($loaded.Count -eq 0) {
+                        $loaded = @(Find-OcrElements $browser "Search" 1)
+                    }
+                    if ($loaded.Count -gt 0) { break }
+                }
+                Start-Sleep -Milliseconds 300
+            }
+        }
+
+        # Step 1: Locate recipient on screen; if not visible, search for them
+        $chatHits = @(Find-OcrElements $browser $Query 3 | Where-Object { $_.y -gt ($rect.Top + 70) })
+        if ($chatHits.Count -eq 0) {
+            $searchHits = @(Find-OcrElements $browser "Search" 3 | Where-Object { $_.y -gt ($rect.Top + 70) -and $_.x -lt ($rect.Left + $winW * 0.45) })
+            if ($searchHits.Count -eq 0) {
+                $searchHits = @(Find-UIElements $browser "Search" 3)
+            }
+            if ($searchHits.Count -gt 0) {
+                [void](Invoke-MouseAction "click" $searchHits[0].x $searchHits[0].y -1 -1 0)
+                Start-Sleep -Milliseconds 200
+                [MeuxeWin32]::SendTextUnicode($Query)
+                Start-Sleep -Milliseconds 1200
+                $chatHits = @(Find-OcrElements $browser $Query 5 | Where-Object { $_.y -gt ($searchHits[0].y + 20) })
+            }
+        }
+        if ($chatHits.Count -eq 0) {
+            throw "Could not find conversation or user '$Query' on screen."
+        }
+        # Click the recipient row
+        [void](Invoke-MouseAction "click" $chatHits[0].x $chatHits[0].y -1 -1 0)
+        Start-Sleep -Milliseconds 700
+
+        # Step 2: Focus the message input box (bottom-right chat pane)
+        $msgBox = @(Find-UIElements $browser "Message" 5 | Where-Object {
+            $_.y -gt ($rect.Top + $winH * 0.65) -and $_.x -gt ($rect.Left + $winW * 0.25)
+        })
+        if ($msgBox.Count -eq 0) {
+            $msgBox = @(Find-OcrElements $browser "Message" 5 | Where-Object {
+                $_.y -gt ($rect.Top + $winH * 0.65) -and $_.x -gt ($rect.Left + $winW * 0.25)
+            })
+        }
+        if ($msgBox.Count -gt 0) {
+            [void](Invoke-MouseAction "click" $msgBox[0].x $msgBox[0].y -1 -1 0)
+        } else {
+            # Reliable bottom-center input fallback inside the active chat pane
+            $fallbackX = [int]($rect.Left + $winW * 0.60)
+            $fallbackY = [int]($rect.Bottom - 62)
+            [void](Invoke-MouseAction "click" $fallbackX $fallbackY -1 -1 0)
+        }
+        Start-Sleep -Milliseconds 180
+
+        # Step 3: Type message with Win32 SendInput and send
+        [MeuxeWin32]::SendTextUnicode($Text)
+        Start-Sleep -Milliseconds 120
+        [MeuxeWin32]::SendKeyVk(0x0D, $false, $false, $false)
+        Start-Sleep -Milliseconds 650
+
+        # Step 4: Verify message appears in the chat pane
+        $verifyHits = @(Find-OcrElements $browser $Text 5 | Where-Object {
+            $_.x -gt ($rect.Left + $winW * 0.30) -and $_.y -gt ($rect.Top + 100)
+        })
+        $verified = $verifyHits.Count -gt 0
+        if (-not $verified) {
+            throw "Typed '$Text' for '$Query', but could not verify it appeared in the chat window."
+        }
+        [PSCustomObject]@{
+            status    = "sent"
+            verified  = $true
+            recipient = $chatHits[0].name
+            message   = $Text
+            platform  = $appTarget
         } | ConvertTo-Json -Depth 3
     }
 
@@ -1288,16 +1491,16 @@ switch ($Command) {
         $browser = if ([string]::IsNullOrWhiteSpace($Target)) { "brave" } else { $Target.Trim() }
         $proc = Focus-TargetWindow $browser
         Start-Sleep -Milliseconds 120
-        [System.Windows.Forms.SendKeys]::SendWait("^t")
-        Start-Sleep -Milliseconds 120
+        [MeuxeWin32]::SendKeyVk(0x54, $true, $false, $false) # Ctrl+T
+        Start-Sleep -Milliseconds 140
         $dest = if ($Query -match '^https?://') {
             $Query
         } else {
             "https://www.google.com/search?q=" + [Uri]::EscapeDataString($Query)
         }
-        $escaped = [System.Text.RegularExpressions.Regex]::Replace($dest, '([+^%~(){}\[\]])', '{$1}')
-        [System.Windows.Forms.SendKeys]::SendWait($escaped)
-        [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+        [MeuxeWin32]::SendTextUnicode($dest)
+        Start-Sleep -Milliseconds 50
+        [MeuxeWin32]::SendKeyVk(0x0D, $false, $false, $false) # Enter
         [PSCustomObject]@{ browser = $proc.ProcessName; query = $Query; url = $dest; status = "opened" } | ConvertTo-Json -Depth 2
     }
 
