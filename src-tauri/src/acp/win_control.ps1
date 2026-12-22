@@ -4,7 +4,8 @@
         "", "list-windows", "window", "snap", "open", "search", "organize",
         "media", "hotkey", "type", "search-in-app", "play-music", "web-search",
         "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read", "wait-text", "send-dm", "react-dm", "check-dm", "capture-screen",
-        "list-apps", "uninstall", "automate", "power", "install", "file", "system", "ensure-app"
+        "list-apps", "uninstall", "automate", "power", "install", "file", "system", "ensure-app",
+        "idle-info", "workspace", "skydive"
     )]
     [string]$Command = "",
 
@@ -96,6 +97,23 @@ public static class MeuxeWin32 {
         public int Top;
         public int Right;
         public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct LASTINPUTINFO {
+        public uint cbSize;
+        public uint dwTime;
+    }
+
+    [DllImport("user32.dll")]
+    public static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+    public static uint GetIdleSeconds() {
+        LASTINPUTINFO lii = new LASTINPUTINFO();
+        lii.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+        if (!GetLastInputInfo(ref lii)) return 0;
+        uint elapsed = (uint)Environment.TickCount - lii.dwTime;
+        return elapsed / 1000;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -270,7 +288,7 @@ public static class MeuxeWin32 {
 "@
 
 $cacheDir = Join-Path $env:LOCALAPPDATA "Asuna"
-$win32Dll = Join-Path $cacheDir "MeuxeWin32_v5.dll"
+$win32Dll = Join-Path $cacheDir "MeuxeWin32_v6.dll"
 if (-not ("MeuxeWin32" -as [type])) {
     try {
         if (Test-Path $win32Dll -ErrorAction SilentlyContinue) {
@@ -287,9 +305,9 @@ if (-not ("MeuxeWin32" -as [type])) {
     }
 }
 
-$needsForms = $Daemon -or ($Command -in @("snap", "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read", "wait-text", "send-dm", "react-dm", "check-dm", "capture-screen", "type", "search-in-app", "automate", "power", "system", "web-search"))
-$needsUia = $Daemon -or ($Command -in @("ui-find", "ui-click", "screen-read", "wait-text", "send-dm", "react-dm", "check-dm", "automate"))
-$needsOcr = $Daemon -or ($Command -in @("ocr-find", "ocr-click", "ui-find", "ui-click", "screen-read", "wait-text", "send-dm", "react-dm", "check-dm", "automate"))
+$needsForms = $Daemon -or ($Command -in @("snap", "mouse", "ui-find", "ui-click", "ocr-find", "ocr-click", "screen-read", "wait-text", "send-dm", "react-dm", "check-dm", "capture-screen", "type", "search-in-app", "automate", "skydive", "workspace", "power", "system", "web-search"))
+$needsUia = $Daemon -or ($Command -in @("ui-find", "ui-click", "screen-read", "wait-text", "send-dm", "react-dm", "check-dm", "automate", "skydive"))
+$needsOcr = $Daemon -or ($Command -in @("ocr-find", "ocr-click", "ui-find", "ui-click", "screen-read", "wait-text", "send-dm", "react-dm", "check-dm", "automate", "skydive"))
 
 if ($needsForms) {
     Add-Type -AssemblyName System.Windows.Forms
@@ -1959,6 +1977,143 @@ switch ($Command) {
         $found | Select-Object -First $Limit | ConvertTo-Json -Depth 3
     }
 
+    "idle-info" {
+        $idleSecs = [MeuxeWin32]::GetIdleSeconds()
+        $fg = [MeuxeWin32]::GetForegroundWindow()
+        $fgTitle = ""
+        $fgProc = ""
+        if ($fg -ne [IntPtr]::Zero) {
+            $fgPid = [uint32]0
+            [void][MeuxeWin32]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+            if ($fgPid -gt 0) {
+                $p = Get-Process -Id $fgPid -ErrorAction SilentlyContinue
+                if ($p) {
+                    $fgProc = $p.ProcessName
+                    $fgTitle = $p.MainWindowTitle
+                }
+            }
+        }
+        [PSCustomObject]@{
+            idleSeconds     = $idleSecs
+            activeProcess   = $fgProc
+            activeTitle     = $fgTitle
+            timestamp       = (Get-Date).ToString("o")
+        } | ConvertTo-Json -Depth 2
+    }
+
+    "workspace" {
+        $preset = if ([string]::IsNullOrWhiteSpace($Target)) { "dev" } else { $Target.Trim().ToLowerInvariant() }
+        $launched = @()
+        switch -Regex ($preset) {
+            'dev|code|coding|work' {
+                $apps = @(
+                    @{ name = "code"; pos = "left" },
+                    @{ name = "brave"; pos = "right" }
+                )
+                foreach ($a in $apps) {
+                    try {
+                        [void](Focus-TargetWindow $a.name)
+                        [void](Invoke-WinControlCommand -Command "snap" -Target $a.name -Position $a.pos)
+                        $launched += "$($a.name) ($($a.pos))"
+                    } catch {
+                        $launched += "$($a.name) (skipped)"
+                    }
+                }
+                try {
+                    Start-Process "wt.exe" -ErrorAction Stop
+                    $launched += "terminal"
+                } catch {
+                    try { Start-Process "powershell.exe" -ErrorAction SilentlyContinue; $launched += "powershell" } catch { }
+                }
+            }
+            'gaming|game|play' {
+                foreach ($a in @(@{ name = "discord"; pos = "left" }, @{ name = "hoyoplay"; pos = "right" })) {
+                    try {
+                        [void](Focus-TargetWindow $a.name)
+                        [void](Invoke-WinControlCommand -Command "snap" -Target $a.name -Position $a.pos)
+                        $launched += "$($a.name) ($($a.pos))"
+                    } catch { }
+                }
+                try { [void][MeuxeWin32]::SetMasterVolumePercent(65); $launched += "volume 65%" } catch { }
+            }
+            'focus|study' {
+                foreach ($a in @("notepad", "brave")) {
+                    try { [void](Focus-TargetWindow $a); $launched += $a } catch { }
+                }
+                try { [void][MeuxeWin32]::SetMasterVolumePercent(25); $launched += "volume 25%" } catch { }
+            }
+            'chill|media|movie|music' {
+                Start-Process "https://www.youtube.com/"
+                $launched += "youtube"
+                try { [void][MeuxeWin32]::SetMasterVolumePercent(45); $launched += "volume 45%" } catch { }
+            }
+            default {
+                throw "Unknown workspace preset '$preset'. Use dev, gaming, focus, or chill."
+            }
+        }
+        [PSCustomObject]@{ workspace = $preset; items = $launched; status = "ready" } | ConvertTo-Json -Depth 3
+    }
+
+    "skydive" {
+        if ([string]::IsNullOrWhiteSpace($StepsJson)) {
+            throw "StepsJson is required for skydive (JSON array of command objects)."
+        }
+        $steps = @($StepsJson | ConvertFrom-Json)
+        $results = @()
+        $idx = 0
+        foreach ($step in $steps) {
+            $idx++
+            $cmdName = [string]$step.command
+            $stepOk = $false
+            $stepOut = ""
+            $stepErr = ""
+            for ($try = 1; $try -le 2; $try++) {
+                try {
+                    $raw = Invoke-WinControlCommand `
+                        -Command $cmdName `
+                        -Action ([string]$step.action) `
+                        -Target ([string]$step.target) `
+                        -Position ([string]$step.position) `
+                        -Query ([string]$step.query) `
+                        -Path ([string]$step.path) `
+                        -Source ([string]$step.source) `
+                        -Keys ([string]$step.keys) `
+                        -Text ([string]$step.text) `
+                        -StepsJson ([string]$step.stepsJson) `
+                        -X $(if ($null -ne $step.x) { [int]$step.x } else { -1 }) `
+                        -Y $(if ($null -ne $step.y) { [int]$step.y } else { -1 }) `
+                        -ToX $(if ($null -ne $step.toX) { [int]$step.toX } else { -1 }) `
+                        -ToY $(if ($null -ne $step.toY) { [int]$step.toY } else { -1 }) `
+                        -Amount $(if ($null -ne $step.amount) { [int]$step.amount } else { 120 }) `
+                        -Service $(if (-not [string]::IsNullOrWhiteSpace($step.service)) { [string]$step.service } else { "youtube" }) `
+                        -Mode $(if (-not [string]::IsNullOrWhiteSpace($step.mode)) { [string]$step.mode } else { "by-extension" }) `
+                        -Limit $(if ($null -ne $step.limit) { [int]$step.limit } else { 50 }) `
+                        -PressEnter $(if ($null -ne $step.pressEnter) { [bool]$step.pressEnter } else { $false }) `
+                        -DryRun $(if ($null -ne $step.dryRun) { [bool]$step.dryRun } else { $false })
+                    $stepOut = ($raw | Out-String).Trim()
+                    $stepOk = $true
+                    break
+                } catch {
+                    $stepErr = $_.Exception.Message
+                    if ($try -lt 2) { Start-Sleep -Milliseconds 250 }
+                }
+            }
+            $results += [PSCustomObject]@{
+                step    = $idx
+                command = $cmdName
+                ok      = $stepOk
+                output  = $stepOut
+                error   = $stepErr
+            }
+        }
+        [PSCustomObject]@{
+            mode    = "skydive"
+            total   = $steps.Count
+            passed  = @($results | Where-Object { $_.ok }).Count
+            results = $results
+        } | ConvertTo-Json -Depth 4
+    }
+
     "organize" {
         if ([string]::IsNullOrWhiteSpace($Source) -or -not (Test-Path $Source)) {
             throw "Valid -Source directory is required."
@@ -1996,6 +2151,37 @@ switch ($Command) {
 }
 
 if ($Daemon) {
+    $queueFile = Join-Path $cacheDir "task_queue.json"
+    $script:TaskQueue = New-Object System.Collections.ArrayList
+    $script:EventLog = New-Object System.Collections.ArrayList
+    if (Test-Path $queueFile -ErrorAction SilentlyContinue) {
+        try {
+            $savedQueue = Get-Content $queueFile -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+            if ($savedQueue) {
+                foreach ($sq in @($savedQueue)) { [void]$script:TaskQueue.Add($sq) }
+            }
+        } catch { }
+    }
+
+    function Save-DaemonQueue {
+        try {
+            if (-not (Test-Path $cacheDir -ErrorAction SilentlyContinue)) {
+                New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+            }
+            $recent = @($script:TaskQueue | Select-Object -Last 30)
+            $recent | ConvertTo-Json -Depth 5 | Set-Content -Path $queueFile -Encoding UTF8
+        } catch { }
+    }
+
+    function Add-DaemonEvent([string]$Type, [string]$Message) {
+        [void]$script:EventLog.Add([PSCustomObject]@{
+            timestamp = (Get-Date).ToString("o")
+            type      = $Type
+            message   = $Message
+        })
+        while ($script:EventLog.Count -gt 50) { $script:EventLog.RemoveAt(0) }
+    }
+
     $listener = New-Object System.Net.HttpListener
     $listener.Prefixes.Add("http://127.0.0.1:47891/")
     try {
@@ -2004,18 +2190,69 @@ if ($Daemon) {
         # Another daemon instance is already listening
         exit 0
     }
+    Add-DaemonEvent "daemon" "started"
+
     while ($listener.IsListening) {
         try {
             $ctx = $listener.GetContext()
             $req = $ctx.Request
             $resp = $ctx.Response
+            $pathLower = $req.Url.AbsolutePath.ToLowerInvariant()
+            $method = $req.HttpMethod.ToUpperInvariant()
             $statusCode = 200
             $outText = ""
             try {
                 $reader = New-Object System.IO.StreamReader($req.InputStream, [System.Text.Encoding]::UTF8)
                 $body = $reader.ReadToEnd()
                 $reader.Dispose()
-                if ([string]::IsNullOrWhiteSpace($body)) {
+
+                if ($pathLower -eq "/status" -or ($method -eq "GET" -and $pathLower -eq "/")) {
+                    $outText = ([PSCustomObject]@{
+                        status      = "ok"
+                        daemon      = "asuna-win-control"
+                        queueLength = $script:TaskQueue.Count
+                        idleSeconds = [MeuxeWin32]::GetIdleSeconds()
+                        events      = $script:EventLog.Count
+                    } | ConvertTo-Json -Depth 3)
+                } elseif ($pathLower -eq "/events" -and $method -eq "GET") {
+                    $outText = (@($script:EventLog) | ConvertTo-Json -Depth 3)
+                } elseif ($pathLower -eq "/events" -and $method -eq "POST") {
+                    $ev = $body | ConvertFrom-Json
+                    Add-DaemonEvent ([string]$ev.type) ([string]$ev.message)
+                    $outText = '{"status":"recorded"}'
+                } elseif ($pathLower -eq "/queue" -and $method -eq "GET") {
+                    $outText = (@($script:TaskQueue | Select-Object -Last 20) | ConvertTo-Json -Depth 5)
+                } elseif ($pathLower -eq "/queue" -and $method -eq "POST") {
+                    $j = $body | ConvertFrom-Json
+                    $taskId = [Guid]::NewGuid().ToString("N").Substring(0, 8)
+                    $entry = [PSCustomObject]@{
+                        id        = $taskId
+                        status    = "running"
+                        createdAt = (Get-Date).ToString("o")
+                        payload   = $j
+                        result    = ""
+                        error     = ""
+                    }
+                    [void]$script:TaskQueue.Add($entry)
+                    Save-DaemonQueue
+                    try {
+                        $stepsStr = if ($j.stepsJson) { [string]$j.stepsJson } elseif ($j.steps) { ($j.steps | ConvertTo-Json -Depth 6 -Compress) } else { "" }
+                        $res = if (-not [string]::IsNullOrWhiteSpace($stepsStr)) {
+                            Invoke-WinControlCommand -Command "skydive" -StepsJson $stepsStr
+                        } else {
+                            Invoke-WinControlCommand -Command ([string]$j.command) -Action ([string]$j.action) -Target ([string]$j.target) -Position ([string]$j.position) -Query ([string]$j.query) -Text ([string]$j.text) -Amount $(if ($null -ne $j.amount) { [int]$j.amount } else { 120 })
+                        }
+                        $entry.status = "completed"
+                        $entry.result = ($res | Out-String).Trim()
+                        Add-DaemonEvent "task_completed" "task $taskId finished"
+                    } catch {
+                        $entry.status = "failed"
+                        $entry.error = $_.Exception.Message
+                        Add-DaemonEvent "task_failed" "task $taskId failed: $($_.Exception.Message)"
+                    }
+                    Save-DaemonQueue
+                    $outText = ($entry | ConvertTo-Json -Depth 5)
+                } elseif ([string]::IsNullOrWhiteSpace($body)) {
                     $outText = '{"status":"ok","daemon":"asuna-win-control"}'
                 } else {
                     $j = $body | ConvertFrom-Json

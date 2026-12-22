@@ -5,8 +5,10 @@
 
 pub mod auto_reply;
 pub mod fast_path;
+pub mod goal_engine;
 mod manager;
 mod models;
+pub mod proactive;
 pub(crate) mod run;
 mod tools;
 

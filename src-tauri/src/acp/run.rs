@@ -74,7 +74,10 @@ pub fn render_agents_md(persona_context: &str) -> String {
     let platform_tools = if cfg!(windows) {
         "\n## Windows laptop control\n\
 You have full access to control the user's Windows laptop. IMPORTANT RULES:\n\
-1. **INSTANT EXECUTION (~20-100ms):** A warm action daemon is already running at `http://127.0.0.1:47891/act`! Prefer `curl.exe -s -X POST http://127.0.0.1:47891/act -H \"Content-Type: application/json\" -d '{\"command\":\"...\"}'` (fallback: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 ...`). NEVER write inline `powershell -Command \"... $var ...\"`.\n\
+1. **INSTANT EXECUTION (~20-100ms):** A warm persistent daemon is running at `http://127.0.0.1:47891/` (`POST /act` for immediate commands, `POST /queue` for persisted multi-step JSON task queues, `GET /status` & `GET /events` for background state). Prefer `curl.exe -s -X POST http://127.0.0.1:47891/act -H \"Content-Type: application/json\" -d '{\"command\":\"...\"}'` (fallback: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 ...`). NEVER write inline `powershell -Command \"... $var ...\"`.\n\
+- **Skydive deep multi-step execution** (auto-retries each step): `{\"command\":\"skydive\",\"stepsJson\":\"[...]\"}` or `POST /queue` with `{\"steps\":[...]}`.\n\
+- **Multi-app macro workspaces** (`dev`, `gaming`, `focus`, `chill`): `{\"command\":\"workspace\",\"target\":\"dev\"}`.\n\
+- **User idle & active window awareness**: `{\"command\":\"idle-info\"}`.\n\
 2. Do tasks in ONE fast call whenever possible; NEVER claim a task is done unless the tool output succeeded and verified it. After UI/browser actions, use `screen-read` to verify the expected result actually happened on screen.\n\
 3. **Overlay apps & any window:** To read or click elements on a different overlay app or floating popup, use `target: \"overlay\"` (or omit `target` in `screen-read` / `ui-click` / `ocr-click`). Use `capture-screen` (`{\"command\":\"capture-screen\"}`) to save a screenshot PNG (`%TEMP%\\asuna_screen.png`) when you need to inspect icons or layout visually.\n\\
 \nAvailable `tools\\win-control.ps1` commands:\n\

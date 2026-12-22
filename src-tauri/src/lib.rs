@@ -247,6 +247,9 @@ pub fn run() {
                 eprintln!("[tray] disabled: {err}");
             }
 
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            acp::proactive::start_proactive_monitor(app.handle().clone());
+
             allow_webview_autoplay(app);
 
             Ok(())

@@ -176,6 +176,28 @@ export function useCompanionSession({ selectedCharId, expressionsConfigured, age
     return () => { unlisten.then((fn) => fn()); };
   }, [selectedCharId, loadHistory]);
 
+  // Proactive idle & welcome-back awareness notices
+  useEffect(() => {
+    const unlisten = listen<{ kind: string; message: string; expression: string }>(
+      "asuna:proactive",
+      (event) => {
+        if (isStreaming) return;
+        const { expression, message } = event.payload;
+        if (expression) setCurrentExpression(expression);
+        if (message && selectedCharId) {
+          const id = `proactive-${Date.now()}`;
+          addSentence(id, {
+            index: 0,
+            text: message,
+            expression: expression || "happy",
+          });
+          markTextDone(id);
+        }
+      },
+    );
+    return () => { unlisten.then((fn) => fn()); };
+  }, [isStreaming, selectedCharId, setCurrentExpression, addSentence, markTextDone]);
+
   const pendingToolConfirm = toolCalls.find((tc) => tc.status === "awaiting_confirmation") ?? null;
 
   const handleMicToggle = useCallback(() => {

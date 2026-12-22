@@ -764,6 +764,48 @@ pub async fn try_fast_path(
 
     #[cfg(windows)]
     {
+        if let Some(goal) = crate::acp::goal_engine::decompose_goal(user_message) {
+            ensure_companion_home(data_dir).map_err(|e| e.to_string())?;
+            let home = companion_home_dir(data_dir);
+            if crate::acp::goal_engine::run_skydive_plan(&home, &goal)
+                .await
+                .is_ok()
+            {
+                if cancel.is_cancelled() {
+                    return Ok(true);
+                }
+                let mut current_expression = "happy".to_string();
+                let mut sentence_index = 0u32;
+                let mut buffer = format!("[expression:happy] {}", goal.label);
+                crate::commands::chat::drain_buffer_sentences(
+                    app,
+                    state,
+                    model_id,
+                    &mut current_expression,
+                    tts_config,
+                    request_id,
+                    cancel,
+                    &mut sentence_index,
+                    &mut buffer,
+                    true,
+                );
+                let _ = state
+                    .sessions
+                    .append_message(character_id, user_id, "user", user_message, None);
+                let _ = state
+                    .sessions
+                    .append_message(character_id, user_id, "assistant", &goal.label, None);
+                let _ = app.emit(
+                    "chat:done",
+                    FastPathDoneEvent {
+                        request_id: request_id.to_string(),
+                        state_update: serde_json::Value::Null,
+                    },
+                );
+                return Ok(true);
+            }
+        }
+
         let Some(actions) = parse_fast_actions(user_message) else {
             return Ok(false);
         };
