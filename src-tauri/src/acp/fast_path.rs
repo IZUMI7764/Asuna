@@ -554,7 +554,17 @@ fn parse_single_fast_action(raw: &str) -> Option<FastAction> {
                             "-Target".into(),
                             target.into(),
                         ],
-                        reply: format!("Done! {}d {target}.", &action[..1].to_uppercase()),
+                        reply: {
+                            let verb = match action {
+                                "minimize" => "Minimized",
+                                "maximize" => "Maximized",
+                                "restore" => "Restored",
+                                "close" => "Closed",
+                                "focus" => "Focused",
+                                _ => "Updated",
+                            };
+                            format!("Done! {verb} {target}.")
+                        },
                     });
                 }
             }

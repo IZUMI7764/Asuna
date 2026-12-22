@@ -195,17 +195,41 @@ public static class MeuxeWin32 {
     public static void SendTextUnicode(string text) {
         if (string.IsNullOrEmpty(text)) return;
         int cb = Marshal.SizeOf(typeof(INPUT));
-        var list = new System.Collections.Generic.List<INPUT>(text.Length * 2);
-        foreach (char ch in text) {
-            var down = new INPUT { type = 1 };
-            down.u.ki = new KEYBDINPUT { wVk = 0, wScan = (ushort)ch, dwFlags = 0x0004 };
-            var up = new INPUT { type = 1 };
-            up.u.ki = new KEYBDINPUT { wVk = 0, wScan = (ushort)ch, dwFlags = 0x0004 | 0x0002 };
-            list.Add(down);
-            list.Add(up);
-        }
-        if (list.Count > 0) {
-            SendInput((uint)list.Count, list.ToArray(), cb);
+        string[] lines = text.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
+        for (int li = 0; li < lines.Length; li++) {
+            string line = lines[li];
+            if (line.Length > 0) {
+                var list = new System.Collections.Generic.List<INPUT>(Math.Min(line.Length * 2, 256));
+                for (int ci = 0; ci < line.Length; ci++) {
+                    char ch = line[ci];
+                    // Non-BMP surrogate pairs should go via clipboard fallback
+                    if (char.IsSurrogate(ch)) {
+                        throw new InvalidOperationException("Non-BMP character requires clipboard path.");
+                    }
+                    var down = new INPUT { type = 1 };
+                    down.u.ki = new KEYBDINPUT { wVk = 0, wScan = (ushort)ch, dwFlags = 0x0004 };
+                    var up = new INPUT { type = 1 };
+                    up.u.ki = new KEYBDINPUT { wVk = 0, wScan = (ushort)ch, dwFlags = 0x0004 | 0x0002 };
+                    list.Add(down);
+                    list.Add(up);
+                    if (list.Count >= 120) {
+                        uint sent = SendInput((uint)list.Count, list.ToArray(), cb);
+                        if (sent != (uint)list.Count) {
+                            throw new InvalidOperationException("SendInput blocked or partial (" + sent + "/" + list.Count + ").");
+                        }
+                        list.Clear();
+                    }
+                }
+                if (list.Count > 0) {
+                    uint sent = SendInput((uint)list.Count, list.ToArray(), cb);
+                    if (sent != (uint)list.Count) {
+                        throw new InvalidOperationException("SendInput blocked or partial (" + sent + "/" + list.Count + ").");
+                    }
+                }
+            }
+            if (li < lines.Length - 1) {
+                SendKeyVk(0x0D, false, false, false);
+            }
         }
     }
 
@@ -396,11 +420,15 @@ function Find-MatchingProcesses([string]$Pattern) {
 }
 
 function Force-ForegroundWindow([IntPtr]$Hwnd) {
+    if ($Hwnd -eq [IntPtr]::Zero) { return }
     if ([MeuxeWin32]::IsIconic($Hwnd)) {
-        [void][MeuxeWin32]::ShowWindow($Hwnd, 9)
+        [void][MeuxeWin32]::ShowWindow($Hwnd, 9) # SW_RESTORE
         Start-Sleep -Milliseconds 120
     }
+    # 1.1 Short-circuit immediately if already foreground (never tap bare Alt!)
     $fg = [MeuxeWin32]::GetForegroundWindow()
+    if ($fg -eq $Hwnd) { return }
+
     $dummyPid = [uint32]0
     $fgThread = if ($fg -ne [IntPtr]::Zero) { [MeuxeWin32]::GetWindowThreadProcessId($fg, [ref]$dummyPid) } else { [uint32]0 }
     $curThread = [MeuxeWin32]::GetCurrentThreadId()
@@ -409,15 +437,23 @@ function Force-ForegroundWindow([IntPtr]$Hwnd) {
         $attached = [MeuxeWin32]::AttachThreadInput($curThread, $fgThread, $true)
     }
     try {
-        [MeuxeWin32]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
-        [MeuxeWin32]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
         [void][MeuxeWin32]::BringWindowToTop($Hwnd)
-        [void][MeuxeWin32]::ShowWindow($Hwnd, 5)
+        [void][MeuxeWin32]::ShowWindow($Hwnd, 5) # SW_SHOW
         [void][MeuxeWin32]::SetForegroundWindow($Hwnd)
     } finally {
         if ($attached) {
             [void][MeuxeWin32]::AttachThreadInput($curThread, $fgThread, $false)
         }
+    }
+
+    # If Windows still denied focus, pulse TOPMOST -> NOTOPMOST instead of tapping bare Alt
+    if ([MeuxeWin32]::GetForegroundWindow() -ne $Hwnd) {
+        $HWND_TOPMOST = [IntPtr](-1)
+        $HWND_NOTOPMOST = [IntPtr](-2)
+        $SWP_FLAGS = [uint32](0x0001 -bor 0x0002 -bor 0x0040) # NOSIZE | NOMOVE | SHOWWINDOW
+        [void][MeuxeWin32]::SetWindowPos($Hwnd, $HWND_TOPMOST, 0, 0, 0, 0, $SWP_FLAGS)
+        [void][MeuxeWin32]::SetWindowPos($Hwnd, $HWND_NOTOPMOST, 0, 0, 0, 0, $SWP_FLAGS)
+        [void][MeuxeWin32]::SetForegroundWindow($Hwnd)
     }
 }
 
@@ -572,24 +608,39 @@ function Send-VirtualKey([byte]$Vk) {
 function Move-CursorSmooth([int]$TargetX, [int]$TargetY) {
     $pt = New-Object MeuxeWin32+POINT
     [void][MeuxeWin32]::GetCursorPos([ref]$pt)
-    $steps = 12
+    $steps = 10
     for ($i = 1; $i -le $steps; $i++) {
         $nx = [int]($pt.X + (($TargetX - $pt.X) * $i / $steps))
         $ny = [int]($pt.Y + (($TargetY - $pt.Y) * $i / $steps))
         [void][MeuxeWin32]::SetCursorPos($nx, $ny)
-        Start-Sleep -Milliseconds 10
+        Start-Sleep -Milliseconds 8
+    }
+    # 1.4 Verify final cursor position reached target within tolerance
+    $check = New-Object MeuxeWin32+POINT
+    [void][MeuxeWin32]::GetCursorPos([ref]$check)
+    if ([Math]::Abs($check.X - $TargetX) -gt 4 -or [Math]::Abs($check.Y - $TargetY) -gt 4) {
+        [void][MeuxeWin32]::SetCursorPos($TargetX, $TargetY)
     }
 }
 
 function Invoke-MouseAction([string]$Act, [int]$PosX, [int]$PosY, [int]$EndX, [int]$EndY, [int]$ScrollAmt) {
+    $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
     if ($Act -eq "position") {
         $pt = New-Object MeuxeWin32+POINT
         [void][MeuxeWin32]::GetCursorPos([ref]$pt)
-        $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-        return [PSCustomObject]@{ x = $pt.X; y = $pt.Y; screenWidth = $screen.Width; screenHeight = $screen.Height }
+        return [PSCustomObject]@{
+            x = $pt.X
+            y = $pt.Y
+            screenWidth = $vs.Width
+            screenHeight = $vs.Height
+            virtualLeft = $vs.Left
+            virtualTop = $vs.Top
+        }
     }
 
-    if ($PosX -ge 0 -and $PosY -ge 0) {
+    # 1.4 Support negative multi-monitor coordinates (only skip default unset sentinel -1,-1)
+    $hasStart = -not ($PosX -eq -1 -and $PosY -eq -1)
+    if ($hasStart -and $PosX -ge ($vs.Left - 50) -and $PosX -le ($vs.Right + 50) -and $PosY -ge ($vs.Top - 50) -and $PosY -le ($vs.Bottom + 50)) {
         Move-CursorSmooth $PosX $PosY
     }
 
@@ -611,11 +662,21 @@ function Invoke-MouseAction([string]$Act, [int]$PosX, [int]$PosY, [int]$EndX, [i
             [MeuxeWin32]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero)
             [MeuxeWin32]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
         }
+        "middle-click" {
+            [MeuxeWin32]::mouse_event(0x0020, 0, 0, 0, [UIntPtr]::Zero)
+            [MeuxeWin32]::mouse_event(0x0040, 0, 0, 0, [UIntPtr]::Zero)
+        }
+        "mouse-down"   {
+            [MeuxeWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        }
+        "mouse-up"     {
+            [MeuxeWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        }
         "scroll"       {
             [MeuxeWin32]::mouse_event(0x0800, 0, 0, $ScrollAmt, [UIntPtr]::Zero)
         }
         "drag"         {
-            if ($EndX -lt 0 -or $EndY -lt 0) { throw "ToX and ToY are required for drag." }
+            if ($EndX -eq -1 -and $EndY -eq -1) { throw "ToX and ToY are required for drag." }
             [MeuxeWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
             Start-Sleep -Milliseconds 40
             Move-CursorSmooth $EndX $EndY
@@ -948,46 +1009,93 @@ function Invoke-VerifiedClick([string]$WindowTarget, [string]$SearchQuery, [bool
     }
 }
 
+function Invoke-OnStaThread([scriptblock]$Action) {
+    $result = $null
+    $err = $null
+    $t = New-Object System.Threading.Thread([System.Threading.ThreadStart]{
+        try {
+            $script:__staResult = & $Action
+        } catch {
+            $script:__staErr = $_
+        }
+    })
+    $t.SetApartmentState([System.Threading.ApartmentState]::STA)
+    $t.Start()
+    $t.Join(2000) | Out-Null
+    $result = $script:__staResult
+    $err = $script:__staErr
+    $script:__staResult = $null
+    $script:__staErr = $null
+    if ($null -ne $err) { throw $err }
+    return $result
+}
+
 function Send-TextClipboard([string]$Value, [bool]$HitEnter) {
     if ([string]::IsNullOrEmpty($Value)) { return $false }
     $prevClip = $null
     $hadPrev = $false
     try {
-        if ([System.Windows.Forms.Clipboard]::ContainsText()) {
-            $prevClip = [System.Windows.Forms.Clipboard]::GetText()
+        $prevObj = Invoke-OnStaThread {
+            if ([System.Windows.Forms.Clipboard]::ContainsText()) {
+                return [System.Windows.Forms.Clipboard]::GetText()
+            }
+            return $null
+        }
+        if ($null -ne $prevObj) {
+            $prevClip = [string]$prevObj
             $hadPrev = $true
         }
     } catch { }
 
     $copied = $false
-    try {
-        [System.Windows.Forms.Clipboard]::SetText($Value)
-        $copied = $true
-    } catch {
+    for ($try = 1; $try -le 3 -and -not $copied; $try++) {
         try {
-            Set-Clipboard -Value $Value -ErrorAction Stop
+            $null = Invoke-OnStaThread {
+                [System.Windows.Forms.Clipboard]::SetText($Value)
+                return $true
+            }
             $copied = $true
-        } catch { }
+        } catch {
+            try {
+                Set-Clipboard -Value $Value -ErrorAction Stop
+                $copied = $true
+            } catch {
+                Start-Sleep -Milliseconds 40
+            }
+        }
     }
     if (-not $copied) { return $false }
 
-    Start-Sleep -Milliseconds 40
+    Start-Sleep -Milliseconds 50
     [MeuxeWin32]::SendKeyVk(0x56, $true, $false, $false) # Ctrl+V
-    Start-Sleep -Milliseconds 70
+    # 1.3 Give slow Electron/Chromium/Notepad apps plenty of time to consume the paste
+    Start-Sleep -Milliseconds 260
     if ($HitEnter) {
         [MeuxeWin32]::SendKeyVk(0x0D, $false, $false, $false)
     }
 
     if ($hadPrev -and $null -ne $prevClip) {
-        Start-Sleep -Milliseconds 80
-        try { [System.Windows.Forms.Clipboard]::SetText($prevClip) } catch { }
+        Start-Sleep -Milliseconds 90
+        try {
+            $null = Invoke-OnStaThread {
+                [System.Windows.Forms.Clipboard]::SetText($prevClip)
+                return $true
+            }
+        } catch { }
     }
     return $true
 }
 
 function Send-TextReliable([string]$Value, [bool]$HitEnter, [bool]$ForceClipboard = $false) {
     if ([string]::IsNullOrEmpty($Value)) { return }
-    if ($ForceClipboard) {
+    # 1.2 Auto-route multiline text, non-BMP/emoji, or long strings (>40 chars) via verified STA clipboard
+    $hasNonBmpOrNewline = ($Value.Contains("`n") -or $Value.Contains("`r"))
+    if (-not $hasNonBmpOrNewline) {
+        foreach ($ch in $Value.ToCharArray()) {
+            if ([char]::IsSurrogate($ch)) { $hasNonBmpOrNewline = $true; break }
+        }
+    }
+    if ($ForceClipboard -or $hasNonBmpOrNewline -or $Value.Length -gt 40) {
         if (Send-TextClipboard $Value $HitEnter) { return }
     }
     try {
@@ -2151,6 +2259,22 @@ switch ($Command) {
 }
 
 if ($Daemon) {
+    $DAEMON_VERSION = "2.0.1"
+    $tokenDir = Join-Path $env:LOCALAPPDATA "Asuna"
+    $tokenFile = Join-Path $tokenDir "daemon.token"
+    $daemonToken = ""
+    try {
+        if (-not (Test-Path $tokenDir -ErrorAction SilentlyContinue)) {
+            New-Item -ItemType Directory -Path $tokenDir -Force | Out-Null
+        }
+        $rngBytes = New-Object byte[] 24
+        $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+        $rng.GetBytes($rngBytes)
+        $rng.Dispose()
+        $daemonToken = [Convert]::ToBase64String($rngBytes).Replace("+", "-").Replace("/", "_").TrimEnd("=")
+        Set-Content -Path $tokenFile -Value $daemonToken -NoNewline -Encoding ASCII
+    } catch { }
+
     $queueFile = Join-Path $cacheDir "task_queue.json"
     $script:TaskQueue = New-Object System.Collections.ArrayList
     $script:EventLog = New-Object System.Collections.ArrayList
@@ -2168,6 +2292,7 @@ if ($Daemon) {
             if (-not (Test-Path $cacheDir -ErrorAction SilentlyContinue)) {
                 New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
             }
+            while ($script:TaskQueue.Count -gt 50) { $script:TaskQueue.RemoveAt(0) }
             $recent = @($script:TaskQueue | Select-Object -Last 30)
             $recent | ConvertTo-Json -Depth 5 | Set-Content -Path $queueFile -Encoding UTF8
         } catch { }
@@ -2182,6 +2307,41 @@ if ($Daemon) {
         while ($script:EventLog.Count -gt 50) { $script:EventLog.RemoveAt(0) }
     }
 
+    # 1.6 Shared parameter-forwarding helper used by /act, /queue, and skydive
+    function Invoke-DaemonPayload($j) {
+        $stepsStr = if ($j.stepsJson) {
+            [string]$j.stepsJson
+        } elseif ($j.steps) {
+            ($j.steps | ConvertTo-Json -Depth 6 -Compress)
+        } else {
+            ""
+        }
+        if (-not [string]::IsNullOrWhiteSpace($stepsStr) -and [string]$j.command -eq "skydive") {
+            return Invoke-WinControlCommand -Command "skydive" -StepsJson $stepsStr
+        }
+        return Invoke-WinControlCommand `
+            -Command ([string]$j.command) `
+            -Action ([string]$j.action) `
+            -Target ([string]$j.target) `
+            -Position ([string]$j.position) `
+            -Query ([string]$j.query) `
+            -Path ([string]$j.path) `
+            -Source ([string]$j.source) `
+            -Keys ([string]$j.keys) `
+            -Text ([string]$j.text) `
+            -StepsJson $stepsStr `
+            -X $(if ($null -ne $j.x) { [int]$j.x } else { -1 }) `
+            -Y $(if ($null -ne $j.y) { [int]$j.y } else { -1 }) `
+            -ToX $(if ($null -ne $j.toX) { [int]$j.toX } else { -1 }) `
+            -ToY $(if ($null -ne $j.toY) { [int]$j.toY } else { -1 }) `
+            -Amount $(if ($null -ne $j.amount) { [int]$j.amount } else { 120 }) `
+            -Service $(if (-not [string]::IsNullOrWhiteSpace($j.service)) { [string]$j.service } else { "youtube" }) `
+            -Mode $(if (-not [string]::IsNullOrWhiteSpace($j.mode)) { [string]$j.mode } else { "by-extension" }) `
+            -Limit $(if ($null -ne $j.limit) { [int]$j.limit } else { 50 }) `
+            -PressEnter $(if ($null -ne $j.pressEnter) { [bool]$j.pressEnter } else { $false }) `
+            -DryRun $(if ($null -ne $j.dryRun) { [bool]$j.dryRun } else { $false })
+    }
+
     $listener = New-Object System.Net.HttpListener
     $listener.Prefixes.Add("http://127.0.0.1:47891/")
     try {
@@ -2190,7 +2350,7 @@ if ($Daemon) {
         # Another daemon instance is already listening
         exit 0
     }
-    Add-DaemonEvent "daemon" "started"
+    Add-DaemonEvent "daemon" "started v$DAEMON_VERSION"
 
     while ($listener.IsListening) {
         try {
@@ -2201,87 +2361,103 @@ if ($Daemon) {
             $method = $req.HttpMethod.ToUpperInvariant()
             $statusCode = 200
             $outText = ""
-            try {
-                $reader = New-Object System.IO.StreamReader($req.InputStream, [System.Text.Encoding]::UTF8)
-                $body = $reader.ReadToEnd()
-                $reader.Dispose()
 
-                if ($pathLower -eq "/status" -or ($method -eq "GET" -and $pathLower -eq "/")) {
-                    $outText = ([PSCustomObject]@{
-                        status      = "ok"
-                        daemon      = "asuna-win-control"
-                        queueLength = $script:TaskQueue.Count
-                        idleSeconds = [MeuxeWin32]::GetIdleSeconds()
-                        events      = $script:EventLog.Count
-                    } | ConvertTo-Json -Depth 3)
-                } elseif ($pathLower -eq "/events" -and $method -eq "GET") {
-                    $outText = (@($script:EventLog) | ConvertTo-Json -Depth 3)
-                } elseif ($pathLower -eq "/events" -and $method -eq "POST") {
-                    $ev = $body | ConvertFrom-Json
-                    Add-DaemonEvent ([string]$ev.type) ([string]$ev.message)
-                    $outText = '{"status":"recorded"}'
-                } elseif ($pathLower -eq "/queue" -and $method -eq "GET") {
-                    $outText = (@($script:TaskQueue | Select-Object -Last 20) | ConvertTo-Json -Depth 5)
-                } elseif ($pathLower -eq "/queue" -and $method -eq "POST") {
-                    $j = $body | ConvertFrom-Json
-                    $taskId = [Guid]::NewGuid().ToString("N").Substring(0, 8)
-                    $entry = [PSCustomObject]@{
-                        id        = $taskId
-                        status    = "running"
-                        createdAt = (Get-Date).ToString("o")
-                        payload   = $j
-                        result    = ""
-                        error     = ""
-                    }
-                    [void]$script:TaskQueue.Add($entry)
-                    Save-DaemonQueue
-                    try {
-                        $stepsStr = if ($j.stepsJson) { [string]$j.stepsJson } elseif ($j.steps) { ($j.steps | ConvertTo-Json -Depth 6 -Compress) } else { "" }
-                        $res = if (-not [string]::IsNullOrWhiteSpace($stepsStr)) {
-                            Invoke-WinControlCommand -Command "skydive" -StepsJson $stepsStr
+            # 1.5 Host & Origin security guard (prevents browser CSRF / DNS rebinding)
+            $hostHeader = [string]$req.Headers["Host"]
+            $originHeader = [string]$req.Headers["Origin"]
+            $hostOk = [string]::IsNullOrWhiteSpace($hostHeader) -or $hostHeader -eq "127.0.0.1:47891" -or $hostHeader -eq "localhost:47891"
+            if (-not $hostOk -or -not [string]::IsNullOrWhiteSpace($originHeader)) {
+                $statusCode = 403
+                $outText = '{"error":"Forbidden origin or host"}'
+            } else {
+                try {
+                    $reader = New-Object System.IO.StreamReader($req.InputStream, [System.Text.Encoding]::UTF8)
+                    $body = $reader.ReadToEnd()
+                    $reader.Dispose()
+
+                    if ($pathLower -eq "/version" -and $method -eq "GET") {
+                        $outText = ([PSCustomObject]@{ version = $DAEMON_VERSION; daemon = "asuna-win-control" } | ConvertTo-Json -Depth 2)
+                    } elseif ($pathLower -eq "/status" -or ($method -eq "GET" -and $pathLower -eq "/")) {
+                        $pendingCount = @($script:TaskQueue | Where-Object { $_.status -eq "running" -or $_.status -eq "pending" }).Count
+                        $completedCount = @($script:TaskQueue | Where-Object { $_.status -eq "completed" }).Count
+                        $outText = ([PSCustomObject]@{
+                            status         = "ok"
+                            daemon         = "asuna-win-control"
+                            version        = $DAEMON_VERSION
+                            queueLength    = $pendingCount
+                            pendingCount   = $pendingCount
+                            completedCount = $completedCount
+                            historyCount   = $script:TaskQueue.Count
+                            idleSeconds    = [MeuxeWin32]::GetIdleSeconds()
+                            events         = $script:EventLog.Count
+                        } | ConvertTo-Json -Depth 3)
+                    } elseif ($pathLower -eq "/events" -and $method -eq "GET") {
+                        $outText = (@($script:EventLog) | ConvertTo-Json -Depth 3)
+                    } elseif ($pathLower -eq "/queue" -and $method -eq "GET") {
+                        $outText = (@($script:TaskQueue | Select-Object -Last 20) | ConvertTo-Json -Depth 5)
+                    } elseif ($method -eq "POST") {
+                        # Require bearer token on mutating endpoints when a token file is active
+                        $providedToken = [string]$req.Headers["X-Asuna-Token"]
+                        if (-not [string]::IsNullOrWhiteSpace($daemonToken) -and $providedToken -ne $daemonToken) {
+                            $statusCode = 401
+                            $outText = '{"error":"Unauthorized: missing or invalid X-Asuna-Token"}'
+                        } elseif ($pathLower -eq "/shutdown") {
+                            $outText = '{"status":"shutting_down"}'
+                            Add-DaemonEvent "daemon" "shutdown requested"
+                            $bytes = [System.Text.Encoding]::UTF8.GetBytes($outText)
+                            $resp.StatusCode = 200
+                            $resp.ContentType = "application/json; charset=utf-8"
+                            $resp.ContentLength64 = $bytes.Length
+                            $resp.OutputStream.Write($bytes, 0, $bytes.Length)
+                            $resp.OutputStream.Close()
+                            $listener.Stop()
+                            break
+                        } elseif ($pathLower -eq "/events") {
+                            $ev = $body | ConvertFrom-Json
+                            Add-DaemonEvent ([string]$ev.type) ([string]$ev.message)
+                            $outText = '{"status":"recorded"}'
+                        } elseif ($pathLower -eq "/queue") {
+                            $j = $body | ConvertFrom-Json
+                            $taskId = [Guid]::NewGuid().ToString("N").Substring(0, 8)
+                            $entry = [PSCustomObject]@{
+                                id        = $taskId
+                                status    = "running"
+                                createdAt = (Get-Date).ToString("o")
+                                payload   = $j
+                                result    = ""
+                                error     = ""
+                            }
+                            [void]$script:TaskQueue.Add($entry)
+                            Save-DaemonQueue
+                            try {
+                                $res = Invoke-DaemonPayload $j
+                                $entry.status = "completed"
+                                $entry.result = ($res | Out-String).Trim()
+                                Add-DaemonEvent "task_completed" "task $taskId ($([string]$j.command)) finished"
+                            } catch {
+                                $entry.status = "failed"
+                                $entry.error = $_.Exception.Message
+                                Add-DaemonEvent "task_failed" "task $taskId failed: $($_.Exception.Message)"
+                            }
+                            Save-DaemonQueue
+                            $outText = ($entry | ConvertTo-Json -Depth 5)
+                        } elseif ([string]::IsNullOrWhiteSpace($body)) {
+                            $outText = '{"status":"ok","daemon":"asuna-win-control"}'
                         } else {
-                            Invoke-WinControlCommand -Command ([string]$j.command) -Action ([string]$j.action) -Target ([string]$j.target) -Position ([string]$j.position) -Query ([string]$j.query) -Text ([string]$j.text) -Amount $(if ($null -ne $j.amount) { [int]$j.amount } else { 120 })
+                            $j = $body | ConvertFrom-Json
+                            $res = Invoke-DaemonPayload $j
+                            Add-DaemonEvent "act" "command=$([string]$j.command) action=$([string]$j.action)"
+                            $outText = ($res | Out-String).Trim()
                         }
-                        $entry.status = "completed"
-                        $entry.result = ($res | Out-String).Trim()
-                        Add-DaemonEvent "task_completed" "task $taskId finished"
-                    } catch {
-                        $entry.status = "failed"
-                        $entry.error = $_.Exception.Message
-                        Add-DaemonEvent "task_failed" "task $taskId failed: $($_.Exception.Message)"
+                    } else {
+                        $statusCode = 404
+                        $outText = '{"error":"Not found"}'
                     }
-                    Save-DaemonQueue
-                    $outText = ($entry | ConvertTo-Json -Depth 5)
-                } elseif ([string]::IsNullOrWhiteSpace($body)) {
-                    $outText = '{"status":"ok","daemon":"asuna-win-control"}'
-                } else {
-                    $j = $body | ConvertFrom-Json
-                    $res = Invoke-WinControlCommand `
-                        -Command ([string]$j.command) `
-                        -Action ([string]$j.action) `
-                        -Target ([string]$j.target) `
-                        -Position ([string]$j.position) `
-                        -Query ([string]$j.query) `
-                        -Path ([string]$j.path) `
-                        -Source ([string]$j.source) `
-                        -Keys ([string]$j.keys) `
-                        -Text ([string]$j.text) `
-                        -StepsJson ([string]$j.stepsJson) `
-                        -X $(if ($null -ne $j.x) { [int]$j.x } else { -1 }) `
-                        -Y $(if ($null -ne $j.y) { [int]$j.y } else { -1 }) `
-                        -ToX $(if ($null -ne $j.toX) { [int]$j.toX } else { -1 }) `
-                        -ToY $(if ($null -ne $j.toY) { [int]$j.toY } else { -1 }) `
-                        -Amount $(if ($null -ne $j.amount) { [int]$j.amount } else { 120 }) `
-                        -Service $(if (-not [string]::IsNullOrWhiteSpace($j.service)) { [string]$j.service } else { "youtube" }) `
-                        -Mode $(if (-not [string]::IsNullOrWhiteSpace($j.mode)) { [string]$j.mode } else { "by-extension" }) `
-                        -Limit $(if ($null -ne $j.limit) { [int]$j.limit } else { 50 }) `
-                        -PressEnter $(if ($null -ne $j.pressEnter) { [bool]$j.pressEnter } else { $false }) `
-                        -DryRun $(if ($null -ne $j.dryRun) { [bool]$j.dryRun } else { $false })
-                    $outText = ($res | Out-String).Trim()
+                } catch {
+                    $statusCode = 500
+                    Add-DaemonEvent "error" $_.Exception.Message
+                    $outText = ([PSCustomObject]@{ error = $_.Exception.Message } | ConvertTo-Json -Depth 2)
                 }
-            } catch {
-                $statusCode = 500
-                $outText = ([PSCustomObject]@{ error = $_.Exception.Message } | ConvertTo-Json -Depth 2)
             }
             $bytes = [System.Text.Encoding]::UTF8.GetBytes($outText)
             $resp.StatusCode = $statusCode
@@ -2289,7 +2465,9 @@ if ($Daemon) {
             $resp.ContentLength64 = $bytes.Length
             $resp.OutputStream.Write($bytes, 0, $bytes.Length)
             $resp.OutputStream.Close()
-        } catch { }
+        } catch {
+            try { Add-DaemonEvent "listener_error" $_.Exception.Message } catch { }
+        }
     }
 } else {
     if ([string]::IsNullOrWhiteSpace($Command)) {
