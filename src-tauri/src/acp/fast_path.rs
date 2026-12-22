@@ -733,6 +733,160 @@ async fn execute_ps_command(companion_home: &Path, args: &[String]) -> Result<()
 /// Execute clear single-intent Windows commands in milliseconds without waiting for OpenCode.
 /// Returns `Ok(true)` if handled and emitted to the chat stream, `Ok(false)` to fall back to ACP.
 #[allow(clippy::too_many_arguments)]
+/// Instant built-in handlers that bypass the slow LLM/CLI agent completely so every
+/// connected agent (OpenCode, Gemini Helium, Claude, Codex, etc.) executes identically in ms.
+#[cfg(windows)]
+async fn try_instant_builtin_reply(user_message: &str, data_dir: &Path) -> Option<(String, String)> {
+    let cleaned = strip_politeness(user_message);
+    let lower = cleaned.to_lowercase();
+    if lower.is_empty() || lower.len() > 180 {
+        return None;
+    }
+
+    // 1. Instant YouTube Song playback ("play song of the day" or "play X on youtube")
+    if lower == "play song of the day" || lower == "play today's song" || lower == "play todays song" {
+        let h = crate::acp::heart_engine::load_heart(data_dir);
+        let q = h
+            .song_of_the_day
+            .as_ref()
+            .map(|s| format!("{} {} official audio", s.title, s.artist))
+            .unwrap_or_else(|| "Night Dancer imase official audio".to_string());
+        let url = crate::acp::wake_launcher::resolve_youtube_url(&q).await;
+        let _ = crate::acp::wake_launcher::open_url_in_browser(&url);
+        let title = h
+            .song_of_the_day
+            .map(|s| format!("{} by {}", s.title, s.artist))
+            .unwrap_or_else(|| "today's song".to_string());
+        return Some(("happy".into(), format!("Playing {title} on YouTube for you right now!")));
+    }
+    if let Some(rest) = lower.strip_prefix("play ") {
+        if rest.ends_with(" on youtube") {
+            let song = cleaned[5..cleaned.len() - " on youtube".len()].trim();
+            if !song.is_empty() {
+                let url = crate::acp::wake_launcher::resolve_youtube_url(song).await;
+                let _ = crate::acp::wake_launcher::open_url_in_browser(&url);
+                return Some(("happy".into(), format!("Playing \"{song}\" on YouTube!")));
+            }
+        }
+    }
+
+    // 2. Instant inline image generation (skips LLM hop → hits HF FLUX.1-schnell directly)
+    for prefix in [
+        "draw me ",
+        "draw ",
+        "generate an image of ",
+        "generate image of ",
+        "make an image of ",
+        "create an image of ",
+    ] {
+        if lower.starts_with(prefix) {
+            let prompt = cleaned[prefix.len()..].trim();
+            if prompt.len() >= 3 {
+                return Some((
+                    "happy".into(),
+                    format!("Drawing that for you right here!\n[gen_image: {prompt}]"),
+                ));
+            }
+        }
+    }
+
+    // 3. Instant mode toggles
+    let mode_toggle = |msg: &str, on_words: &[&str], off_words: &[&str]| -> Option<bool> {
+        if off_words.iter().any(|w| msg.contains(w)) {
+            Some(false)
+        } else if on_words.iter().any(|w| msg.contains(w)) {
+            Some(true)
+        } else {
+            None
+        }
+    };
+    let on = &["enable ", "turn on ", "start ", "activate "];
+    let off = &["disable ", "turn off ", "stop ", "deactivate ", "exit "];
+
+    if lower.contains("privacy lock") {
+        if let Some(enable) = mode_toggle(&lower, on, off) {
+            let mut s = crate::acp::soul_engine::load_soul(data_dir);
+            s.privacy_locked = enable;
+            let _ = crate::acp::soul_engine::save_soul(data_dir, &s);
+            let _ = crate::acp::soul_engine::load_soul(data_dir);
+            return Some((
+                "neutral".into(),
+                if enable {
+                    "Privacy lock is ON — memories and proactive check-ins are paused.".into()
+                } else {
+                    "Privacy lock is OFF — welcome back.".into()
+                },
+            ));
+        }
+    }
+    if lower.contains("shared silence") {
+        if let Some(enable) = mode_toggle(&lower, on, off) {
+            let mut h = crate::acp::heart_engine::load_heart(data_dir);
+            h.shared_silence = enable;
+            let _ = crate::acp::heart_engine::save_heart(data_dir, &h);
+            let _ = crate::acp::heart_engine::load_heart(data_dir);
+            return Some((
+                "sleepy".into(),
+                if enable {
+                    "Okay, quiet company mode on. I'll stay right here silently until you speak.".into()
+                } else {
+                    "Shared silence is off — I'm back to chatting!".into()
+                },
+            ));
+        }
+    }
+    if lower.contains("care mode") {
+        if let Some(enable) = mode_toggle(&lower, on, off) {
+            let mut h = crate::acp::heart_engine::load_heart(data_dir);
+            h.care_mode = enable;
+            h.care_reason = if enable { "voice/chat request".into() } else { String::new() };
+            let _ = crate::acp::heart_engine::save_heart(data_dir, &h);
+            return Some((
+                "gentle".into(),
+                if enable {
+                    "Care mode is ON. I'll keep things soft and easy for you.".into()
+                } else {
+                    "Care mode is OFF — glad you're feeling better!".into()
+                },
+            ));
+        }
+    }
+    if lower.contains("focus buddy") {
+        if let Some(enable) = mode_toggle(&lower, on, off) {
+            let mut m = crate::acp::moments_engine::load_moments(data_dir);
+            m.focus_buddy_active = enable;
+            let _ = crate::acp::moments_engine::save_moments(data_dir, &m);
+            let _ = crate::acp::moments_engine::load_moments(data_dir);
+            return Some((
+                "neutral".into(),
+                if enable {
+                    "Co-working focus buddy is ON — I'll keep it quiet beside you.".into()
+                } else {
+                    "Focus buddy is OFF — nice session!".into()
+                },
+            ));
+        }
+    }
+
+    // 4. Instant recap
+    if lower == "recap" || lower.contains("where did we leave off") || lower == "where we left off" {
+        if crate::acp::soul_engine::is_privacy_locked() {
+            return Some(("neutral".into(), "Privacy lock is on — unlock memories first to recap.".into()));
+        }
+        let h = crate::acp::heart_engine::load_heart(data_dir);
+        let msg = if let Some(u) = h.unfinished_thought {
+            format!("Where we left off: \"{}\".", u.topic)
+        } else if !h.last_topic.trim().is_empty() {
+            format!("Where we left off: \"{}\".", h.last_topic.trim())
+        } else {
+            "Clean slate — tell me what we're jumping into next!".into()
+        };
+        return Some(("neutral".into(), msg));
+    }
+
+    None
+}
+
 pub async fn try_fast_path(
     app: &AppHandle,
     state: &Arc<AppState>,
@@ -804,6 +958,41 @@ pub async fn try_fast_path(
                 );
                 return Ok(true);
             }
+        }
+
+        if let Some((expr, reply)) = try_instant_builtin_reply(user_message, data_dir).await {
+            if cancel.is_cancelled() {
+                return Ok(true);
+            }
+            let mut current_expression = expr.clone();
+            let mut sentence_index = 0u32;
+            let mut buffer = format!("[expression:{expr}] {reply}");
+            crate::commands::chat::drain_buffer_sentences(
+                app,
+                state,
+                model_id,
+                &mut current_expression,
+                tts_config,
+                request_id,
+                cancel,
+                &mut sentence_index,
+                &mut buffer,
+                true,
+            );
+            let _ = state
+                .sessions
+                .append_message(character_id, user_id, "user", user_message, None);
+            let _ = state
+                .sessions
+                .append_message(character_id, user_id, "assistant", &reply, None);
+            let _ = app.emit(
+                "chat:done",
+                FastPathDoneEvent {
+                    request_id: request_id.to_string(),
+                    state_update: serde_json::Value::Null,
+                },
+            );
+            return Ok(true);
         }
 
         let Some(actions) = parse_fast_actions(user_message) else {
