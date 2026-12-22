@@ -317,88 +317,210 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
     let lastIdleMotionTime = Date.now();
     let nextIdleMotionDelay = 8000 + Math.random() * 15000; // 8-23 seconds
 
-    // Body micro-movement
+    // Body micro-movement + real-timer state (7.1, 7.3, 7.4, 7.5, 7.6)
     let bodyTargetX = 0;
     let bodyCurrentX = 0;
     let bodyTargetY = 0;
     let bodyCurrentY = 0;
     let lastBodyShiftTime = Date.now();
     let nextBodyShiftDelay = 3000 + Math.random() * 5000;
+    let lastFrameMs = performance.now();
+    let prevSleeping = isSleepingRef.current;
+
+    // Idle fidget state (7.5): look_around, stretch, fix_hair, glance_clock, yawn
+    type FidgetKind = "look_around" | "stretch" | "fix_hair" | "glance_clock" | "yawn";
+    const fidgets: FidgetKind[] = ["look_around", "stretch", "fix_hair", "glance_clock", "yawn"];
+    let activeFidget: FidgetKind | null = null;
+    let fidgetStartMs = 0;
+    let fidgetDurationMs = 1600;
+    let nextFidgetMs = Date.now() + 18000 + Math.random() * 14000;
+
+    // Additive micro-expression pulse (7.4): half_smile, brow_lift, lip_press, eye_squint
+    let microType: "half_smile" | "brow_lift" | "lip_press" | "eye_squint" | null = null;
+    let microStartMs = 0;
+    let microDurationMs = 950;
+    let nextMicroMs = Date.now() + 7000 + Math.random() * 9000;
 
     const handler = () => {
       const now = Date.now();
+      const perfNow = performance.now();
+      const dt = Math.min(0.1, Math.max(0.001, (perfNow - lastFrameMs) / 1000));
+      lastFrameMs = perfNow;
+
       const coreModel = model.internalModel.coreModel;
       const params = getParams();
 
-      // --- Breathing (speed varies by emotion) ---
-      breathPhaseRef.current += breathSpeedRef.current;
+      // Detect waking from sleep -> trigger gentle wake stretch (7.6)
+      if (prevSleeping && !isSleepingRef.current) {
+        activeFidget = "stretch";
+        fidgetStartMs = now;
+        fidgetDurationMs = 2000;
+      }
+      prevSleeping = isSleepingRef.current;
+
+      // --- 7.1 Real-timer asymmetric inhale/exhale breathing cycle ---
+      // breathSpeedRef ~0.03 per 60Hz frame ≈ 1.8 rad/s -> ~3.5s full breath
+      const breathRateRadPerSec = breathSpeedRef.current * 55;
+      breathPhaseRef.current = (breathPhaseRef.current + breathRateRadPerSec * dt) % (Math.PI * 2);
+      const cycle = breathPhaseRef.current / (Math.PI * 2); // 0..1
+      // Shorter inhale (0..0.40), longer smooth exhale (0.40..1.0)
+      const breathVal =
+        cycle < 0.4
+          ? Math.pow(Math.sin((cycle / 0.4) * (Math.PI / 2)), 1.2)
+          : Math.pow(Math.cos(((cycle - 0.4) / 0.6) * (Math.PI / 2)), 1.4);
       try {
-        const breathVal = Math.sin(breathPhaseRef.current) * 0.5 + 0.5;
         coreModel.setParameterValueById(params.breath, breathVal);
+      } catch {}
+
+      // Subtle shoulder motion linked to breathing
+      try {
+        const shoulderLift = (breathVal - 0.5) * 2.4;
+        coreModel.setParameterValueById("ParamShoulderL", shoulderLift);
+        coreModel.setParameterValueById("ParamShoulderR", shoulderLift);
       } catch {}
 
       // --- Body sway (breathing-linked + random shifts) ---
       if (now - lastBodyShiftTime > nextBodyShiftDelay) {
         lastBodyShiftTime = now;
         nextBodyShiftDelay = 3000 + Math.random() * 5000;
-        bodyTargetX = (Math.random() - 0.5) * 4; // -2 to 2 degrees
+        bodyTargetX = (Math.random() - 0.5) * 4;
         bodyTargetY = (Math.random() - 0.5) * 3;
       }
-      bodyCurrentX = lerp(bodyCurrentX, bodyTargetX, 0.02);
-      bodyCurrentY = lerp(bodyCurrentY, bodyTargetY, 0.02);
+      const swayAlpha = 1 - Math.exp(-1.5 * dt);
+      bodyCurrentX = lerp(bodyCurrentX, bodyTargetX, swayAlpha);
+      bodyCurrentY = lerp(bodyCurrentY, bodyTargetY, swayAlpha);
 
       try {
-        const breathSway = Math.sin(breathPhaseRef.current * 0.7) * 1.5;
+        const breathSway = Math.sin(breathPhaseRef.current * 0.7) * 1.4;
         coreModel.setParameterValueById(params.bodyAngleX, bodyCurrentX + breathSway);
-        coreModel.setParameterValueById("ParamBodyAngleY", bodyCurrentY);
+        coreModel.setParameterValueById("ParamBodyAngleY", bodyCurrentY + (breathVal - 0.5) * 1.2);
         coreModel.setParameterValueById("ParamBodyAngleZ", Math.sin(breathPhaseRef.current * 0.3) * 0.5);
       } catch {}
 
-      // --- Eye saccades (micro eye movements when not tracking cursor) ---
+      // --- Eye saccades (micro eye movements & soft cursor/focus gaze) ---
       if (now - lastSaccadeTime > nextSaccadeDelay) {
         lastSaccadeTime = now;
         nextSaccadeDelay = 300 + Math.random() * 2000;
 
-        // Small random eye movements
-        const intensity = Math.random() < 0.3 ? 0.4 : 0.15; // Occasional bigger glance
+        const intensity = Math.random() < 0.3 ? 0.4 : 0.15;
         saccadeTargetX = (Math.random() - 0.5) * intensity;
         saccadeTargetY = (Math.random() - 0.5) * intensity * 0.5;
       }
-      saccadeX = lerp(saccadeX, saccadeTargetX, 0.15);
-      saccadeY = lerp(saccadeY, saccadeTargetY, 0.15);
+      const sacAlpha = 1 - Math.exp(-9 * dt);
+      saccadeX = lerp(saccadeX, saccadeTargetX, sacAlpha);
+      saccadeY = lerp(saccadeY, saccadeTargetY, sacAlpha);
 
       try {
         coreModel.addParameterValueById("ParamEyeBallX", saccadeX);
         coreModel.addParameterValueById("ParamEyeBallY", saccadeY);
       } catch {}
 
-      // --- Smooth Live2D mood/expression parameter bridge (4.1 & 4.2) ---
+      // --- 7.5 Idle Fidget Library ---
+      if (!isSleepingRef.current && !lipSyncActiveRef.current) {
+        if (!activeFidget && now >= nextFidgetMs) {
+          activeFidget = fidgets[Math.floor(Math.random() * fidgets.length)];
+          fidgetStartMs = now;
+          fidgetDurationMs = activeFidget === "yawn" ? 2100 : activeFidget === "stretch" ? 2200 : 1700;
+          nextFidgetMs = now + 22000 + Math.random() * 18000;
+        }
+      } else if (isSleepingRef.current) {
+        activeFidget = null;
+      }
+
+      let fidAngleX = 0;
+      let fidAngleY = 0;
+      let fidAngleZ = 0;
+      let fidEyeDelta = 0;
+      let fidMouthOpen = 0;
+      if (activeFidget) {
+        const p = (now - fidgetStartMs) / fidgetDurationMs;
+        if (p >= 1) {
+          activeFidget = null;
+        } else {
+          const env = Math.sin(p * Math.PI);
+          if (activeFidget === "look_around") {
+            fidAngleX = Math.sin(p * Math.PI * 2) * 10 * env;
+            fidAngleY = Math.sin(p * Math.PI) * 3;
+          } else if (activeFidget === "stretch") {
+            fidAngleY = 6 * env;
+            fidAngleZ = Math.sin(p * Math.PI * 2) * 4;
+            fidEyeDelta = -0.35 * env;
+          } else if (activeFidget === "fix_hair") {
+            fidAngleZ = 5 * env;
+            fidAngleX = -4 * env;
+          } else if (activeFidget === "glance_clock") {
+            fidAngleX = 9 * env;
+            fidAngleY = -5 * env;
+          } else if (activeFidget === "yawn") {
+            fidAngleY = 4 * env;
+            fidEyeDelta = -0.65 * env;
+            fidMouthOpen = 0.55 * env;
+          }
+        }
+      }
+
+      // --- 7.4 Additive Micro-Expressions Layer ---
+      if (!isSleepingRef.current && !microType && now >= nextMicroMs) {
+        const pool: Array<"half_smile" | "brow_lift" | "lip_press" | "eye_squint"> = [
+          "half_smile",
+          "brow_lift",
+          "lip_press",
+          "eye_squint",
+        ];
+        microType = pool[Math.floor(Math.random() * pool.length)];
+        microStartMs = now;
+        microDurationMs = 700 + Math.random() * 600;
+        nextMicroMs = now + 9000 + Math.random() * 12000;
+      }
+
+      let microMouthForm = 0;
+      let microBrowY = 0;
+      let microEyeDelta = 0;
+      if (microType) {
+        const mp = (now - microStartMs) / microDurationMs;
+        if (mp >= 1) {
+          microType = null;
+        } else {
+          const env = Math.sin(mp * Math.PI);
+          if (microType === "half_smile") microMouthForm = 0.35 * env;
+          else if (microType === "brow_lift") microBrowY = 0.3 * env;
+          else if (microType === "lip_press") microMouthForm = -0.25 * env;
+          else if (microType === "eye_squint") microEyeDelta = -0.22 * env;
+        }
+      }
+
+      // --- 7.3 Smooth dt-based Expression Blending ---
       const tgt = exprTargetRef.current;
       const cur = exprCurrentRef.current;
-      cur.angleX = lerp(cur.angleX, tgt.angleX ?? 0, 0.06);
-      cur.angleY = lerp(cur.angleY, tgt.angleY ?? 0, 0.06);
-      cur.angleZ = lerp(cur.angleZ, tgt.angleZ ?? 0, 0.06);
-      cur.eyeOpen = lerp(cur.eyeOpen, tgt.eyeOpen ?? 1.0, 0.08);
-      cur.mouthForm = lerp(cur.mouthForm, tgt.mouthForm ?? 0.0, 0.08);
-      cur.cheek = lerp(cur.cheek, tgt.cheek ?? 0.0, 0.07);
-      cur.browY = lerp(cur.browY, tgt.browY ?? 0.0, 0.07);
+      const blendFast = 1 - Math.exp(-5.0 * dt);
+      const blendSoft = 1 - Math.exp(-3.6 * dt);
+      cur.angleX = lerp(cur.angleX, tgt.angleX ?? 0, blendSoft);
+      cur.angleY = lerp(cur.angleY, tgt.angleY ?? 0, blendSoft);
+      cur.angleZ = lerp(cur.angleZ, tgt.angleZ ?? 0, blendSoft);
+      cur.eyeOpen = lerp(cur.eyeOpen, tgt.eyeOpen ?? 1.0, blendFast);
+      cur.mouthForm = lerp(cur.mouthForm, tgt.mouthForm ?? 0.0, blendFast);
+      cur.cheek = lerp(cur.cheek, tgt.cheek ?? 0.0, blendSoft);
+      cur.browY = lerp(cur.browY, tgt.browY ?? 0.0, blendFast);
 
       try {
         coreModel.setParameterValueById("ParamCheek", cur.cheek);
       } catch {}
       try {
         if (!lipSyncActiveRef.current) {
-          coreModel.setParameterValueById(params.mouthForm, cur.mouthForm);
+          coreModel.setParameterValueById(params.mouthForm, cur.mouthForm + microMouthForm);
+          if (fidMouthOpen > 0.01) {
+            coreModel.setParameterValueById(params.mouthOpen, fidMouthOpen);
+          }
         }
       } catch {}
       try {
-        coreModel.setParameterValueById("ParamBrowLY", cur.browY);
-        coreModel.setParameterValueById("ParamBrowRY", cur.browY);
+        coreModel.setParameterValueById("ParamBrowLY", cur.browY + microBrowY);
+        coreModel.setParameterValueById("ParamBrowRY", cur.browY + microBrowY);
       } catch {}
       try {
-        coreModel.addParameterValueById("ParamAngleX", cur.angleX);
-        coreModel.addParameterValueById("ParamAngleY", cur.angleY);
-        coreModel.addParameterValueById("ParamAngleZ", cur.angleZ);
+        coreModel.addParameterValueById("ParamAngleX", cur.angleX + fidAngleX);
+        coreModel.addParameterValueById("ParamAngleY", cur.angleY + fidAngleY);
+        coreModel.addParameterValueById("ParamAngleZ", cur.angleZ + fidAngleZ);
       } catch {}
 
       // --- Random blinking with occasional double blinks (disabled when sleeping) ---
@@ -409,9 +531,9 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
         } catch {}
       } else {
         const blinkClose = blinkScheduler.update(now);
-        const baseEye = Math.max(0.05, cur.eyeOpen);
+        const baseEye = Math.max(0.05, Math.min(1.0, cur.eyeOpen + fidEyeDelta + microEyeDelta));
         const eyeOpen = blinkClose > 0 ? Math.max(0, baseEye * (1 - blinkClose)) : baseEye;
-        if (blinkClose > 0 || Math.abs(baseEye - 1.0) > 0.05) {
+        if (blinkClose > 0 || Math.abs(baseEye - 1.0) > 0.04) {
           try {
             coreModel.setParameterValueById(params.eyeLeftOpen, eyeOpen);
             coreModel.setParameterValueById(params.eyeRightOpen, eyeOpen);

@@ -40,8 +40,48 @@ fn get_idle_seconds() -> u64 {
     }
 }
 
+#[cfg(windows)]
+fn is_fullscreen_app_active() -> bool {
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> isize;
+        fn GetDesktopWindow() -> isize;
+        fn GetShellWindow() -> isize;
+        fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg == 0 || fg == GetDesktopWindow() || fg == GetShellWindow() {
+            return false;
+        }
+        let mut r = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetWindowRect(fg, &mut r) == 0 {
+            return false;
+        }
+        let sw = GetSystemMetrics(0);
+        let sh = GetSystemMetrics(1);
+        sw > 0 && sh > 0 && r.left <= 0 && r.top <= 0 && r.right >= sw && r.bottom >= sh
+    }
+}
+
 /// Starts a lightweight background monitor that notices extended user inactivity
 /// and emits gentle proactive companion notices via `asuna:proactive`.
+/// Automatically stays quiet during fullscreen games/apps (7.7).
 pub fn start_proactive_monitor(app: AppHandle) {
     #[cfg(not(windows))]
     {
@@ -57,6 +97,9 @@ pub fn start_proactive_monitor(app: AppHandle) {
 
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                if is_fullscreen_app_active() {
+                    continue;
+                }
                 let idle = get_idle_seconds();
 
                 if idle >= IDLE_THRESHOLD_SECS && !notified_idle {

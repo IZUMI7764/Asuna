@@ -306,6 +306,27 @@ export async function openDesktopItem(path: string) {
   return invoke("desktop_open_item", { path });
 }
 
+// Multi-Monitor Awareness
+export interface MonitorInfo {
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export async function listMonitors() {
+  return invoke<MonitorInfo[]>("window_list_monitors");
+}
+
+export async function rememberMonitor() {
+  return invoke<MonitorInfo | null>("window_remember_monitor");
+}
+
+export async function moveToMonitor(monitorName: string) {
+  return invoke<boolean>("window_move_to_monitor", { monitorName });
+}
+
 // Offline / AFK Auto-Reply & Reactions
 export interface AutoReplyConfig {
   enabled: boolean;

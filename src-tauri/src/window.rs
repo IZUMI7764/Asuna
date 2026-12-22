@@ -291,3 +291,74 @@ pub async fn desktop_open_item(path: String) -> Result<(), String> {
         Err("Opening desktop items is only supported on Windows.".to_string())
     }
 }
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct MonitorInfo {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[tauri::command]
+pub fn window_list_monitors(app: AppHandle) -> Result<Vec<MonitorInfo>, String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or("Main window not found")?;
+    let monitors = win.available_monitors().map_err(|e| e.to_string())?;
+    Ok(monitors
+        .into_iter()
+        .map(|m| MonitorInfo {
+            name: m.name().cloned().unwrap_or_else(|| "Display".to_string()),
+            x: m.position().x,
+            y: m.position().y,
+            width: m.size().width,
+            height: m.size().height,
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub fn window_remember_monitor(
+    app: AppHandle,
+    state: tauri::State<'_, std::sync::Arc<crate::AppState>>,
+) -> Result<Option<MonitorInfo>, String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or("Main window not found")?;
+    let Some(m) = win.current_monitor().map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let info = MonitorInfo {
+        name: m.name().cloned().unwrap_or_else(|| "Display".to_string()),
+        x: m.position().x,
+        y: m.position().y,
+        width: m.size().width,
+        height: m.size().height,
+    };
+    let pref_path = state.data_dir.join("monitor_pref.json");
+    let _ = std::fs::write(&pref_path, serde_json::to_string_pretty(&info).unwrap_or_default());
+    Ok(Some(info))
+}
+
+#[tauri::command]
+pub fn window_move_to_monitor(app: AppHandle, monitor_name: String) -> Result<bool, String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or("Main window not found")?;
+    let monitors = win.available_monitors().map_err(|e| e.to_string())?;
+    let target = monitors.into_iter().find(|m| {
+        m.name()
+            .map(|n| n.eq_ignore_ascii_case(&monitor_name) || n.contains(&monitor_name))
+            .unwrap_or(false)
+    });
+    if let Some(m) = target {
+        let pos = m.position();
+        win.set_position(tauri::PhysicalPosition::new(pos.x + 40, pos.y + 40))
+            .map_err(|e| e.to_string())?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
