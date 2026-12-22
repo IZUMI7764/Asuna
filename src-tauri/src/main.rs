@@ -11,5 +11,5 @@ fn main() {
         }
     }
 
-    meuxe_desktop::run();
+    asuna_desktop_lib::run();
 }

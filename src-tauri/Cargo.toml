@@ -1,11 +1,11 @@
 [package]
-name = "meuxe-desktop"
+name = "asuna-desktop"
 version = "2.0.0"
 edition = "2021"
 license = "MIT"
 
 [lib]
-name = "meuxe_desktop"
+name = "asuna_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
