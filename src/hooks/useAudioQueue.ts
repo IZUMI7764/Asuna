@@ -29,6 +29,40 @@ export function unlockAudioPlayback() {
   }
 }
 
+function isQuietHours(): boolean {
+  const hour = new Date().getHours();
+  return hour >= 23 || hour < 7;
+}
+
+function moodPlaybackParams(expression?: string): { rate: number; volume: number; leadPauseMs: number } {
+  const lower = (expression || "neutral").toLowerCase();
+  const quiet = isQuietHours();
+  let rate = 1.0;
+  let volume = quiet ? 0.55 : 1.0;
+  let leadPauseMs = 0;
+
+  if (lower.includes("smirk") || lower.includes("teas") || lower.includes("excited")) {
+    rate = 1.06;
+  } else if (lower.includes("angr") || lower.includes("annoy")) {
+    rate = 0.97;
+  } else if (lower.includes("blush") || lower.includes("shy") || lower.includes("tender") || lower.includes("embarrass")) {
+    rate = 0.93;
+    volume = Math.min(volume, 0.85);
+    leadPauseMs = 200;
+  } else if (lower.includes("sad") || lower.includes("miss")) {
+    rate = 0.92;
+    volume = Math.min(volume, 0.8);
+    leadPauseMs = 240;
+  } else if (lower.includes("sleep")) {
+    rate = 0.88;
+    volume = Math.min(volume, 0.65);
+    leadPauseMs = 220;
+  }
+
+  if (quiet) rate *= 0.96;
+  return { rate, volume, leadPauseMs };
+}
+
 function captionHoldMs(text: string): number {
   const words = text.trim().split(/\s+/).filter(Boolean).length;
   return Math.min(4000, Math.max(1400, words * 280));
@@ -60,13 +94,16 @@ export function useAudioQueue() {
     disconnectRef.current = disconnect;
   }, [disconnect]);
 
-  const playAudioChunk = useCallback((audioData: string): Promise<void> => {
+  const playAudioChunk = useCallback((audioData: string, expression?: string): Promise<void> => {
     return new Promise((resolve) => {
       disconnectRef.current();
 
       const blobUrl = `data:audio/mp3;base64,${audioData}`;
       const audio = new Audio(blobUrl);
       audio.crossOrigin = "anonymous";
+      const moodParams = moodPlaybackParams(expression);
+      audio.playbackRate = moodParams.rate;
+      audio.volume = moodParams.volume;
       let resumeListenersAttached = false;
       let settled = false;
 
@@ -177,6 +214,11 @@ export function useAudioQueue() {
         setSpeaking(true);
         setSpeakingSentence(action.task.text);
         onExpressionChangeRef.current?.(action.task.expression);
+        const leadPause = import.meta.env.MODE === "test" ? 0 : moodPlaybackParams(action.task.expression).leadPauseMs;
+        if (leadPause > 0) {
+          await new Promise((resolve) => setTimeout(resolve, leadPause));
+          if (queueRef.current.activeRequestId() !== action.requestId) break;
+        }
         if (action.kind === "speak") {
           try {
             await speakSystem(action.task.text);
@@ -184,7 +226,7 @@ export function useAudioQueue() {
             console.warn("[AudioQueue] System speech failed:", error);
           }
         } else {
-          await playAudioChunk(action.audio);
+          await playAudioChunk(action.audio, action.task.expression);
         }
         if (queueRef.current.activeRequestId() !== action.requestId) break;
         // The caption belongs to the sentence being spoken; the next sentence

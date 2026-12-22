@@ -241,11 +241,15 @@ export function useCompanionSession({ selectedCharId, expressionsConfigured, age
     if (listening) {
       stopListening();
     } else {
+      // 8.1 Barge-In Support: immediately stop speaking when user starts talking
+      if (speaking || speechSessionActive) {
+        clearQueue();
+      }
       startListening((transcript) => {
         handleSend(transcript);
       });
     }
-  }, [listening, startListening, stopListening, handleSend]);
+  }, [listening, speaking, speechSessionActive, clearQueue, startListening, stopListening, handleSend]);
 
   return { setMessages, timeline, isStreaming, streamingText, toolCalls, handleConfirm, cancel,
     chatError, clearChatError, listening, voiceError, clearVoiceError, needsWhisperDownload,

@@ -124,6 +124,10 @@ pub(crate) fn build_acp_agent_prompt(
             .to_string(),
     );
     parts.push(
+        "Keep spoken replies natural and clean (no markdown/meme formatting when speaking aloud). If the user's message looks like garbled speech-to-text or is ambiguous, ask one sharp clarifying question instead of guessing wrong."
+            .to_string(),
+    );
+    parts.push(
         "If the message includes `[Attached media: ...]` with `uploads/...` file paths (images or extracted video frames), ALWAYS inspect/read those files using your file/vision tools before answering."
             .to_string(),
     );
@@ -202,14 +206,25 @@ fn clean_for_tts(text: &str) -> String {
             }
         }
 
-        // Clean markdown from remaining lines
-        let cleaned = trimmed
+        // Convert subtle vocal texture cues into natural spoken equivalents before stripping markdown
+        let voiced = trimmed
+            .replace("*soft laugh*", "hehe,")
+            .replace("*chuckle*", "heh,")
+            .replace("*laugh*", "haha,")
+            .replace("*sigh*", "sigh...")
+            .replace("*hum*", "hmm...")
+            .replace("*yawn*", "yawn...");
+
+        // Clean markdown and meme symbols from remaining lines
+        let cleaned = voiced
             .replace("**", "")
             .replace("__", "")
+            .replace("~~", "")
             .replace("*", "")
             .replace("##", "")
             .replace("#", "")
-            .replace("`", "");
+            .replace("`", "")
+            .replace("|", " ");
 
         // Convert "- item" bullet lists to plain text
         let cleaned = if let Some(rest) = cleaned.strip_prefix("- ") {
