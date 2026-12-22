@@ -723,3 +723,52 @@ export async function momentsSurprisePlan(kind?: "themed_day" | "chosen_song" | 
 export async function momentsSurpriseReveal(id: string) {
   return invoke<Record<string, unknown> | null>("moments_surprise_reveal", { id });
 }
+
+// Phase 18 Assistant & Silent Guard (handoff summary, reminders, guard mode, recap, quiet alarm/timer)
+export async function assistHandoffSummary(beforeText: string, afterText: string) {
+  return invoke<string>("assist_handoff_summary", { beforeText, afterText });
+}
+
+export async function assistAddReminder(message: string, delaySeconds: number) {
+  return invoke<Record<string, unknown>>("assist_add_reminder", { message, delaySeconds });
+}
+
+export async function assistAckReminder(id: string) {
+  return invoke<boolean>("assist_ack_reminder", { id });
+}
+
+export async function assistListReminders() {
+  return invoke<Array<Record<string, unknown>>>("assist_list_reminders");
+}
+
+export async function assistSetGuardMode(enabled: boolean) {
+  return invoke<boolean>("assist_set_guard_mode", { enabled });
+}
+
+export async function assistCheckErrorText(screenText: string) {
+  return invoke<string | null>("assist_check_error_text", { screenText });
+}
+
+export async function assistConversationRecap() {
+  return invoke<string>("assist_conversation_recap");
+}
+
+export async function assistSetTimer(
+  label: string,
+  durationSeconds: number,
+  kind?: "timer" | "alarm",
+) {
+  return invoke<Record<string, unknown>>("assist_set_timer", {
+    label,
+    durationSeconds,
+    kind: kind ?? null,
+  });
+}
+
+export async function assistCancelTimer(id: string) {
+  return invoke<boolean>("assist_cancel_timer", { id });
+}
+
+export async function assistListTimers() {
+  return invoke<Array<Record<string, unknown>>>("assist_list_timers");
+}

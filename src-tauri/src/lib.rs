@@ -264,6 +264,9 @@ pub fn run() {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             acp::proactive::start_proactive_monitor(app.handle().clone(), data_dir.clone());
 
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            acp::assist_engine::start_assist_monitor(app.handle().clone(), data_dir.clone());
+
             allow_webview_autoplay(app);
 
             Ok(())
@@ -395,6 +398,16 @@ pub fn run() {
             acp::moments_engine::moments_scrapbook_add,
             acp::moments_engine::moments_surprise_plan,
             acp::moments_engine::moments_surprise_reveal,
+            acp::assist_engine::assist_handoff_summary,
+            acp::assist_engine::assist_add_reminder,
+            acp::assist_engine::assist_ack_reminder,
+            acp::assist_engine::assist_list_reminders,
+            acp::assist_engine::assist_set_guard_mode,
+            acp::assist_engine::assist_check_error_text,
+            acp::assist_engine::assist_conversation_recap,
+            acp::assist_engine::assist_set_timer,
+            acp::assist_engine::assist_cancel_timer,
+            acp::assist_engine::assist_list_timers,
             get_data_dir,
             broadcast_event,
             resolve_asset_path,
