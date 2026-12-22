@@ -18,6 +18,101 @@ fn uploads_dir(data_dir: &std::path::Path) -> PathBuf {
     data_dir.join("uploads")
 }
 
+/// 100% free anonymous Hugging Face Space (FLUX.1-schnell, 4-step fast inference, zero downloads/VRAM).
+async fn try_hf_flux_schnell(
+    client: &reqwest::Client,
+    prompt: &str,
+) -> Result<(Vec<u8>, String), String> {
+    let base = "https://black-forest-labs-flux-1-schnell.hf.space";
+    let call_url = format!("{base}/gradio_api/call/infer");
+    let submit = client
+        .post(&call_url)
+        .json(&serde_json::json!({
+            "data": [prompt, 0, true, 512, 512, 4]
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("HF FLUX submit failed: {e}"))?;
+
+    if !submit.status().is_success() {
+        return Err(format!("HF FLUX returned HTTP {}", submit.status()));
+    }
+    let submit_json: serde_json::Value = submit
+        .json()
+        .await
+        .map_err(|e| format!("HF FLUX invalid submit response: {e}"))?;
+    let event_id = submit_json["event_id"]
+        .as_str()
+        .ok_or_else(|| "HF FLUX missing event_id".to_string())?;
+
+    let stream_url = format!("{call_url}/{event_id}");
+    let stream_resp = client
+        .get(&stream_url)
+        .timeout(std::time::Duration::from_secs(45))
+        .send()
+        .await
+        .map_err(|e| format!("HF FLUX result failed: {e}"))?;
+    if !stream_resp.status().is_success() {
+        return Err(format!("HF FLUX stream returned HTTP {}", stream_resp.status()));
+    }
+    let body = stream_resp
+        .text()
+        .await
+        .map_err(|e| format!("HF FLUX stream read failed: {e}"))?;
+
+    let mut img_url: Option<String> = None;
+    let mut saw_error = false;
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed == "event: error" {
+            saw_error = true;
+        } else if let Some(json_str) = trimmed.strip_prefix("data:") {
+            if saw_error {
+                return Err(format!("HF FLUX error: {}", json_str.trim()));
+            }
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str.trim()) {
+                if let Some(u) = val[0]["url"].as_str() {
+                    img_url = Some(u.to_string());
+                    break;
+                }
+                if let Some(path) = val[0]["path"].as_str() {
+                    img_url = Some(format!("{base}/gradio_api/file={path}"));
+                    break;
+                }
+            }
+        }
+    }
+
+    let final_url = img_url.ok_or_else(|| "HF FLUX completed without image URL".to_string())?;
+    let img_resp = client
+        .get(&final_url)
+        .send()
+        .await
+        .map_err(|e| format!("HF FLUX image download failed: {e}"))?;
+    if !img_resp.status().is_success() {
+        return Err(format!("HF FLUX image HTTP {}", img_resp.status()));
+    }
+    let content_type = img_resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/webp")
+        .split(';')
+        .next()
+        .unwrap_or("image/webp")
+        .trim()
+        .to_string();
+    let bytes = img_resp
+        .bytes()
+        .await
+        .map_err(|e| format!("HF FLUX image read failed: {e}"))?
+        .to_vec();
+    if bytes.is_empty() {
+        return Err("HF FLUX returned empty image".into());
+    }
+    Ok((bytes, content_type))
+}
+
 /// Trim verbose prompts so Pollinations' free tier accepts them cleanly (no `model=` param).
 fn shorten_prompt(prompt: &str, max_chars: usize) -> String {
     let cleaned = prompt
@@ -237,14 +332,22 @@ pub async fn media_generate_image(
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
-    let (bytes, content_type, provider) = match try_pollinations(&client, clean).await {
-        Ok((b, ct)) => (b, ct, "pollinations"),
-        Err(first_err) => {
-            eprintln!("[media_generate_image] Pollinations failed ({first_err}), falling back to AI Horde...");
-            let (b, ct) = try_ai_horde(&client, clean).await.map_err(|horde_err| {
-                format!("Free generators unavailable right now ({first_err}; {horde_err})")
-            })?;
-            (b, ct, "ai-horde")
+    let (bytes, content_type, provider) = match try_hf_flux_schnell(&client, clean).await {
+        Ok((b, ct)) => (b, ct, "hf-flux-schnell"),
+        Err(hf_err) => {
+            eprintln!("[media_generate_image] HF FLUX failed ({hf_err}), trying Pollinations...");
+            match try_pollinations(&client, clean).await {
+                Ok((b, ct)) => (b, ct, "pollinations"),
+                Err(poll_err) => {
+                    eprintln!("[media_generate_image] Pollinations failed ({poll_err}), falling back to AI Horde...");
+                    let (b, ct) = try_ai_horde(&client, clean).await.map_err(|horde_err| {
+                        format!(
+                            "Free generators unavailable right now ({hf_err}; {poll_err}; {horde_err})"
+                        )
+                    })?;
+                    (b, ct, "ai-horde")
+                }
+            }
         }
     };
 
