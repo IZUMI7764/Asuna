@@ -19,8 +19,10 @@ import {
   resolvedTtsProvider,
 } from "../lib/ttsPresets";
 import { AgentSection } from "./settings/AgentSection";
+import { AnalyticsDashboard } from "./settings/AnalyticsDashboard";
 import { AvatarViewportSettings } from "./settings/AvatarViewportSettings";
 import { CompanionControlsSection } from "./settings/CompanionControlsSection";
+import { ThemeStudioSection } from "./settings/ThemeStudioSection";
 import { TtsSection } from "./settings/TtsSection";
 import { UpdatesSection } from "./settings/UpdatesSection";
 import { WhisperDownloadCard } from "./voice/WhisperDownloadCard";
@@ -53,7 +55,7 @@ import {
 } from "./ui";
 import type { AppConfig, Voice } from "../types";
 
-type SettingsPage = "features" | "profile" | "llm" | "tts" | "privacy" | "updates" | "expressions" | "memory" | "avatar";
+type SettingsPage = "features" | "analytics" | "themes" | "profile" | "llm" | "tts" | "privacy" | "updates" | "expressions" | "memory" | "avatar";
 
 const SETTINGS_TTS_PRESETS: Record<string, { name: string; needs_key: boolean; hint?: string }> = {
   tiktok: TTS_PRESETS_UI.tiktok,
@@ -66,6 +68,14 @@ const PAGE_META: Record<SettingsPage, { title: string; description: string }> = 
   features: {
     title: "Asuna Features",
     description: "Toggle tray-first launch, auto-start, wake-word, quiet modes, privacy lock, and wardrobe styling.",
+  },
+  analytics: {
+    title: "Agent Analytics & Usage",
+    description: "Live animated charts for turns, latency, errors, rate limits, daemon health, and saved art across all connected agents.",
+  },
+  themes: {
+    title: "Theme Studio",
+    description: "Choose starry night, anime, or weather themes with ambient effects — or create your own custom theme.",
   },
   llm: {
     title: "Agent",
@@ -105,6 +115,8 @@ type NavItem = { id: SettingsPage; label: string; icon: (props: { className?: st
 
 const COMPANION_NAV: NavItem[] = [
   { id: "features", label: "Features", icon: SparkIcon },
+  { id: "analytics", label: "Analytics", icon: MemoryIcon },
+  { id: "themes", label: "Themes", icon: FrameIcon },
   { id: "llm", label: "Agent", icon: SparkIcon },
   { id: "tts", label: "Voice", icon: SpeakerIcon },
   { id: "avatar", label: "Avatar on screen", icon: FrameIcon },
@@ -387,6 +399,8 @@ export function Settings({
 
   const renderPageContent = () => {
     if (page === "features") return <CompanionControlsSection />;
+    if (page === "analytics") return <AnalyticsDashboard />;
+    if (page === "themes") return <ThemeStudioSection />;
 
     if (page === "updates") return <UpdatesSection />;
 

@@ -18,6 +18,7 @@ import { useCompanionSession } from "./hooks/useCompanionSession";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { useVoiceWakeup } from "./hooks/useVoiceWakeup";
 import { useWindow } from "./hooks/useWindow";
+import { applySavedAppTheme } from "./lib/appThemes";
 import { applyMoodTheme } from "./lib/moodTheme";
 import {
   getConfig,
@@ -121,7 +122,13 @@ function App() {
   const [addCharacterOpen, setAddCharacterOpen] = useState(false);
   const [currentExpression, setCurrentExpression] = useState("neutral");
   useEffect(() => {
-    applyMoodTheme(currentExpression);
+    applySavedAppTheme();
+  }, []);
+  useEffect(() => {
+    const active = document.documentElement.dataset.asunaTheme;
+    if (!active || active === "soft-daylight") {
+      applyMoodTheme(currentExpression);
+    }
   }, [currentExpression]);
   const [background, setBackground] = useState("transparent");
   const [zoom, setZoom] = useState(DEFAULT_AVATAR_ZOOM);

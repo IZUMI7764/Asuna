@@ -17,6 +17,106 @@
    The default Tailwind palette is disabled on purpose: every
    colour in the UI must come from the tokens below.
    ────────────────────────────────────────────────────────────── */
+@keyframes asuna-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes asuna-twinkle {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 0.78; }
+}
+
+@keyframes asuna-rain-fall {
+  0% { background-position: 0 0, 20px 10px; }
+  100% { background-position: -30px 120px, -10px 130px; }
+}
+
+@keyframes asuna-snow-fall {
+  0% { background-position: 0 0, 40px 20px; }
+  100% { background-position: 20px 120px, -20px 140px; }
+}
+
+@keyframes asuna-sakura-drift {
+  0% { background-position: 0 0, 60px 30px; }
+  100% { background-position: 90px 140px, 140px 160px; }
+}
+
+.asuna-fade-up {
+  animation: asuna-fade-up 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.asuna-card-lift:hover {
+  transform: translateY(-2px);
+}
+
+button,
+a,
+input,
+select,
+textarea {
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, transform 140ms ease, opacity 180ms ease;
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+html[data-asuna-ambient]::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+
+html[data-asuna-ambient="stars"]::after {
+  background-image:
+    radial-gradient(1.5px 1.5px at 20px 30px, rgba(255, 255, 255, 0.75), transparent),
+    radial-gradient(1px 1px at 90px 70px, rgba(165, 180, 252, 0.7), transparent),
+    radial-gradient(1.5px 1.5px at 140px 120px, rgba(255, 255, 255, 0.65), transparent),
+    radial-gradient(1px 1px at 210px 40px, rgba(244, 114, 182, 0.5), transparent);
+  background-size: 240px 180px;
+  animation: asuna-twinkle 4.5s ease-in-out infinite;
+}
+
+html[data-asuna-ambient="rain"]::after {
+  background-image:
+    repeating-linear-gradient(108deg, rgba(125, 211, 252, 0.12) 0 1px, transparent 1px 42px),
+    repeating-linear-gradient(108deg, rgba(125, 211, 252, 0.08) 0 1px, transparent 1px 65px);
+  background-size: 160px 160px;
+  animation: asuna-rain-fall 1.4s linear infinite;
+}
+
+html[data-asuna-ambient="snow"]::after {
+  background-image:
+    radial-gradient(2px 2px at 20px 30px, rgba(255, 255, 255, 0.8), transparent),
+    radial-gradient(2.5px 2.5px at 100px 90px, rgba(255, 255, 255, 0.6), transparent);
+  background-size: 180px 180px;
+  animation: asuna-snow-fall 9s linear infinite;
+}
+
+html[data-asuna-ambient="sakura"]::after {
+  background-image:
+    radial-gradient(3px 2px at 30px 40px, rgba(244, 114, 182, 0.35), transparent),
+    radial-gradient(2.5px 2px at 130px 80px, rgba(251, 191, 210, 0.4), transparent);
+  background-size: 200px 200px;
+  animation: asuna-sakura-drift 12s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .asuna-fade-up,
+  html[data-asuna-ambient]::after {
+    animation: none !important;
+  }
+}
+
 @theme {
   --color-*: initial;
 
