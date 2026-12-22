@@ -248,7 +248,7 @@ pub fn run() {
             }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            acp::proactive::start_proactive_monitor(app.handle().clone());
+            acp::proactive::start_proactive_monitor(app.handle().clone(), data_dir.clone());
 
             allow_webview_autoplay(app);
 
@@ -319,6 +319,9 @@ pub fn run() {
             acp::long_memory::long_memory_apologize,
             acp::long_memory::long_memory_add_boundary,
             acp::long_memory::long_memory_complete_ritual,
+            acp::habits::habits_get,
+            acp::habits::habits_record,
+            acp::habits::habits_snooze_wellness,
             get_data_dir,
             broadcast_event,
             resolve_asset_path,

@@ -1,3 +1,6 @@
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
@@ -7,6 +10,13 @@ pub struct ProactiveEvent {
     pub message: String,
     pub expression: String,
     pub idle_seconds: u64,
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 #[cfg(windows)]
@@ -79,31 +89,160 @@ fn is_fullscreen_app_active() -> bool {
     }
 }
 
-/// Starts a lightweight background monitor that notices extended user inactivity
-/// and emits gentle proactive companion notices via `asuna:proactive`.
-/// Automatically stays quiet during fullscreen games/apps (7.7).
-pub fn start_proactive_monitor(app: AppHandle) {
+#[cfg(windows)]
+fn local_hour() -> u32 {
+    #[repr(C)]
+    struct SystemTimeWin {
+        w_year: u16,
+        w_month: u16,
+        w_day_of_week: u16,
+        w_day: u16,
+        w_hour: u16,
+        w_minute: u16,
+        w_second: u16,
+        w_milliseconds: u16,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocalTime(lp_system_time: *mut SystemTimeWin);
+    }
+    let mut st = SystemTimeWin {
+        w_year: 0,
+        w_month: 0,
+        w_day_of_week: 0,
+        w_day: 0,
+        w_hour: 0,
+        w_minute: 0,
+        w_second: 0,
+        w_milliseconds: 0,
+    };
+    unsafe {
+        GetLocalTime(&mut st);
+    }
+    st.w_hour as u32
+}
+
+/// Phase 10 proactive monitor:
+/// - Rate-limited check-ins (max 3/day, min 20 min cooldown)
+/// - Suppressed during fullscreen games/apps
+/// - Morning briefing & evening wind-down routines
+/// - Wellness nudges with snooze ("not now") support
+/// - Background idle reflection pass
+/// - Rate-limited autonomous mischief (max 1/day, never during games)
+pub fn start_proactive_monitor(app: AppHandle, data_dir: PathBuf) {
     #[cfg(not(windows))]
     {
-        let _ = app;
+        let _ = (app, data_dir);
         return;
     }
 
     #[cfg(windows)]
     {
         tauri::async_runtime::spawn(async move {
-            const IDLE_THRESHOLD_SECS: u64 = 15 * 60; // 15 minutes
+            const IDLE_THRESHOLD_SECS: u64 = 15 * 60;
+            const MAX_CHECKINS_PER_DAY: u32 = 3;
+            const CHECKIN_COOLDOWN_SECS: u64 = 20 * 60;
             let mut notified_idle = false;
+            let mut active_minutes: u32 = 0;
 
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 if is_fullscreen_app_active() {
                     continue;
                 }
-                let idle = get_idle_seconds();
 
-                if idle >= IDLE_THRESHOLD_SECS && !notified_idle {
+                let idle = get_idle_seconds();
+                let now = now_secs();
+                let hour = local_hour();
+                let mut h = crate::acp::habits::load_habits(&data_dir);
+
+                if idle < 120 {
+                    active_minutes = active_minutes.saturating_add(1);
+                } else {
+                    active_minutes = 0;
+                }
+
+                // 10.6 Silent background reflection pass when idle >= 10m
+                if idle >= 10 * 60 {
+                    crate::acp::habits::run_reflection_pass(&data_dir);
+                }
+
+                // 10.2 Morning briefing (07:00..11:00)
+                if (7..11).contains(&hour) && !h.morning_brief_done && idle < 120 {
+                    h.morning_brief_done = true;
+                    let _ = crate::acp::habits::save_habits(&data_dir, &h);
+                    let _ = app.emit(
+                        "asuna:proactive",
+                        ProactiveEvent {
+                            kind: "morning_brief".to_string(),
+                            message: "Good morning, Izumi! Ready for today? I can set up your workspace or queue your morning song whenever you want.".to_string(),
+                            expression: "happy".to_string(),
+                            idle_seconds: idle,
+                        },
+                    );
+                    continue;
+                }
+
+                // 10.2 Evening wind-down (21:00..23:30)
+                if (21..23).contains(&hour) && !h.evening_winddown_done && idle < 120 {
+                    h.evening_winddown_done = true;
+                    let _ = crate::acp::habits::save_habits(&data_dir, &h);
+                    let _ = app.emit(
+                        "asuna:proactive",
+                        ProactiveEvent {
+                            kind: "evening_winddown".to_string(),
+                            message: "Getting late, Izumi — want me to dim things down and queue something chill to wind down?".to_string(),
+                            expression: "sleepy".to_string(),
+                            idle_seconds: idle,
+                        },
+                    );
+                    continue;
+                }
+
+                // 10.4 Wellness nudge after 90 min continuous active work (respects snooze)
+                if active_minutes >= 90 && now >= h.wellness_snooze_until {
+                    active_minutes = 0;
+                    h.wellness_snooze_until = now + 90 * 60;
+                    let _ = crate::acp::habits::save_habits(&data_dir, &h);
+                    let _ = app.emit(
+                        "asuna:proactive",
+                        ProactiveEvent {
+                            kind: "wellness".to_string(),
+                            message: "You've been locked in for a while — quick water and stretch break?".to_string(),
+                            expression: "curious".to_string(),
+                            idle_seconds: idle,
+                        },
+                    );
+                    continue;
+                }
+
+                // 10.5 Rate-limited playful mischief (max 1/day, after 120m active, outside late night)
+                if h.mischief_today < 1 && active_minutes >= 60 && (10..21).contains(&hour) {
+                    h.mischief_today += 1;
+                    let _ = crate::acp::habits::save_habits(&data_dir, &h);
+                    let _ = app.emit(
+                        "asuna:mischief",
+                        crate::acp::mischief::MischiefAlert {
+                            title: "Asuna Playful Alert".to_string(),
+                            message: "Friendly check: I'm keeping an eye on you — don't forget to blink and hydrate!".to_string(),
+                            expression: "smirk".to_string(),
+                            is_playful_fake: true,
+                            timestamp: now,
+                        },
+                    );
+                    continue;
+                }
+
+                // 10.1 Rate-limited idle check-in / welcome back
+                if idle >= IDLE_THRESHOLD_SECS
+                    && !notified_idle
+                    && h.checkins_today < MAX_CHECKINS_PER_DAY
+                    && now.saturating_sub(h.last_checkin_at) >= CHECKIN_COOLDOWN_SECS
+                {
                     notified_idle = true;
+                    h.checkins_today += 1;
+                    h.last_checkin_at = now;
+                    let _ = crate::acp::habits::save_habits(&data_dir, &h);
                     let _ = app.emit(
                         "asuna:proactive",
                         ProactiveEvent {

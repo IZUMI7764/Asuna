@@ -412,3 +412,16 @@ export async function longMemoryAddBoundary(kind: "dislike" | "avoid" | "style",
 export async function longMemoryCompleteRitual(id: string) {
   return invoke<boolean>("long_memory_complete_ritual", { id });
 }
+
+// Habit Learning & Wellness Nudges
+export async function habitsGet() {
+  return invoke<Record<string, unknown>>("habits_get");
+}
+
+export async function habitsRecord(hour: number, label: string) {
+  return invoke("habits_record", { hour, label });
+}
+
+export async function habitsSnoozeWellness(minutes?: number) {
+  return invoke<number>("habits_snooze_wellness", { minutes: minutes ?? 90 });
+}
