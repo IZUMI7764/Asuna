@@ -155,6 +155,9 @@ public static class MeuxeWin32 {
     public static extern bool IsWindowVisible(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    public static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
     public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
     public static System.Collections.Generic.List<IntPtr> GetVisibleTopWindows() {
@@ -267,7 +270,7 @@ public static class MeuxeWin32 {
 "@
 
 $cacheDir = Join-Path $env:LOCALAPPDATA "Asuna"
-$win32Dll = Join-Path $cacheDir "MeuxeWin32_v4.dll"
+$win32Dll = Join-Path $cacheDir "MeuxeWin32_v5.dll"
 if (-not ("MeuxeWin32" -as [type])) {
     try {
         if (Test-Path $win32Dll -ErrorAction SilentlyContinue) {
@@ -302,6 +305,8 @@ if ($needsOcr) {
 
 [void][MeuxeWin32]::SetProcessDPIAware()
 
+$script:WindowHandleCache = @{}
+
 function Get-WindowProcesses {
     Get-Process | Where-Object {
         $_.MainWindowHandle -ne [IntPtr]::Zero -and -not [string]::IsNullOrWhiteSpace($_.MainWindowTitle)
@@ -313,6 +318,20 @@ function Find-MatchingProcesses([string]$Pattern) {
         throw "Target is required."
     }
     $needle = $Pattern.Trim()
+    $cacheKey = $needle.ToLowerInvariant()
+
+    # Fast path: reuse validated cached window handle from this session
+    if ($script:WindowHandleCache.ContainsKey($cacheKey)) {
+        $cached = $script:WindowHandleCache[$cacheKey]
+        if ($cached.hwnd -ne [IntPtr]::Zero -and [MeuxeWin32]::IsWindow($cached.hwnd) -and [MeuxeWin32]::IsWindowVisible($cached.hwnd)) {
+            $cachedProc = Get-Process -Id $cached.pid -ErrorAction SilentlyContinue
+            if ($cachedProc -and $cachedProc.MainWindowHandle -ne [IntPtr]::Zero) {
+                return @($cachedProc)
+            }
+        }
+        $script:WindowHandleCache.Remove($cacheKey)
+    }
+
     $matches = @(Get-WindowProcesses | Where-Object {
         $_.ProcessName -like "*$needle*" -or
         $_.MainWindowTitle -like "*$needle*" -or
@@ -349,6 +368,11 @@ function Find-MatchingProcesses([string]$Pattern) {
     }
     if ($matches.Count -eq 0) {
         throw "No open window matched '$needle'."
+    }
+    $script:WindowHandleCache[$cacheKey] = @{
+        hwnd = $matches[0].MainWindowHandle
+        pid  = $matches[0].Id
+        at   = (Get-Date)
     }
     return $matches
 }
@@ -868,12 +892,94 @@ function Find-ElementWithRetry([string]$WindowTarget, [string]$SearchQuery, [boo
     return @()
 }
 
-function Send-TextReliable([string]$Value, [bool]$HitEnter) {
-    if ([string]::IsNullOrEmpty($Value)) { return }
-    [MeuxeWin32]::SendTextUnicode($Value)
-    Start-Sleep -Milliseconds 60
+function Invoke-VerifiedClick([string]$WindowTarget, [string]$SearchQuery, [bool]$OcrOnly = $false) {
+    $items = @(Find-ElementWithRetry $WindowTarget $SearchQuery $OcrOnly)
+    if ($items.Count -eq 0) {
+        throw "No UI or OCR element matched '$SearchQuery' after retries."
+    }
+    $el = $items[0]
+    $aimX = [int]$el.x
+    $aimY = [int]$el.y
+    $adjusted = $false
+
+    # Move cursor first, then run a quick OCR self-correction verify in case target shifted
+    Move-CursorSmooth $aimX $aimY
+    Start-Sleep -Milliseconds 50
+    try {
+        $recheck = @(Find-OcrElements $WindowTarget $SearchQuery 1)
+        if ($recheck.Count -gt 0) {
+            $dx = [Math]::Abs([int]$recheck[0].x - $aimX)
+            $dy = [Math]::Abs([int]$recheck[0].y - $aimY)
+            if ($dx -gt 8 -or $dy -gt 8) {
+                $aimX = [int]$recheck[0].x
+                $aimY = [int]$recheck[0].y
+                Move-CursorSmooth $aimX $aimY
+                $adjusted = $true
+            }
+        }
+    } catch { }
+
+    $res = Invoke-MouseAction "click" $aimX $aimY -1 -1 0
+    return [PSCustomObject]@{
+        clicked  = $el.name
+        type     = $el.controlType
+        x        = $aimX
+        y        = $aimY
+        adjusted = $adjusted
+        status   = $res.status
+    }
+}
+
+function Send-TextClipboard([string]$Value, [bool]$HitEnter) {
+    if ([string]::IsNullOrEmpty($Value)) { return $false }
+    $prevClip = $null
+    $hadPrev = $false
+    try {
+        if ([System.Windows.Forms.Clipboard]::ContainsText()) {
+            $prevClip = [System.Windows.Forms.Clipboard]::GetText()
+            $hadPrev = $true
+        }
+    } catch { }
+
+    $copied = $false
+    try {
+        [System.Windows.Forms.Clipboard]::SetText($Value)
+        $copied = $true
+    } catch {
+        try {
+            Set-Clipboard -Value $Value -ErrorAction Stop
+            $copied = $true
+        } catch { }
+    }
+    if (-not $copied) { return $false }
+
+    Start-Sleep -Milliseconds 40
+    [MeuxeWin32]::SendKeyVk(0x56, $true, $false, $false) # Ctrl+V
+    Start-Sleep -Milliseconds 70
     if ($HitEnter) {
         [MeuxeWin32]::SendKeyVk(0x0D, $false, $false, $false)
+    }
+
+    if ($hadPrev -and $null -ne $prevClip) {
+        Start-Sleep -Milliseconds 80
+        try { [System.Windows.Forms.Clipboard]::SetText($prevClip) } catch { }
+    }
+    return $true
+}
+
+function Send-TextReliable([string]$Value, [bool]$HitEnter, [bool]$ForceClipboard = $false) {
+    if ([string]::IsNullOrEmpty($Value)) { return }
+    if ($ForceClipboard) {
+        if (Send-TextClipboard $Value $HitEnter) { return }
+    }
+    try {
+        [MeuxeWin32]::SendTextUnicode($Value)
+        Start-Sleep -Milliseconds 60
+        if ($HitEnter) {
+            [MeuxeWin32]::SendKeyVk(0x0D, $false, $false, $false)
+        }
+    } catch {
+        [void](Send-TextClipboard $Value $HitEnter)
     }
 }
 
@@ -1183,19 +1289,7 @@ switch ($Command) {
         if (-not [string]::IsNullOrWhiteSpace($Target)) {
             [void](Focus-TargetWindow $Target)
         }
-        $items = @(Find-ElementWithRetry $Target $Query $false)
-        if ($items.Count -eq 0) {
-            throw "No UI or OCR element matched '$Query' after retries."
-        }
-        $el = $items[0]
-        $res = Invoke-MouseAction "click" $el.x $el.y -1 -1 0
-        [PSCustomObject]@{
-            clicked = $el.name
-            type    = $el.controlType
-            x       = $el.x
-            y       = $el.y
-            status  = $res.status
-        } | ConvertTo-Json -Depth 3
+        (Invoke-VerifiedClick $Target $Query $false) | ConvertTo-Json -Depth 3
     }
 
     "capture-screen" {
@@ -1234,19 +1328,7 @@ switch ($Command) {
         if ([string]::IsNullOrWhiteSpace($Query)) {
             throw "Query is required for ocr-click."
         }
-        $items = @(Find-ElementWithRetry $Target $Query $true)
-        if ($items.Count -eq 0) {
-            throw "No visible text matched '$Query' after retries."
-        }
-        $el = $items[0]
-        $res = Invoke-MouseAction "click" $el.x $el.y -1 -1 0
-        [PSCustomObject]@{
-            clicked = $el.name
-            type    = $el.controlType
-            x       = $el.x
-            y       = $el.y
-            status  = $res.status
-        } | ConvertTo-Json -Depth 3
+        (Invoke-VerifiedClick $Target $Query $true) | ConvertTo-Json -Depth 3
     }
 
     "wait-text" {
@@ -1397,9 +1479,8 @@ switch ($Command) {
             }
             Start-Sleep -Milliseconds 140
 
-            [MeuxeWin32]::SendTextUnicode($Text)
-            Start-Sleep -Milliseconds 100
-            [MeuxeWin32]::SendKeyVk(0x0D, $false, $false, $false)
+            # Attempt 1: direct Win32 SendInput; Attempt 2: universal clipboard fallback (Ctrl+V)
+            Send-TextReliable $Text $true ($sendAttempt -gt 1)
 
             $verifyHits = @(Wait-ForScreenCondition {
                 $hits = @(Find-OcrElements $browser $Text 20 | Where-Object {
