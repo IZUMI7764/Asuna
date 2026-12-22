@@ -327,9 +327,9 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
     let lastFrameMs = performance.now();
     let prevSleeping = isSleepingRef.current;
 
-    // Idle fidget state (7.5): look_around, stretch, fix_hair, glance_clock, yawn
-    type FidgetKind = "look_around" | "stretch" | "fix_hair" | "glance_clock" | "yawn";
-    const fidgets: FidgetKind[] = ["look_around", "stretch", "fix_hair", "glance_clock", "yawn"];
+    // Idle fidget state (7.5 / 16.4): look_around, stretch, fix_hair, glance_clock, yawn, glance_camera
+    type FidgetKind = "look_around" | "stretch" | "fix_hair" | "glance_clock" | "yawn" | "glance_camera";
+    const fidgets: FidgetKind[] = ["look_around", "stretch", "fix_hair", "glance_clock", "yawn", "glance_camera"];
     let activeFidget: FidgetKind | null = null;
     let fidgetStartMs = 0;
     let fidgetDurationMs = 1600;
@@ -455,6 +455,12 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
             fidAngleY = 4 * env;
             fidEyeDelta = -0.65 * env;
             fidMouthOpen = 0.55 * env;
+          } else if (activeFidget === "glance_camera") {
+            // 16.4 Look straight at the user with a subtle checking-in head tilt
+            fidAngleX = 0;
+            fidAngleY = 1.5 * env;
+            fidAngleZ = 3.5 * env;
+            fidEyeDelta = 0.08 * env;
           }
         }
       }

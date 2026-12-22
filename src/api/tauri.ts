@@ -620,3 +620,47 @@ export async function voiceStyleLearn(sample: string, defaultSignoff?: string) {
 export async function voiceDraftReply(recipientKind: string, incomingMessage: string, intent: string) {
   return invoke<string>("voice_draft_reply", { recipientKind, incomingMessage, intent });
 }
+
+// Phase 16 Body & Stage Presence (drag reactions, wardrobe/outfits, screen events, camera glance, victory cheer)
+export interface BodyReactionEvent {
+  gesture: string;
+  expression: string;
+  message: string;
+  duration_ms: number;
+}
+
+export interface OutfitPreset {
+  id: string;
+  name: string;
+  vibe: string;
+  description: string;
+  default_pose: string;
+  accessory: string;
+  best_hours: string;
+}
+
+export async function bodyDragReaction(speed: number) {
+  return invoke<BodyReactionEvent>("body_drag_reaction", { speed });
+}
+
+export async function bodyGetWardrobe() {
+  return invoke<{ active: OutfitPreset; auto_outfit: boolean; outfits: OutfitPreset[] }>(
+    "body_get_wardrobe",
+  );
+}
+
+export async function bodySetOutfit(outfitId: string, autoOutfit: boolean) {
+  return invoke<OutfitPreset>("body_set_outfit", { outfitId, autoOutfit });
+}
+
+export async function bodyAddCustomOutfit(outfit: OutfitPreset) {
+  return invoke<OutfitPreset[]>("body_add_custom_outfit", { outfit });
+}
+
+export async function bodyReactScreenEvent(kind: string, title: string) {
+  return invoke<BodyReactionEvent>("body_react_screen_event", { kind, title });
+}
+
+export async function bodyTriggerGesture(gesture: "victory_cheer" | "glance_camera", reason?: string) {
+  return invoke<BodyReactionEvent>("body_trigger_gesture", { gesture, reason: reason ?? null });
+}
