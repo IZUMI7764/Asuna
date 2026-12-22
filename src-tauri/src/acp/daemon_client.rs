@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub const DAEMON_URL: &str = "http://127.0.0.1:47891";
-pub const EXPECTED_DAEMON_VERSION: &str = "2.0.1";
+pub const EXPECTED_DAEMON_VERSION: &str = "2.1.0-native";
 
 pub fn read_daemon_token() -> Option<String> {
     let base = std::env::var("LOCALAPPDATA").ok()?;

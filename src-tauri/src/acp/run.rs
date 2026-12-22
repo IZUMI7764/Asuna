@@ -50,43 +50,8 @@ pub fn ensure_companion_home(data_dir: &Path) -> std::io::Result<()> {
         let script_path = root.join("tools").join("win-control.ps1");
         std::fs::write(&script_path, include_str!("win_control.ps1"))?;
 
-        // 2.2 Check daemon version & auto-restart if outdated or stopped
-        static DAEMON_STARTING: std::sync::atomic::AtomicBool =
-            std::sync::atomic::AtomicBool::new(false);
-        if !DAEMON_STARTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            let sp = script_path.clone();
-            let spawn_daemon = move || {
-                use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x08000000;
-                let _ = std::process::Command::new("powershell")
-                    .args([
-                        "-NoProfile",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-File",
-                        &sp.to_string_lossy(),
-                        "-Daemon",
-                    ])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .spawn();
-            };
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    let was_outdated = crate::acp::daemon_client::shutdown_daemon_if_outdated().await;
-                    if was_outdated {
-                        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
-                    }
-                    let alive = crate::acp::daemon_client::get_daemon_status().await.is_some();
-                    if !alive {
-                        spawn_daemon();
-                    }
-                    DAEMON_STARTING.store(false, std::sync::atomic::Ordering::SeqCst);
-                });
-            } else {
-                spawn_daemon();
-                DAEMON_STARTING.store(false, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
+        // 2.1 / 4.6 Start native async Rust HTTP daemon on 127.0.0.1:47891
+        crate::acp::native_daemon::ensure_native_daemon_started(&root, &script_path);
     }
     Ok(())
 }

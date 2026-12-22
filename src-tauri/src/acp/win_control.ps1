@@ -84,6 +84,9 @@ public static class MeuxeWin32 {
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
+
     [DllImport("user32.dll")]
     public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
@@ -323,7 +326,7 @@ public static class MeuxeWin32 {
 "@
 
 $cacheDir = Join-Path $env:LOCALAPPDATA "Asuna"
-$win32Dll = Join-Path $cacheDir "MeuxeWin32_v7.dll"
+$win32Dll = Join-Path $cacheDir "MeuxeWin32_v8.dll"
 if (-not ("MeuxeWin32" -as [type])) {
     try {
         if (Test-Path $win32Dll -ErrorAction SilentlyContinue) {
@@ -824,6 +827,28 @@ function Find-OcrElements([string]$WindowTarget, [string]$SearchQuery, [int]$Max
     $bmp = New-Object System.Drawing.Bitmap $width, $height
     $gfx = [System.Drawing.Graphics]::FromImage($bmp)
     $gfx.CopyFromScreen($left, $top, 0, 0, (New-Object System.Drawing.Size($width, $height)))
+    # 4.4 Detect blank/black GPU frame from GDI CopyFromScreen and fall back to PrintWindow(PW_RENDERFULLCONTENT)
+    if ($null -ne $proc -and $proc.MainWindowHandle -ne [IntPtr]::Zero -and $width -ge 30 -and $height -ge 30) {
+        try {
+            $sampleSum = 0
+            $sampleCount = 0
+            foreach ($fx in @(0.2, 0.5, 0.8)) {
+                foreach ($fy in @(0.2, 0.5, 0.8)) {
+                    $c = $bmp.GetPixel([int]($width * $fx), [int]($height * $fy))
+                    $sampleSum += ($c.R + $c.G + $c.B)
+                    $sampleCount++
+                }
+            }
+            if ($sampleCount -gt 0 -and ($sampleSum / $sampleCount) -lt 4) {
+                $hdc = $gfx.GetHdc()
+                try {
+                    [void][MeuxeWin32]::PrintWindow($proc.MainWindowHandle, $hdc, 2)
+                } finally {
+                    $gfx.ReleaseHdc($hdc)
+                }
+            }
+        } catch { }
+    }
     $gfx.Dispose()
 
     $ms = New-Object System.IO.MemoryStream

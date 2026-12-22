@@ -63,6 +63,21 @@ pub fn toggle_main_visibility(app: &AppHandle) {
     }
 }
 
+/// 4.4 Exclude Asuna's floating overlay windows from screen capture & OCR so she never clicks herself.
+#[cfg(windows)]
+fn exclude_window_from_capture(window: &tauri::WebviewWindow) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowDisplayAffinity(hwnd: isize, dw_affinity: u32) -> i32;
+    }
+    const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            let _ = SetWindowDisplayAffinity(hwnd.0 as isize, WDA_EXCLUDEFROMCAPTURE);
+        }
+    }
+}
+
 /// 14.3 / 14.4 Summon floating avatar overlay over any app or game WITHOUT stealing focus.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn summon_overlay_no_focus(app: &AppHandle) -> Result<(), String> {
@@ -86,6 +101,9 @@ pub fn summon_overlay_no_focus(app: &AppHandle) -> Result<(), String> {
     .skip_taskbar(true)
     .build()
     .map_err(|e: tauri::Error| e.to_string())?;
+
+    #[cfg(windows)]
+    exclude_window_from_capture(&window);
 
     if let Ok(Some(monitor)) = window.current_monitor() {
         let size = monitor.size();
@@ -152,6 +170,9 @@ pub fn create_freeroam_widget(
         .skip_taskbar(true)
         .build()
         .map_err(|e: tauri::Error| e.to_string())?;
+
+    #[cfg(windows)]
+    exclude_window_from_capture(&window);
 
     if let Ok(Some(monitor)) = window.current_monitor() {
         let size = monitor.size();

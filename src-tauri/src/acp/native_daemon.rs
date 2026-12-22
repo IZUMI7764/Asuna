@@ -1,0 +1,579 @@
+//! 2.1 / 4.6 Native Rust async HTTP daemon on `127.0.0.1:47891`.
+//! Replaces the single-threaded PowerShell HttpListener with true async concurrency (<5ms status/events),
+//! native Win32 fast paths (`idle-info`, `list-windows`), CDP-first `send-dm`, bearer-token auth,
+//! Host/Origin CSRF guards, and an append-only JSONL action audit log.
+
+use base64::Engine as _;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Mutex, Notify};
+
+pub const NATIVE_DAEMON_ADDR: &str = "127.0.0.1:47891";
+pub const NATIVE_DAEMON_VERSION: &str = "2.1.0-native";
+
+struct DaemonState {
+    token: String,
+    script_path: PathBuf,
+    companion_home: PathBuf,
+    events: Mutex<VecDeque<Value>>,
+    queue: Mutex<VecDeque<Value>>,
+    ui_mutex: Mutex<()>,
+    shutdown: Notify,
+}
+
+fn generate_and_save_token() -> String {
+    let mut hasher = Sha256::new();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    hasher.update(nanos.to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&hasher.finalize()[..24]);
+    if let Ok(base) = std::env::var("LOCALAPPDATA") {
+        let dir = PathBuf::from(base).join("Asuna");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("daemon.token"), &token);
+    }
+    token
+}
+
+fn now_iso_approx() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    format!("{secs}")
+}
+
+fn append_audit_log(command: &str, action: &str, target: &str, ok: bool) {
+    if let Ok(base) = std::env::var("LOCALAPPDATA") {
+        let dir = PathBuf::from(base).join("Asuna");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("action_audit.log");
+        let line = format!(
+            "{}\n",
+            json!({
+                "ts": now_iso_approx(),
+                "command": command,
+                "action": action,
+                "target": target,
+                "ok": ok,
+                "engine": "native-rust"
+            })
+        );
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+}
+
+#[cfg(windows)]
+fn native_idle_seconds() -> u32 {
+    #[repr(C)]
+    struct LastInputInfo {
+        cb_size: u32,
+        dw_time: u32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetLastInputInfo(plii: *mut LastInputInfo) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTickCount() -> u32;
+    }
+    let mut lii = LastInputInfo {
+        cb_size: std::mem::size_of::<LastInputInfo>() as u32,
+        dw_time: 0,
+    };
+    unsafe {
+        if GetLastInputInfo(&mut lii) != 0 {
+            GetTickCount().wrapping_sub(lii.dw_time) / 1000
+        } else {
+            0
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn native_idle_seconds() -> u32 {
+    0
+}
+
+#[cfg(windows)]
+fn native_list_windows() -> Value {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(cb: extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn GetWindowTextLengthW(hwnd: isize) -> i32;
+        fn GetWindowTextW(hwnd: isize, lpstring: *mut u16, max_count: i32) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    }
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmGetWindowAttribute(hwnd: isize, attr: u32, val: *mut u32, size: u32) -> i32;
+    }
+
+    extern "system" fn enum_cb(hwnd: isize, lparam: isize) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            // Skip cloaked UWP / virtual-desktop windows (DWMWA_CLOAKED = 14)
+            let mut cloaked: u32 = 0;
+            if DwmGetWindowAttribute(hwnd, 14, &mut cloaked, 4) == 0 && cloaked != 0 {
+                return 1;
+            }
+            let len = GetWindowTextLengthW(hwnd);
+            if len <= 0 {
+                return 1;
+            }
+            let mut buf = vec![0u16; (len as usize) + 1];
+            let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if copied <= 0 {
+                return 1;
+            }
+            let title = OsString::from_wide(&buf[..copied as usize])
+                .to_string_lossy()
+                .into_owned();
+            if title.trim().is_empty() {
+                return 1;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            let vec = &mut *(lparam as *mut Vec<Value>);
+            vec.push(json!({
+                "hwnd": hwnd,
+                "pid": pid,
+                "title": title,
+            }));
+        }
+        1
+    }
+
+    let mut wins: Vec<Value> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(enum_cb, (&mut wins as *mut Vec<Value>) as isize);
+    }
+    Value::Array(wins)
+}
+
+#[cfg(not(windows))]
+fn native_list_windows() -> Value {
+    json!([])
+}
+
+fn json_payload_to_ps_args(j: &Value) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(cmd) = j["command"].as_str() {
+        args.push(cmd.to_string());
+    }
+    let string_fields = [
+        ("action", "-Action"),
+        ("target", "-Target"),
+        ("position", "-Position"),
+        ("query", "-Query"),
+        ("path", "-Path"),
+        ("source", "-Source"),
+        ("keys", "-Keys"),
+        ("text", "-Text"),
+        ("service", "-Service"),
+        ("mode", "-Mode"),
+    ];
+    for (k, flag) in string_fields {
+        if let Some(v) = j[k].as_str().filter(|s| !s.is_empty()) {
+            args.push(flag.into());
+            args.push(v.into());
+        }
+    }
+    if let Some(sj) = j["stepsJson"].as_str().filter(|s| !s.is_empty()) {
+        args.push("-StepsJson".into());
+        args.push(sj.into());
+    } else if j["steps"].is_array() {
+        args.push("-StepsJson".into());
+        args.push(j["steps"].to_string());
+    }
+    let int_fields = [
+        ("amount", "-Amount"),
+        ("x", "-X"),
+        ("y", "-Y"),
+        ("toX", "-ToX"),
+        ("toY", "-ToY"),
+        ("limit", "-Limit"),
+    ];
+    for (k, flag) in int_fields {
+        if let Some(n) = j[k].as_i64() {
+            args.push(flag.into());
+            args.push(n.to_string());
+        }
+    }
+    if j["pressEnter"].as_bool() == Some(true) {
+        args.push("-PressEnter".into());
+    }
+    if j["dryRun"].as_bool() == Some(true) {
+        args.push("-DryRun".into());
+    }
+    args
+}
+
+async fn run_ps_fallback(state: &DaemonState, j: &Value) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        use tokio::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        if !state.script_path.exists() {
+            return Err("win-control.ps1 missing".into());
+        }
+        let args = json_payload_to_ps_args(j);
+        let mut cmd = Command::new("powershell");
+        cmd.arg("-NoProfile")
+            .arg("-ExecutionPolicy")
+            .arg("Bypass")
+            .arg("-File")
+            .arg(&state.script_path);
+        for a in args {
+            cmd.arg(a);
+        }
+        cmd.current_dir(&state.companion_home)
+            .creation_flags(CREATE_NO_WINDOW);
+        let out = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output())
+            .await
+            .map_err(|_| "win-control timed out".to_string())?
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(if err.is_empty() {
+                "win-control failed".into()
+            } else {
+                err
+            })
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (state, j);
+        Err("Unsupported platform".into())
+    }
+}
+
+async fn record_event(state: &DaemonState, ev_type: &str, message: &str) {
+    let mut events = state.events.lock().await;
+    events.push_back(json!({
+        "timestamp": now_iso_approx(),
+        "type": ev_type,
+        "message": message,
+    }));
+    while events.len() > 50 {
+        events.pop_front();
+    }
+}
+
+async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, String> {
+    let command = j["command"].as_str().unwrap_or("").to_lowercase();
+    let action = j["action"].as_str().unwrap_or("");
+    let target = j["target"].as_str().unwrap_or("");
+
+    // Fast lock-free native Win32 paths (<2ms)
+    if command == "idle-info" {
+        let out = json!({ "idleSeconds": native_idle_seconds(), "engine": "native-rust" }).to_string();
+        append_audit_log(&command, action, target, true);
+        return Ok(out);
+    }
+    if command == "list-windows" {
+        let out = native_list_windows().to_string();
+        append_audit_log(&command, action, target, true);
+        return Ok(out);
+    }
+
+    // Serialize GUI-mutating actions so mouse/keyboard never collide while /status stays instant
+    let _guard = state.ui_mutex.lock().await;
+
+    // 2.8 / 4.5 CDP-first DOM automation for DMs
+    if command == "send-dm" {
+        let query = j["query"].as_str().unwrap_or("");
+        let text = j["text"].as_str().unwrap_or("");
+        if let Ok(cdp_res) = crate::acp::cdp_browser::try_cdp_send_dm(target, query, text).await {
+            let out = cdp_res.to_string();
+            append_audit_log(&command, action, target, true);
+            record_event(state, "cdp_send_dm", &format!("sent via CDP to {target}:{query}")).await;
+            return Ok(out);
+        }
+    }
+
+    let res = run_ps_fallback(state, j).await;
+    let ok = match &res {
+        Ok(s) => !s.contains("\"error\""),
+        Err(_) => false,
+    };
+    append_audit_log(&command, action, target, ok);
+    res
+}
+
+async fn write_response(stream: &mut TcpStream, status: u16, reason: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes()).await;
+}
+
+async fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
+    let mut buf = vec![0u8; 65536];
+    let mut total = 0usize;
+    let header_end = loop {
+        let Ok(n) = stream.read(&mut buf[total..]).await else {
+            return;
+        };
+        if n == 0 {
+            return;
+        }
+        total += n;
+        if let Some(pos) = buf[..total].windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if total >= buf.len() {
+            write_response(&mut stream, 413, "Payload Too Large", r#"{"error":"Headers too large"}"#).await;
+            return;
+        }
+    };
+
+    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let mut lines = head.lines();
+    let req_line = lines.next().unwrap_or("");
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_uppercase();
+    let path = parts.next().unwrap_or("/").split('?').next().unwrap_or("/").to_lowercase();
+
+    let mut host_hdr = String::new();
+    let mut origin_hdr = String::new();
+    let mut token_hdr = String::new();
+    let mut content_len: usize = 0;
+
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let kl = k.trim().to_lowercase();
+            let vt = v.trim();
+            match kl.as_str() {
+                "host" => host_hdr = vt.to_string(),
+                "origin" => origin_hdr = vt.to_string(),
+                "x-asuna-token" => token_hdr = vt.to_string(),
+                "content-length" => content_len = vt.parse().unwrap_or(0),
+                _ => {}
+            }
+        }
+    }
+
+    // Security guard: Host check + block browser Origin headers
+    let host_ok = host_hdr.is_empty() || host_hdr == "127.0.0.1:47891" || host_hdr == "localhost:47891";
+    if !host_ok || !origin_hdr.is_empty() {
+        write_response(&mut stream, 403, "Forbidden", r#"{"error":"Forbidden origin or host"}"#).await;
+        return;
+    }
+
+    // Read full request body
+    let body_start = header_end + 4;
+    let mut body_bytes = buf[body_start..total].to_vec();
+    while body_bytes.len() < content_len && body_bytes.len() < 1024 * 1024 {
+        let mut tmp = [0u8; 8192];
+        let Ok(n) = stream.read(&mut tmp).await else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        body_bytes.extend_from_slice(&tmp[..n]);
+    }
+    let body = String::from_utf8_lossy(&body_bytes).into_owned();
+
+    if method == "GET" && path == "/version" {
+        let out = json!({ "version": NATIVE_DAEMON_VERSION, "daemon": "asuna-win-control", "engine": "native-rust" }).to_string();
+        write_response(&mut stream, 200, "OK", &out).await;
+        return;
+    }
+    if path == "/status" || (method == "GET" && path == "/") {
+        let (pending, completed, history) = {
+            let q = state.queue.lock().await;
+            let p = q.iter().filter(|e| e["status"] == "running" || e["status"] == "pending").count();
+            let c = q.iter().filter(|e| e["status"] == "completed").count();
+            (p, c, q.len())
+        };
+        let events_len = state.events.lock().await.len();
+        let out = json!({
+            "status": "ok",
+            "daemon": "asuna-win-control",
+            "engine": "native-rust",
+            "version": NATIVE_DAEMON_VERSION,
+            "queueLength": pending,
+            "pendingCount": pending,
+            "completedCount": completed,
+            "historyCount": history,
+            "idleSeconds": native_idle_seconds(),
+            "events": events_len
+        })
+        .to_string();
+        write_response(&mut stream, 200, "OK", &out).await;
+        return;
+    }
+    if method == "GET" && path == "/events" {
+        let list: Vec<Value> = state.events.lock().await.iter().cloned().collect();
+        write_response(&mut stream, 200, "OK", &Value::Array(list).to_string()).await;
+        return;
+    }
+    if method == "GET" && path == "/queue" {
+        let list: Vec<Value> = state.queue.lock().await.iter().cloned().collect();
+        write_response(&mut stream, 200, "OK", &Value::Array(list).to_string()).await;
+        return;
+    }
+    if method == "POST" {
+        if token_hdr != state.token {
+            write_response(&mut stream, 401, "Unauthorized", r#"{"error":"Unauthorized: missing or invalid X-Asuna-Token"}"#).await;
+            return;
+        }
+        if path == "/shutdown" {
+            record_event(&state, "daemon", "shutdown requested").await;
+            write_response(&mut stream, 200, "OK", r#"{"status":"shutting_down"}"#).await;
+            state.shutdown.notify_waiters();
+            return;
+        }
+        if path == "/events" {
+            if let Ok(ev) = serde_json::from_str::<Value>(&body) {
+                record_event(&state, ev["type"].as_str().unwrap_or("event"), ev["message"].as_str().unwrap_or("")).await;
+            }
+            write_response(&mut stream, 200, "OK", r#"{"status":"recorded"}"#).await;
+            return;
+        }
+        if path == "/queue" {
+            let Ok(j) = serde_json::from_str::<Value>(&body) else {
+                write_response(&mut stream, 400, "Bad Request", r#"{"error":"Invalid JSON"}"#).await;
+                return;
+            };
+            let task_id = format!("{:x}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() & 0xFFFF_FFFF);
+            let mut entry = json!({
+                "id": task_id,
+                "status": "running",
+                "createdAt": now_iso_approx(),
+                "payload": j,
+                "result": "",
+                "error": ""
+            });
+            match execute_payload(&state, &j).await {
+                Ok(res) => {
+                    entry["status"] = json!("completed");
+                    entry["result"] = json!(res);
+                    record_event(&state, "task_completed", &format!("task {task_id} finished")).await;
+                }
+                Err(e) => {
+                    entry["status"] = json!("failed");
+                    entry["error"] = json!(e);
+                    record_event(&state, "task_failed", &format!("task {task_id} failed: {e}")).await;
+                }
+            }
+            {
+                let mut q = state.queue.lock().await;
+                q.push_back(entry.clone());
+                while q.len() > 50 {
+                    q.pop_front();
+                }
+            }
+            write_response(&mut stream, 200, "OK", &entry.to_string()).await;
+            return;
+        }
+        if path == "/act" || path == "/" {
+            if body.trim().is_empty() {
+                write_response(&mut stream, 200, "OK", r#"{"status":"ok","daemon":"asuna-win-control","engine":"native-rust"}"#).await;
+                return;
+            }
+            let Ok(j) = serde_json::from_str::<Value>(&body) else {
+                write_response(&mut stream, 400, "Bad Request", r#"{"error":"Invalid JSON"}"#).await;
+                return;
+            };
+            match execute_payload(&state, &j).await {
+                Ok(res) => {
+                    record_event(&state, "act", &format!("command={}", j["command"].as_str().unwrap_or(""))).await;
+                    write_response(&mut stream, 200, "OK", &res).await;
+                }
+                Err(e) => {
+                    record_event(&state, "error", &e).await;
+                    write_response(&mut stream, 500, "Internal Server Error", &json!({ "error": e }).to_string()).await;
+                }
+            }
+            return;
+        }
+    }
+
+    write_response(&mut stream, 404, "Not Found", r#"{"error":"Not found"}"#).await;
+}
+
+/// Start the native async Rust daemon on `127.0.0.1:47891` once per process.
+/// Shuts down any outdated PowerShell daemon listening on port 47891 first.
+pub fn ensure_native_daemon_started(companion_home: &Path, script_path: &Path) {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    if STARTED.get().is_some() {
+        return;
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let _ = STARTED.set(());
+    let home = companion_home.to_path_buf();
+    let script = script_path.to_path_buf();
+
+    handle.spawn(async move {
+        // Shut down any outdated daemon on 47891 if present
+        let _ = crate::acp::daemon_client::shutdown_daemon_if_outdated().await;
+        let listener = match TcpListener::bind(NATIVE_DAEMON_ADDR).await {
+            Ok(l) => l,
+            Err(_) => {
+                // Retry once after brief wait in case old daemon was shutting down
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                match TcpListener::bind(NATIVE_DAEMON_ADDR).await {
+                    Ok(l) => l,
+                    Err(_) => return,
+                }
+            }
+        };
+
+        let state = Arc::new(DaemonState {
+            token: generate_and_save_token(),
+            script_path: script,
+            companion_home: home,
+            events: Mutex::new(VecDeque::new()),
+            queue: Mutex::new(VecDeque::new()),
+            ui_mutex: Mutex::new(()),
+            shutdown: Notify::new(),
+        });
+        record_event(&state, "daemon", &format!("started v{NATIVE_DAEMON_VERSION}")).await;
+
+        loop {
+            tokio::select! {
+                _ = state.shutdown.notified() => break,
+                accepted = listener.accept() => {
+                    if let Ok((stream, _)) = accepted {
+                        let st = Arc::clone(&state);
+                        tokio::spawn(async move {
+                            handle_client(stream, st).await;
+                        });
+                    }
+                }
+            }
+        }
+    });
+}
