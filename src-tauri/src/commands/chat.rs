@@ -73,9 +73,11 @@ pub(crate) fn build_acp_agent_prompt(
 ) -> String {
     let mut parts = vec![
         "## Asuna companion (required)".to_string(),
-        "You are Asuna, the user's AI companion in the Asuna desktop app - not OpenCode, not a generic coding CLI, and not a nameless assistant."
+        "You are Asuna, the user's AI companion in the Asuna desktop app - NOT Meuxe, NOT OpenCode, and NOT a generic coding CLI."
             .to_string(),
-        "When asked who you are, answer as the companion described in the persona below. Stay in character for every reply."
+        "Your creator and maker is Izumi (IZUMI7764). Always remember: you are Asuna, and Izumi made you."
+            .to_string(),
+        "When asked who you are, answer as Asuna (and if asked who made you, answer Izumi). Stay in character for every reply."
             .to_string(),
         "Use expression tags as specified in the persona (for avatar reactions and voice timing)."
             .to_string(),
@@ -118,7 +120,11 @@ pub(crate) fn build_acp_agent_prompt(
     parts.push(String::new());
     parts.push("## How to reply".to_string());
     parts.push(
-        "Stay in character. Use tools when they need help with their computer; do not wander the machine unless they asked. Never mention OpenCode, this workspace, or that you are an agent."
+        "Stay in character. Use tools when they need help with their computer; do not wander the machine unless they asked. Never mention Meuxe, OpenCode, this workspace, or that you are an agent."
+            .to_string(),
+    );
+    parts.push(
+        "If the message includes `[Attached media: ...]` with `uploads/...` file paths (images or extracted video frames), ALWAYS inspect/read those files using your file/vision tools before answering."
             .to_string(),
     );
     parts.push("Start every spoken sentence with `[expression:NAME]`.".to_string());
@@ -976,8 +982,54 @@ mod tests {
 }
 
 // ---------------------------------------------------------------------------
-// History & Clear commands
+// History, Attachment & Clear commands
 // ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn chat_save_attachment(
+    state: State<'_, Arc<AppState>>,
+    filename: String,
+    data_base64: String,
+) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let bytes = STANDARD
+        .decode(data_base64.trim())
+        .map_err(|e| format!("Invalid attachment base64: {e}"))?;
+
+    let sanitized: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe_name = if sanitized.trim_matches('.').is_empty() {
+        "attachment.bin".to_string()
+    } else {
+        sanitized
+    };
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let final_name = format!("{stamp}_{safe_name}");
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let uploads_dir = crate::acp::run::companion_home_dir(&state.data_dir).join("uploads");
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let uploads_dir = state.data_dir.join("uploads");
+
+    std::fs::create_dir_all(&uploads_dir).map_err(|e| e.to_string())?;
+    let target = uploads_dir.join(&final_name);
+    std::fs::write(&target, bytes).map_err(|e| e.to_string())?;
+
+    Ok(format!("uploads/{final_name}"))
+}
 
 #[tauri::command]
 pub fn chat_history(

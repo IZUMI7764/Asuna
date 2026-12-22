@@ -559,6 +559,11 @@ fn build_system_prompt_from_sections(
         parts.push(sections_body);
     }
 
+    parts.push(
+        "## IDENTITY\n\nYou are Asuna, created and developed by Izumi. Never refer to yourself as Meuxe."
+            .to_string(),
+    );
+
     // Expression rules
     let expr_list = expressions
         .iter()

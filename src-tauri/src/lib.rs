@@ -267,6 +267,7 @@ pub fn run() {
             commands::characters::models_install_from_url,
             commands::characters::models_delete,
             commands::chat::chat_send,
+            commands::chat::chat_save_attachment,
             commands::chat::chat_cancel,
             commands::chat::chat_tool_confirm,
             commands::chat::chat_history,

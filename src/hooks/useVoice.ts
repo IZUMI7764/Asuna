@@ -6,9 +6,41 @@ import { downloadWhisperModel, whisperModelStatus, type WhisperModelStatus } fro
 const SAMPLE_RATE = 16000;
 
 // VAD constants
-const SILENCE_THRESHOLD = 0.012;
-const SILENCE_MS = 1200;
-const MIN_SPEECH_CHUNKS = 4;
+const SILENCE_THRESHOLD = 0.006;
+const SILENCE_MS = 1100;
+const MIN_SPEECH_CHUNKS = 2;
+
+function resampleTo16k(samples: Float32Array, fromRate: number): Float32Array {
+  if (fromRate === SAMPLE_RATE || fromRate <= 0) return samples;
+  const ratio = fromRate / SAMPLE_RATE;
+  const newLength = Math.max(1, Math.round(samples.length / ratio));
+  const out = new Float32Array(newLength);
+  for (let i = 0; i < newLength; i++) {
+    const srcIdx = i * ratio;
+    const i0 = Math.floor(srcIdx);
+    const i1 = Math.min(samples.length - 1, i0 + 1);
+    const frac = srcIdx - i0;
+    out[i] = samples[i0] * (1 - frac) + samples[i1] * frac;
+  }
+  return out;
+}
+
+function normalizeAudio(samples: Float32Array): Float32Array {
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const abs = Math.abs(samples[i]);
+    if (abs > peak) peak = abs;
+  }
+  if (peak > 0.001 && peak < 0.35) {
+    const gain = Math.min(12, 0.7 / peak);
+    const boosted = new Float32Array(samples.length);
+    for (let i = 0; i < samples.length; i++) {
+      boosted[i] = Math.max(-1, Math.min(1, samples[i] * gain));
+    }
+    return boosted;
+  }
+  return samples;
+}
 
 function float32ToBase64(samples: Float32Array): string {
   const bytes = new Uint8Array(samples.length * 4);
@@ -157,7 +189,13 @@ export function useVoice() {
       }
 
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
 
         speechDetectedRef.current = false;
         speechChunkCountRef.current = 0;
@@ -166,7 +204,10 @@ export function useVoice() {
         pcmStreamRef.current = stream;
         pcmChunksRef.current = [];
 
-        const pcmCtx = new AudioContext({ sampleRate: SAMPLE_RATE });
+        const pcmCtx = new AudioContext();
+        if (pcmCtx.state === "suspended") {
+          await pcmCtx.resume();
+        }
         pcmContextRef.current = pcmCtx;
 
         const source = pcmCtx.createMediaStreamSource(stream);
@@ -236,18 +277,21 @@ export function useVoice() {
         };
 
         recorder.onstop = async () => {
+          const capturedRate = pcmCtx.sampleRate || SAMPLE_RATE;
           const chunks = recordedChunksRef.current;
           recordedChunksRef.current = [];
+          const rawPcmData = mergePcmChunks();
           stopMediaTracks();
           stopPcmCapture();
           mediaRecorderRef.current = null;
           setListening(false);
 
-          if (chunks.length === 0) return;
+          if (chunks.length === 0 && rawPcmData.length === 0) return;
 
           try {
-            const pcmData = mergePcmChunks();
-            if (pcmData.length > SAMPLE_RATE / 2) {
+            const resampled = resampleTo16k(rawPcmData, capturedRate);
+            const pcmData = normalizeAudio(resampled);
+            if (pcmData.length >= SAMPLE_RATE / 4) {
               const pcmBase64 = float32ToBase64(pcmData);
               const text = await transcribeVoiceLocal(pcmBase64);
               if (text.trim()) {

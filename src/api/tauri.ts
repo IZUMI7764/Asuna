@@ -185,6 +185,10 @@ export async function sendChat(characterId: string, message: string, requestId: 
   return invoke("chat_send", { characterId, message, requestId });
 }
 
+export async function saveChatAttachment(filename: string, dataBase64: string) {
+  return invoke<string>("chat_save_attachment", { filename, dataBase64 });
+}
+
 export async function cancelChat() {
   return invoke("chat_cancel");
 }

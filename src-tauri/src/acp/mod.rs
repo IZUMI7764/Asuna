@@ -7,7 +7,7 @@ pub mod auto_reply;
 pub mod fast_path;
 mod manager;
 mod models;
-mod run;
+pub(crate) mod run;
 mod tools;
 
 pub use manager::{invalidate_acp, invalidate_acp_if_agent_changed, AcpConnectionManager};

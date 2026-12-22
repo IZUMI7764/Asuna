@@ -201,11 +201,73 @@ public static class MeuxeWin32 {
         if (ctrl)  list.Add(new INPUT { type = 1, u = new INPUTUNION { ki = new KEYBDINPUT { wVk = 0x11, dwFlags = 0x0002 } } });
         SendInput((uint)list.Count, list.ToArray(), cb);
     }
+
+    [ComImport]
+    [Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+    private class MMDeviceEnumeratorComObject { }
+
+    [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMDeviceEnumerator {
+        int NotImpl1();
+        [PreserveSig]
+        int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppDevice);
+    }
+
+    [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMDevice {
+        [PreserveSig]
+        int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+    }
+
+    [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IAudioEndpointVolume {
+        int RegisterControlChangeNotify(IntPtr pNotify);
+        int UnregisterControlChangeNotify(IntPtr pNotify);
+        int GetChannelCount(out uint pnChannelCount);
+        int SetMasterVolumeLevel(float fLevelDB, Guid pguidEventContext);
+        int SetMasterVolumeLevelScalar(float fLevel, Guid pguidEventContext);
+        int GetMasterVolumeLevel(out float pfLevelDB);
+        int GetMasterVolumeLevelScalar(out float pfLevel);
+        int SetChannelVolumeLevel(uint nChannel, float fLevelDB, Guid pguidEventContext);
+        int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, Guid pguidEventContext);
+        int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
+        int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
+        int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
+        int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
+    }
+
+    private static IAudioEndpointVolume GetAudioEndpointVolume() {
+        var enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+        IMMDevice speakers;
+        Marshal.ThrowExceptionForHR(enumerator.GetDefaultAudioEndpoint(0, 1, out speakers));
+        Guid iid = typeof(IAudioEndpointVolume).GUID;
+        object obj;
+        Marshal.ThrowExceptionForHR(speakers.Activate(ref iid, 23, IntPtr.Zero, out obj));
+        return (IAudioEndpointVolume)obj;
+    }
+
+    public static int GetMasterVolumePercent() {
+        var vol = GetAudioEndpointVolume();
+        float level;
+        Marshal.ThrowExceptionForHR(vol.GetMasterVolumeLevelScalar(out level));
+        return (int)Math.Round(level * 100.0f);
+    }
+
+    public static int SetMasterVolumePercent(int percent) {
+        int clamped = Math.Max(0, Math.Min(100, percent));
+        var vol = GetAudioEndpointVolume();
+        Guid ctx = Guid.Empty;
+        if (clamped > 0) {
+            vol.SetMute(false, ctx);
+        }
+        Marshal.ThrowExceptionForHR(vol.SetMasterVolumeLevelScalar(clamped / 100.0f, ctx));
+        return clamped;
+    }
 }
 "@
 
 $cacheDir = Join-Path $env:LOCALAPPDATA "Asuna"
-$win32Dll = Join-Path $cacheDir "MeuxeWin32_v3.dll"
+$win32Dll = Join-Path $cacheDir "MeuxeWin32_v4.dll"
 if (-not ("MeuxeWin32" -as [type])) {
     try {
         if (Test-Path $win32Dll -ErrorAction SilentlyContinue) {
@@ -717,17 +779,93 @@ function Find-OcrElements([string]$WindowTarget, [string]$SearchQuery, [int]$Max
             if (($r.Y + $r.Height) -gt $maxY) { $maxY = $r.Y + $r.Height }
         }
         if ($maxX -le $minX -or $maxY -le $minY) { continue }
+        $boxW = $maxX - $minX
+        $boxH = $maxY - $minY
+        # For small UI items, target interactive text padding / left-top-left edge rather than raw geometric center
+        $clickOffsetX = if ($boxH -le 36 -or $boxW -le 120) {
+            $minX + [Math]::Min(16.0, $boxW * 0.30)
+        } else {
+            ($minX + $maxX) / 2.0
+        }
+        $clickOffsetY = if ($boxH -le 36 -or $boxW -le 120) {
+            $minY + ($boxH * 0.45)
+        } else {
+            ($minY + $maxY) / 2.0
+        }
         $results += [PSCustomObject]@{
             name        = $text
             controlType = "OCR"
-            x           = [int]($left + ($minX + $maxX) / 2.0)
-            y           = [int]($top + ($minY + $maxY) / 2.0)
-            width       = [int]($maxX - $minX)
-            height      = [int]($maxY - $minY)
+            x           = [int]($left + $clickOffsetX)
+            y           = [int]($top + $clickOffsetY)
+            width       = [int]$boxW
+            height      = [int]$boxH
+            left        = [int]($left + $minX)
+            top         = [int]($top + $minY)
+            right       = [int]($left + $maxX)
+            bottom      = [int]($top + $maxY)
         }
         if ($results.Count -ge $MaxItems) { break }
     }
     return $results
+}
+
+function Wait-ForScreenCondition([scriptblock]$Probe, [int]$TimeoutMs = 10000) {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $delayMs = 120
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        $hit = & $Probe
+        if ($null -ne $hit -and @($hit).Count -gt 0) {
+            return $hit
+        }
+        $remaining = $TimeoutMs - [int]$sw.ElapsedMilliseconds
+        if ($remaining -le 0) { break }
+        Start-Sleep -Milliseconds ([Math]::Min($delayMs, $remaining))
+        $delayMs = [Math]::Min(800, [int]($delayMs * 1.5))
+    }
+    return $null
+}
+
+function Find-ElementWithRetry([string]$WindowTarget, [string]$SearchQuery, [bool]$OcrOnly = $false) {
+    $attempts = 3
+    $delayMs = 160
+    for ($attempt = 1; $attempt -le $attempts; $attempt++) {
+        if ($attempt -gt 1 -and -not [string]::IsNullOrWhiteSpace($WindowTarget)) {
+            try { [void](Focus-TargetWindow $WindowTarget) } catch { }
+        }
+        $items = if ($OcrOnly) {
+            @(Find-OcrElements $WindowTarget $SearchQuery 1)
+        } else {
+            $u = @(Find-UIElements $WindowTarget $SearchQuery 1)
+            if ($u.Count -gt 0) { $u } else { @(Find-OcrElements $WindowTarget $SearchQuery 1) }
+        }
+        if ($items.Count -gt 0) { return $items }
+
+        if (-not [string]::IsNullOrWhiteSpace($WindowTarget)) {
+            $screenItems = @(Find-OcrElements "" $SearchQuery 1)
+            if ($screenItems.Count -gt 0) { return $screenItems }
+        }
+
+        # Token-based fuzzy recovery on final attempt
+        if ($attempt -eq $attempts -and -not [string]::IsNullOrWhiteSpace($SearchQuery)) {
+            $tokens = @($SearchQuery.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | Where-Object { $_.Length -ge 3 })
+            if ($tokens.Count -gt 0) {
+                $allOcr = @(Find-OcrElements $WindowTarget "" 80)
+                foreach ($line in $allOcr) {
+                    $allMatch = $true
+                    foreach ($tok in $tokens) {
+                        if ($line.name -notlike "*$tok*") { $allMatch = $false; break }
+                    }
+                    if ($allMatch) { return @($line) }
+                }
+            }
+        }
+
+        if ($attempt -lt $attempts) {
+            Start-Sleep -Milliseconds $delayMs
+            $delayMs = [Math]::Min(600, [int]($delayMs * 1.6))
+        }
+    }
+    return @()
 }
 
 function Send-TextReliable([string]$Value, [bool]$HitEnter) {
@@ -1045,16 +1183,9 @@ switch ($Command) {
         if (-not [string]::IsNullOrWhiteSpace($Target)) {
             [void](Focus-TargetWindow $Target)
         }
-        $items = @(Find-UIElements $Target $Query 1)
+        $items = @(Find-ElementWithRetry $Target $Query $false)
         if ($items.Count -eq 0) {
-            $items = @(Find-OcrElements $Target $Query 1)
-        }
-        if ($items.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($Target)) {
-            # Fallback to full screen (catches overlay apps / floating popups on top of the window)
-            $items = @(Find-OcrElements "" $Query 1)
-        }
-        if ($items.Count -eq 0) {
-            throw "No UI or OCR element matched '$Query'."
+            throw "No UI or OCR element matched '$Query' after retries."
         }
         $el = $items[0]
         $res = Invoke-MouseAction "click" $el.x $el.y -1 -1 0
@@ -1103,9 +1234,9 @@ switch ($Command) {
         if ([string]::IsNullOrWhiteSpace($Query)) {
             throw "Query is required for ocr-click."
         }
-        $items = @(Find-OcrElements $Target $Query 1)
+        $items = @(Find-ElementWithRetry $Target $Query $true)
         if ($items.Count -eq 0) {
-            throw "No visible text matched '$Query'."
+            throw "No visible text matched '$Query' after retries."
         }
         $el = $items[0]
         $res = Invoke-MouseAction "click" $el.x $el.y -1 -1 0
@@ -1123,17 +1254,12 @@ switch ($Command) {
             throw "Query is required for wait-text."
         }
         $timeoutMs = if ($Amount -gt 0 -and $Amount -ne 120) { $Amount } else { 10000 }
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        $found = @()
-        while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
-            $found = @(Find-OcrElements $Target $Query 1)
-            if ($found.Count -eq 0) {
-                $found = @(Find-UIElements $Target $Query 1)
-            }
-            if ($found.Count -gt 0) { break }
-            Start-Sleep -Milliseconds 300
-        }
-        if ($found.Count -eq 0) {
+        $found = @(Wait-ForScreenCondition {
+            $f = @(Find-OcrElements $Target $Query 1)
+            if ($f.Count -eq 0) { $f = @(Find-UIElements $Target $Query 1) }
+            $f
+        } $timeoutMs)
+        if ($found.Count -eq 0 -or $null -eq $found[0]) {
             throw "Timed out after ${timeoutMs}ms waiting for '$Query'."
         }
         $found[0] | ConvertTo-Json -Depth 3
@@ -1198,26 +1324,23 @@ switch ($Command) {
             }
             if ($needNav) {
                 [MeuxeWin32]::SendKeyVk(0x54, $true, $false, $false) # Ctrl+T
-                Start-Sleep -Milliseconds 180
+                Start-Sleep -Milliseconds 140
                 [MeuxeWin32]::SendTextUnicode($dmUrl)
                 Start-Sleep -Milliseconds 50
                 [MeuxeWin32]::SendKeyVk(0x0D, $false, $false, $false) # Enter
-                $loadSw = [System.Diagnostics.Stopwatch]::StartNew()
-                while ($loadSw.ElapsedMilliseconds -lt 10000) {
-                    Start-Sleep -Milliseconds 400
+                [void](Wait-ForScreenCondition {
                     $loaded = @(Find-OcrElements $browser $Query 1)
                     if ($loaded.Count -eq 0) { $loaded = @(Find-OcrElements $browser "Messages" 1) }
                     if ($loaded.Count -eq 0) { $loaded = @(Find-OcrElements $browser "Chats" 1) }
                     if ($loaded.Count -eq 0) { $loaded = @(Find-OcrElements $browser "Search" 1) }
-                    if ($loaded.Count -gt 0) { break }
-                }
-                Start-Sleep -Milliseconds 250
+                    $loaded
+                } 10000)
             }
         }
 
         $chatHits = $headerHits
         if (-not $alreadyInChat) {
-            # Step 1: Locate recipient on screen; if not visible, search for them
+            # Step 1: Locate recipient on screen with smart polling; if not visible, search for them
             $chatHits = @(Find-OcrElements $browser $Query 3 | Where-Object { $_.y -gt ($rect.Top + 70) })
             if ($chatHits.Count -eq 0) {
                 $searchHits = @(Find-OcrElements $browser "Search" 3 | Where-Object { $_.y -gt ($rect.Top + 70) -and $_.x -lt ($rect.Left + $winW * 0.45) })
@@ -1226,17 +1349,24 @@ switch ($Command) {
                 }
                 if ($searchHits.Count -gt 0) {
                     [void](Invoke-MouseAction "click" $searchHits[0].x $searchHits[0].y -1 -1 0)
-                    Start-Sleep -Milliseconds 200
+                    Start-Sleep -Milliseconds 180
                     [MeuxeWin32]::SendTextUnicode($Query)
-                    Start-Sleep -Milliseconds 1200
-                    $chatHits = @(Find-OcrElements $browser $Query 5 | Where-Object { $_.y -gt ($searchHits[0].y + 20) })
+                    $searchY = $searchHits[0].y
+                    $chatHits = @(Wait-ForScreenCondition {
+                        @(Find-OcrElements $browser $Query 5 | Where-Object { $_.y -gt ($searchY + 20) })
+                    } 6000)
                 }
             }
-            if ($chatHits.Count -eq 0) {
+            if ($chatHits.Count -eq 0 -or $null -eq $chatHits[0]) {
                 throw "Could not find conversation or user '$Query' on screen."
             }
             [void](Invoke-MouseAction "click" $chatHits[0].x $chatHits[0].y -1 -1 0)
-            Start-Sleep -Milliseconds 600
+            # Wait for chat pane / message input box to render via backoff polling
+            [void](Wait-ForScreenCondition {
+                $hdr = @(Find-OcrElements $browser $Query 2 | Where-Object { $_.x -gt ($rect.Left + $winW * 0.25) -and $_.y -lt ($rect.Top + 180) })
+                if ($hdr.Count -gt 0) { return $hdr }
+                @(Find-OcrElements $browser "Message" 2 | Where-Object { $_.y -gt ($rect.Top + $winH * 0.60) -and $_.x -gt ($rect.Left + $winW * 0.25) })
+            } 5000)
         }
 
         # Record prior occurrences of $Text so repeat identical messages verify cleanly
@@ -1244,36 +1374,44 @@ switch ($Command) {
             $_.x -gt ($rect.Left + $winW * 0.30) -and $_.y -gt ($rect.Top + 100)
         }).Count
 
-        # Step 2: Focus the message input box (bottom-right chat pane)
-        $msgBox = @(Find-UIElements $browser "Message" 5 | Where-Object {
-            $_.y -gt ($rect.Top + $winH * 0.65) -and $_.x -gt ($rect.Left + $winW * 0.25)
-        })
-        if ($msgBox.Count -eq 0) {
-            $msgBox = @(Find-OcrElements $browser "Message" 5 | Where-Object {
+        # Step 2-4: Focus message box, type, send, and verify with autonomous retry
+        $verified = $false
+        for ($sendAttempt = 1; $sendAttempt -le 2; $sendAttempt++) {
+            if ($sendAttempt -gt 1) {
+                [void](Focus-TargetWindow $browser)
+            }
+            $msgBox = @(Find-UIElements $browser "Message" 5 | Where-Object {
                 $_.y -gt ($rect.Top + $winH * 0.65) -and $_.x -gt ($rect.Left + $winW * 0.25)
             })
-        }
-        if ($msgBox.Count -gt 0) {
-            [void](Invoke-MouseAction "click" $msgBox[0].x $msgBox[0].y -1 -1 0)
-        } else {
-            # Reliable bottom-center input fallback inside the active chat pane
-            $fallbackX = [int]($rect.Left + $winW * 0.60)
-            $fallbackY = [int]($rect.Bottom - 62)
-            [void](Invoke-MouseAction "click" $fallbackX $fallbackY -1 -1 0)
-        }
-        Start-Sleep -Milliseconds 180
+            if ($msgBox.Count -eq 0) {
+                $msgBox = @(Find-OcrElements $browser "Message" 5 | Where-Object {
+                    $_.y -gt ($rect.Top + $winH * 0.65) -and $_.x -gt ($rect.Left + $winW * 0.25)
+                })
+            }
+            if ($msgBox.Count -gt 0) {
+                [void](Invoke-MouseAction "click" $msgBox[0].x $msgBox[0].y -1 -1 0)
+            } else {
+                $fallbackX = [int]($rect.Left + $winW * 0.60)
+                $fallbackY = [int]($rect.Bottom - $(if ($sendAttempt -eq 1) { 62 } else { 48 }))
+                [void](Invoke-MouseAction "click" $fallbackX $fallbackY -1 -1 0)
+            }
+            Start-Sleep -Milliseconds 140
 
-        # Step 3: Type message with Win32 SendInput and send
-        [MeuxeWin32]::SendTextUnicode($Text)
-        Start-Sleep -Milliseconds 120
-        [MeuxeWin32]::SendKeyVk(0x0D, $false, $false, $false)
-        Start-Sleep -Milliseconds 650
+            [MeuxeWin32]::SendTextUnicode($Text)
+            Start-Sleep -Milliseconds 100
+            [MeuxeWin32]::SendKeyVk(0x0D, $false, $false, $false)
 
-        # Step 4: Verify message appears in the chat pane
-        $verifyHits = @(Find-OcrElements $browser $Text 20 | Where-Object {
-            $_.x -gt ($rect.Left + $winW * 0.30) -and $_.y -gt ($rect.Top + 100)
-        })
-        $verified = ($verifyHits.Count -gt $beforeCount) -or ($beforeCount -eq 0 -and $verifyHits.Count -gt 0)
+            $verifyHits = @(Wait-ForScreenCondition {
+                $hits = @(Find-OcrElements $browser $Text 20 | Where-Object {
+                    $_.x -gt ($rect.Left + $winW * 0.30) -and $_.y -gt ($rect.Top + 100)
+                })
+                if (($hits.Count -gt $beforeCount) -or ($beforeCount -eq 0 -and $hits.Count -gt 0)) { $hits } else { $null }
+            } 3500)
+            if ($verifyHits.Count -gt 0 -and $null -ne $verifyHits[0]) {
+                $verified = $true
+                break
+            }
+        }
         if (-not $verified) {
             throw "Typed '$Text' for '$Query', but could not verify it appeared in the chat window."
         }
@@ -1584,12 +1722,13 @@ switch ($Command) {
                 [PSCustomObject]@{ setting = "brightness"; level = $level; status = "ok" } | ConvertTo-Json -Depth 2
             }
             "volume" {
-                # Step volume down 50 ticks then up to target percentage (2% per tick)
-                $level = [Math]::Max(0, [Math]::Min(100, $Amount))
-                for ($i = 0; $i -lt 50; $i++) { Send-VirtualKey 0xAE }
-                $steps = [int][Math]::Round($level / 2)
-                for ($i = 0; $i -lt $steps; $i++) { Send-VirtualKey 0xAF }
-                [PSCustomObject]@{ setting = "volume"; level = $level; status = "ok" } | ConvertTo-Json -Depth 2
+                if ($Amount -lt 0) {
+                    $cur = [MeuxeWin32]::GetMasterVolumePercent()
+                    [PSCustomObject]@{ setting = "volume"; level = $cur; method = "coreaudio"; status = "ok" } | ConvertTo-Json -Depth 2
+                } else {
+                    $setVal = [MeuxeWin32]::SetMasterVolumePercent($Amount)
+                    [PSCustomObject]@{ setting = "volume"; level = $setVal; method = "coreaudio"; status = "ok" } | ConvertTo-Json -Depth 2
+                }
             }
             "theme" {
                 $val = if ($Target -eq "light") { 1 } else { 0 }

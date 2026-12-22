@@ -661,6 +661,9 @@ fn parse_single_fast_action(raw: &str) -> Option<FastAction> {
 
 #[cfg(windows)]
 fn parse_fast_actions(raw: &str) -> Option<Vec<FastAction>> {
+    if raw.contains("[Attached media:") || raw.contains("uploads/") {
+        return None;
+    }
     if let Some(single) = parse_single_fast_action(raw) {
         return Some(vec![single]);
     }
