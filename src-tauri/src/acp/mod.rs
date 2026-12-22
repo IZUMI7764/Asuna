@@ -4,9 +4,11 @@
 //! CLI agent (Claude Code, Codex, etc.) and bridge session events to the React UI.
 
 pub mod auto_reply;
+pub mod banter_vault;
 pub mod fast_path;
 pub mod goal_engine;
 mod manager;
+pub mod mischief;
 mod models;
 pub mod proactive;
 pub(crate) mod run;

@@ -639,6 +639,11 @@ async fn run_chat_stream(
         persona_context.push_str("\n\n");
         persona_context.push_str(&prompt_result.memory_context);
     }
+    let banter_ctx = crate::acp::banter_vault::format_banter_context(&state.data_dir, 12);
+    if !banter_ctx.is_empty() {
+        persona_context.push_str("\n\n");
+        persona_context.push_str(&banter_ctx);
+    }
     persona_context.push_str("\n\n## Memory notes (required)\n");
     persona_context.push_str(meuxe_core::memory::TURN_NOTES_INSTRUCTIONS);
 

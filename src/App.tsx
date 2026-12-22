@@ -18,6 +18,7 @@ import { useCompanionSession } from "./hooks/useCompanionSession";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { useVoiceWakeup } from "./hooks/useVoiceWakeup";
 import { useWindow } from "./hooks/useWindow";
+import { applyMoodTheme } from "./lib/moodTheme";
 import {
   getConfig,
   getAgentSetupStatus,
@@ -119,6 +120,9 @@ function App() {
   const [charSelectOpen, setCharSelectOpen] = useState(false);
   const [addCharacterOpen, setAddCharacterOpen] = useState(false);
   const [currentExpression, setCurrentExpression] = useState("neutral");
+  useEffect(() => {
+    applyMoodTheme(currentExpression);
+  }, [currentExpression]);
   const [background, setBackground] = useState("transparent");
   const [zoom, setZoom] = useState(DEFAULT_AVATAR_ZOOM);
   const [viewResetTick, setViewResetTick] = useState(0);

@@ -213,6 +213,28 @@ export function useCompanionSession({ selectedCharId, expressionsConfigured, age
     return () => { unlisten.then((fn) => fn()); };
   }, [isStreaming, selectedCharId, setCurrentExpression, addSentence, markTextDone]);
 
+  // Sandboxed playful mischief protocol alerts
+  useEffect(() => {
+    const unlisten = listen<{ title: string; message: string; expression: string }>(
+      "asuna:mischief",
+      (event) => {
+        if (isStreaming) return;
+        const { expression, message } = event.payload;
+        if (expression) setCurrentExpression(expression);
+        if (message && selectedCharId) {
+          const id = `mischief-${Date.now()}`;
+          addSentence(id, {
+            index: 0,
+            text: message,
+            expression: expression || "smirk",
+          });
+          markTextDone(id);
+        }
+      },
+    );
+    return () => { unlisten.then((fn) => fn()); };
+  }, [isStreaming, selectedCharId, setCurrentExpression, addSentence, markTextDone]);
+
   const pendingToolConfirm = toolCalls.find((tc) => tc.status === "awaiting_confirmation") ?? null;
 
   const handleMicToggle = useCallback(() => {

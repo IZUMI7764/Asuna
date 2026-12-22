@@ -337,3 +337,36 @@ export async function autoReplyGet() {
 export async function autoReplySet(config: AutoReplyConfig) {
   return invoke<AutoReplyStatus>("auto_reply_set", { config });
 }
+
+// Private Banter Vault
+export interface BanterEntry {
+  id: string;
+  kind: "joke" | "milestone" | "tease";
+  text: string;
+  created_at: number;
+  times_recalled: number;
+}
+
+export async function banterList() {
+  return invoke<BanterEntry[]>("banter_list");
+}
+
+export async function banterAdd(kind: BanterEntry["kind"], text: string) {
+  return invoke<BanterEntry>("banter_add", { kind, text });
+}
+
+export async function banterDelete(id: string) {
+  return invoke<boolean>("banter_delete", { id });
+}
+
+// Sandboxed Mischief Protocol
+export async function mischiefDropNote(customText?: string) {
+  return invoke<string>("mischief_drop_note", { customText: customText || null });
+}
+
+export async function mischiefFakeAlert(customMessage?: string) {
+  return invoke<{ title: string; message: string; expression: string; is_playful_fake: boolean; timestamp: number }>(
+    "mischief_fake_alert",
+    { customMessage: customMessage || null },
+  );
+}
