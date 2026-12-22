@@ -18,38 +18,19 @@ fn uploads_dir(data_dir: &std::path::Path) -> PathBuf {
     data_dir.join("uploads")
 }
 
-/// Generate an image from a text prompt using Pollinations.ai (no API key required),
-/// save it locally into `<data_dir>/uploads/`, and return a `data:image/jpeg;base64,...` URI
-/// so it renders directly inside chat without opening a new window or hitting CSP limits.
-#[tauri::command]
-pub async fn media_generate_image(
-    state: State<'_, Arc<AppState>>,
-    prompt: String,
-) -> Result<serde_json::Value, String> {
-    let clean = prompt.trim();
-    if clean.is_empty() {
-        return Err("Image prompt cannot be empty.".into());
-    }
-
-    let encoded = percent_encoding::utf8_percent_encode(clean, percent_encoding::NON_ALPHANUMERIC)
+async fn try_pollinations(client: &reqwest::Client, prompt: &str) -> Result<(Vec<u8>, String), String> {
+    let encoded = percent_encoding::utf8_percent_encode(prompt, percent_encoding::NON_ALPHANUMERIC)
         .to_string();
     let url = format!(
-        "https://image.pollinations.ai/prompt/{encoded}?nologo=true&width=768&height=768"
+        "https://image.pollinations.ai/prompt/{encoded}?nologo=true&width=512&height=512"
     );
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(45))
-        .user_agent("Asuna-Desktop/2.0")
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
-
     let resp = client
         .get(&url)
         .send()
         .await
-        .map_err(|e| format!("Image generation request failed: {e}"))?;
+        .map_err(|e| format!("Pollinations request failed: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("Image generator returned HTTP {}", resp.status()));
+        return Err(format!("Pollinations returned HTTP {}", resp.status()));
     }
     let content_type = resp
         .headers()
@@ -61,14 +42,133 @@ pub async fn media_generate_image(
         .unwrap_or("image/jpeg")
         .trim()
         .to_string();
-
     let bytes = resp
         .bytes()
         .await
-        .map_err(|e| format!("Failed reading generated image: {e}"))?;
+        .map_err(|e| format!("Pollinations read failed: {e}"))?
+        .to_vec();
     if bytes.is_empty() {
-        return Err("Image generator returned empty data.".into());
+        return Err("Pollinations returned empty image".into());
     }
+    Ok((bytes, content_type))
+}
+
+/// Free community-powered Stable Diffusion fallback via AI Horde (anonymous public key `0000000000`).
+async fn try_ai_horde(client: &reqwest::Client, prompt: &str) -> Result<(Vec<u8>, String), String> {
+    let submit = client
+        .post("https://stablehorde.net/api/v2/generate/async")
+        .header("apikey", "0000000000")
+        .header("Client-Agent", "Asuna-Desktop:2.0:https://github.com/IZUMI7764/Asuna")
+        .json(&serde_json::json!({
+            "prompt": prompt,
+            "params": {
+                "width": 512,
+                "height": 512,
+                "steps": 20,
+                "n": 1
+            },
+            "nsfw": false,
+            "censor_nsfw": true,
+            "r2": true
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("AI Horde submit failed: {e}"))?;
+
+    if !submit.status().is_success() {
+        return Err(format!("AI Horde returned HTTP {}", submit.status()));
+    }
+    let submit_json: serde_json::Value = submit
+        .json()
+        .await
+        .map_err(|e| format!("AI Horde invalid response: {e}"))?;
+    let job_id = submit_json["id"]
+        .as_str()
+        .ok_or_else(|| "AI Horde did not return a job id".to_string())?;
+
+    let status_url = format!("https://stablehorde.net/api/v2/generate/status/{job_id}");
+    for _ in 0..24 {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        let st_resp = match client
+            .get(&status_url)
+            .header("Client-Agent", "Asuna-Desktop:2.0:https://github.com/IZUMI7764/Asuna")
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let st_json: serde_json::Value = match st_resp.json().await {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        if st_json["done"].as_bool().unwrap_or(false) {
+            if let Some(img_val) = st_json["generations"][0]["img"].as_str() {
+                if img_val.starts_with("http") {
+                    let img_resp = client
+                        .get(img_val)
+                        .send()
+                        .await
+                        .map_err(|e| format!("AI Horde image fetch failed: {e}"))?;
+                    let ct = img_resp
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("image/webp")
+                        .split(';')
+                        .next()
+                        .unwrap_or("image/webp")
+                        .trim()
+                        .to_string();
+                    let bytes = img_resp
+                        .bytes()
+                        .await
+                        .map_err(|e| format!("AI Horde image read failed: {e}"))?
+                        .to_vec();
+                    if !bytes.is_empty() {
+                        return Ok((bytes, ct));
+                    }
+                } else if let Ok(bytes) = STANDARD.decode(img_val.trim()) {
+                    if !bytes.is_empty() {
+                        return Ok((bytes, "image/webp".to_string()));
+                    }
+                }
+            }
+            return Err("AI Horde finished without an image".into());
+        }
+    }
+    Err("AI Horde timed out waiting for free community worker".into())
+}
+
+/// Generate an image from a text prompt using 100% free providers (no API key / no payment):
+/// 1) Pollinations.ai (fast)
+/// 2) AI Horde anonymous free Stable Diffusion fallback (if Pollinations returns 402/429/error)
+#[tauri::command]
+pub async fn media_generate_image(
+    state: State<'_, Arc<AppState>>,
+    prompt: String,
+) -> Result<serde_json::Value, String> {
+    let clean = prompt.trim();
+    if clean.is_empty() {
+        return Err("Image prompt cannot be empty.".into());
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(45))
+        .user_agent("Asuna-Desktop/2.0")
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let (bytes, content_type, provider) = match try_pollinations(&client, clean).await {
+        Ok((b, ct)) => (b, ct, "pollinations"),
+        Err(first_err) => {
+            eprintln!("[media_generate_image] Pollinations failed ({first_err}), falling back to AI Horde...");
+            let (b, ct) = try_ai_horde(&client, clean).await.map_err(|horde_err| {
+                format!("Free generators unavailable right now ({first_err}; {horde_err})")
+            })?;
+            (b, ct, "ai-horde")
+        }
+    };
 
     let ext = if content_type.contains("png") {
         "png"
@@ -86,6 +186,7 @@ pub async fn media_generate_image(
     let data_uri = format!("data:{content_type};base64,{}", STANDARD.encode(&bytes));
     Ok(serde_json::json!({
         "prompt": clean,
+        "provider": provider,
         "path": file_path.to_string_lossy(),
         "filename": filename,
         "data_uri": data_uri,
@@ -137,7 +238,7 @@ pub async fn media_proxy_url(url: String) -> Result<String, String> {
 pub fn format_media_capabilities_prompt() -> &'static str {
     "## Inline Rich Chat Media (Inside Chat Bubbles)\n\
 You can send rich media right inside chat without opening any new window:\n\
-- Generate an image when asked to draw/create/imagine something: `[gen_image: detailed visual prompt]`\n\
+- Generate an image when asked to draw/create/imagine something: `[gen_image: concise visual prompt]`\n\
 - Send an inline image URL: `[image: https://...]`\n\
 - Send an inline video URL: `[video: https://...]`\n\
 - Send an inline GIF URL: `[gif: https://...]`\n\
