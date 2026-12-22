@@ -732,6 +732,13 @@ async fn run_chat_stream(
             include_history,
         );
 
+        crate::acp::usage_monitor::spawn_opencode_limit_watcher(
+            app.clone(),
+            cancel.clone(),
+            request_id.clone(),
+            config.agent.preset.clone(),
+        );
+
         crate::acp::run_acp_chat_stream(crate::acp::RunAcpChatStreamParams {
             app,
             state,

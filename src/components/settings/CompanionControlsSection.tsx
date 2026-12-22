@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  agentUsageStatus,
   assistGetStatus,
   assistSetGuardMode,
   bodyGetWardrobe,
@@ -25,7 +26,7 @@ import {
   voiceIdentityGet,
   voiceIdentitySet,
 } from "../../api/tauri";
-import type { OutfitPreset, PresenceConfig } from "../../api/tauri";
+import type { AgentUsageStatus, OutfitPreset, PresenceConfig } from "../../api/tauri";
 import { Button, Field, Input, Notice, SectionTitle, Surface } from "../ui";
 
 function ToggleRow({
@@ -91,6 +92,16 @@ export function CompanionControlsSection() {
   const [autoOutfit, setAutoOutfit] = useState(true);
   const [savingMsg, setSavingMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [usage, setUsage] = useState<AgentUsageStatus | null>(null);
+  const [usageLoading, setUsageLoading] = useState(false);
+
+  const refreshUsage = () => {
+    setUsageLoading(true);
+    agentUsageStatus()
+      .then((u) => setUsage(u))
+      .catch(() => {})
+      .finally(() => setUsageLoading(false));
+  };
 
   useEffect(() => {
     presenceGetConfig()
@@ -103,6 +114,7 @@ export function CompanionControlsSection() {
     presenceGetWakeLauncher()
       .then((on) => setWakeLauncher(Boolean(on)))
       .catch(() => {});
+    refreshUsage();
     voiceIdentityGet()
       .then((v) => {
         const idObj = (v.identity ?? {}) as Record<string, unknown>;
@@ -380,6 +392,47 @@ export function CompanionControlsSection() {
           </Surface>
         </div>
       )}
+      <div>
+        <SectionTitle>API &amp; usage status</SectionTitle>
+        <Surface tone="raised" elevation="soft" className="space-y-2.5 p-4 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-ink">
+              Agent: {usage ? `${usage.preset} / ${usage.model || "default"}` : "Loading…"}
+            </span>
+            <Button variant="secondary" loading={usageLoading} onClick={refreshUsage}>
+              Refresh
+            </Button>
+          </div>
+          {usage && (
+            <>
+              <div className="flex flex-wrap gap-3 text-ink-2">
+                <span>
+                  Quota:{" "}
+                  <strong className={usage.rate_limited ? "text-red-500" : "text-emerald-600"}>
+                    {usage.rate_limited ? "Free limit reached" : "OK"}
+                  </strong>
+                </span>
+                <span>
+                  Daemon:{" "}
+                  <strong className={usage.daemon_online ? "text-emerald-600" : "text-amber-600"}>
+                    {usage.daemon_online ? "Online" : "Offline"}
+                  </strong>
+                </span>
+                <span>Errors (recent): {usage.recent_errors}</span>
+                <span>
+                  Saved images: {usage.generated_images_count} ({usage.generated_images_mb} MB)
+                </span>
+              </div>
+              {usage.last_error && (
+                <p className="rounded-lg bg-surface-2 px-3 py-2 text-red-500">
+                  Last error: {usage.last_error}
+                </p>
+              )}
+            </>
+          )}
+        </Surface>
+      </div>
+
       <div>
         <SectionTitle>Music &amp; YouTube auto-play</SectionTitle>
         <Surface tone="raised" elevation="soft" className="flex items-center justify-between gap-4 p-4">

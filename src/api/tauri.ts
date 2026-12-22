@@ -802,3 +802,21 @@ export async function mediaGenerateImage(prompt: string) {
 export async function mediaProxyUrl(url: string) {
   return invoke<string>("media_proxy_url", { url });
 }
+
+// Live Agent / API Usage & Health Monitor
+export interface AgentUsageStatus {
+  preset: string;
+  model: string;
+  rate_limited: boolean;
+  last_error: string | null;
+  recent_errors: number;
+  daemon_online: boolean;
+  daemon_queue_len: number;
+  generated_images_count: number;
+  generated_images_mb: number;
+  log_path: string | null;
+}
+
+export async function agentUsageStatus() {
+  return invoke<AgentUsageStatus>("agent_usage_status");
+}

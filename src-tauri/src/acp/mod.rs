@@ -23,6 +23,7 @@ pub mod proactive;
 pub(crate) mod run;
 pub mod soul_engine;
 mod tools;
+pub mod usage_monitor;
 pub mod voice_identity;
 pub mod wake_launcher;
 
