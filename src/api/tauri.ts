@@ -791,3 +791,10 @@ export async function presenceSetWakeLauncher(enabled: boolean) {
 export async function mediaPlaySong(query?: string) {
   return invoke<string>("media_play_song", { query: query ?? null });
 }
+
+export async function mediaGenerateImage(prompt: string) {
+  return invoke<{ prompt: string; path: string; filename: string; data_uri: string }>(
+    "media_generate_image",
+    { prompt },
+  );
+}

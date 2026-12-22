@@ -696,6 +696,8 @@ async fn run_chat_stream(
         persona_context.push_str("\n\n");
         persona_context.push_str(&moments_ctx);
     }
+    persona_context.push_str("\n\n");
+    persona_context.push_str(crate::acp::media_engine::format_media_capabilities_prompt());
     persona_context.push_str("\n\n## Memory notes (required)\n");
     persona_context.push_str(meuxe_core::memory::TURN_NOTES_INSTRUCTIONS);
 

@@ -412,6 +412,7 @@ pub fn run() {
             acp::wake_launcher::presence_get_wake_launcher,
             acp::wake_launcher::presence_set_wake_launcher,
             acp::wake_launcher::media_play_song,
+            acp::media_engine::media_generate_image,
             get_data_dir,
             broadcast_event,
             resolve_asset_path,

@@ -14,6 +14,7 @@ pub mod habits;
 pub mod heart_engine;
 pub mod long_memory;
 mod manager;
+pub mod media_engine;
 pub mod mischief;
 mod models;
 pub mod moments_engine;

@@ -1,6 +1,4 @@
 import { useState, useRef, useEffect, memo, useMemo, useCallback } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import type { ChatTimelineItem } from "../types";
 import { openExternalUrl } from "../lib/openExternal";
 import {
@@ -10,6 +8,7 @@ import {
 } from "../lib/chatTimelineWindow";
 import { ToolCallBubble } from "./ToolCallBubble";
 import { ChatComposer } from "./chat/ChatComposer";
+import { RichChatContent } from "./chat/RichChatContent";
 import {
   AsciiAccent,
   Button,
@@ -138,9 +137,7 @@ const markdownComponents = {
 };
 
 const MarkdownContent = memo(({ content }: { content: string }) => (
-  <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents as any}>
-    {content}
-  </ReactMarkdown>
+  <RichChatContent content={content} markdownComponents={markdownComponents} />
 ));
 
 // ⚡ Bolt: Destructuring props to primitives ensures React.memo's shallow comparison
