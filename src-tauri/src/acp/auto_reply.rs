@@ -75,6 +75,33 @@ fn now_unix_secs() -> u64 {
 
 #[cfg(windows)]
 async fn run_win_control(companion_home: &Path, args: &[&str]) -> Result<String, String> {
+    // 3.1 Prefer warm HTTP daemon first; fall back to PowerShell if unreachable
+    if let Some(cmd_name) = args.first() {
+        let mut map = serde_json::Map::new();
+        map.insert("command".into(), serde_json::Value::String((*cmd_name).into()));
+        let mut i = 1usize;
+        while i < args.len() {
+            match args[i] {
+                "-PressEnter" => {
+                    map.insert("pressEnter".into(), serde_json::Value::Bool(true));
+                    i += 1;
+                }
+                "-Target" | "-Query" | "-Text" | "-Action" => {
+                    if let Some(val) = args.get(i + 1) {
+                        let k = args[i].trim_start_matches('-').to_lowercase();
+                        map.insert(k, serde_json::Value::String((*val).into()));
+                    }
+                    i += 2;
+                }
+                _ => i += 1,
+            }
+        }
+        let payload = serde_json::Value::Object(map);
+        if let Ok(body) = crate::acp::daemon_client::call_daemon_act(&payload).await {
+            return Ok(body.trim().to_string());
+        }
+    }
+
     use tokio::process::Command;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 

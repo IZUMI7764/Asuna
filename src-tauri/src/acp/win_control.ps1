@@ -65,6 +65,17 @@ public static class MeuxeWin32 {
     public static extern bool SetProcessDPIAware();
 
     [DllImport("user32.dll")]
+    public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+
+    public static void EnablePerMonitorDpiV2() {
+        try {
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (IntPtr)(-4)
+            if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+        } catch { }
+        try { SetProcessDPIAware(); } catch { }
+    }
+
+    [DllImport("user32.dll")]
     public static extern bool IsIconic(IntPtr hWnd);
 
     [DllImport("user32.dll")]
@@ -312,7 +323,7 @@ public static class MeuxeWin32 {
 "@
 
 $cacheDir = Join-Path $env:LOCALAPPDATA "Asuna"
-$win32Dll = Join-Path $cacheDir "MeuxeWin32_v6.dll"
+$win32Dll = Join-Path $cacheDir "MeuxeWin32_v7.dll"
 if (-not ("MeuxeWin32" -as [type])) {
     try {
         if (Test-Path $win32Dll -ErrorAction SilentlyContinue) {
@@ -345,7 +356,7 @@ if ($needsOcr) {
     Add-Type -AssemblyName System.Runtime.WindowsRuntime
 }
 
-[void][MeuxeWin32]::SetProcessDPIAware()
+[MeuxeWin32]::EnablePerMonitorDpiV2()
 
 $script:WindowHandleCache = @{}
 
@@ -712,36 +723,13 @@ function Find-UIElements([string]$WindowTarget, [string]$SearchQuery, [int]$MaxI
         $roots = @([System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle))
     }
 
-    # Fast native UIA filter when searching by exact or partial name; limit scope to avoid Chrome/Brave DOM hangs
+    # 2.3 Bounded BFS walk only — avoids unbounded FindAll hangs on Chromium/Electron apps
     $results = @()
+    $exactMatches = @()
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
     foreach ($root in $roots) {
         if ($stopwatch.ElapsedMilliseconds -gt 1500) { break }
-        if (-not [string]::IsNullOrWhiteSpace($SearchQuery)) {
-            $exactCond = New-Object System.Windows.Automation.PropertyCondition(
-                [System.Windows.Automation.AutomationElement]::NameProperty,
-                $SearchQuery,
-                [System.Windows.Automation.PropertyConditionFlags]::IgnoreCase
-            )
-            $exactHits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $exactCond)
-            foreach ($el in $exactHits) {
-                try {
-                    if ($el.Current.IsOffscreen) { continue }
-                    $rect = $el.Current.BoundingRectangle
-                    if ($rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) { continue }
-                    $results += [PSCustomObject]@{
-                        name        = $el.Current.Name
-                        controlType = ($el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '')
-                        x           = [int]($rect.Left + ($rect.Width / 2))
-                        y           = [int]($rect.Top + ($rect.Height / 2))
-                        width       = [int]$rect.Width
-                        height      = [int]$rect.Height
-                    }
-                    if ($results.Count -ge $MaxItems) { return $results }
-                } catch { continue }
-            }
-        }
 
         # Fast bounded breadth-first walk so large Chromium/Electron trees never stall
         $interactiveTypes = @(
@@ -758,7 +746,7 @@ function Find-UIElements([string]$WindowTarget, [string]$SearchQuery, [int]$MaxI
         $queue = New-Object System.Collections.Generic.Queue[System.Windows.Automation.AutomationElement]
         $queue.Enqueue($root)
         $visited = 0
-        $perRootCap = if ($roots.Count -gt 1) { 120 } else { 350 }
+        $perRootCap = if ($roots.Count -gt 1) { 120 } else { 400 }
         while ($queue.Count -gt 0 -and $visited -lt $perRootCap -and $stopwatch.ElapsedMilliseconds -lt 1500) {
             $curr = $queue.Dequeue()
             $visited++
@@ -775,7 +763,7 @@ function Find-UIElements([string]$WindowTarget, [string]$SearchQuery, [int]$MaxI
                                 ($interactiveTypes -contains $ctype) -and
                                 (-not $rect.IsEmpty -and $rect.Width -gt 0 -and $rect.Height -gt 0)) {
                                 if ([string]::IsNullOrWhiteSpace($SearchQuery) -or ($name -like "*$SearchQuery*")) {
-                                    $results += [PSCustomObject]@{
+                                    $item = [PSCustomObject]@{
                                         name        = $name
                                         controlType = ($ctype -replace '^ControlType\.', '')
                                         x           = [int]($rect.Left + ($rect.Width / 2))
@@ -783,7 +771,14 @@ function Find-UIElements([string]$WindowTarget, [string]$SearchQuery, [int]$MaxI
                                         width       = [int]$rect.Width
                                         height      = [int]$rect.Height
                                     }
-                                    if ($results.Count -ge $MaxItems) { return $results }
+                                    if (-not [string]::IsNullOrWhiteSpace($SearchQuery) -and $name -ieq $SearchQuery) {
+                                        $exactMatches += $item
+                                    } else {
+                                        $results += $item
+                                    }
+                                    if (($exactMatches.Count + $results.Count) -ge $MaxItems) {
+                                        return @($exactMatches + $results) | Select-Object -First $MaxItems
+                                    }
                                 }
                             }
                         }
@@ -793,7 +788,7 @@ function Find-UIElements([string]$WindowTarget, [string]$SearchQuery, [int]$MaxI
             } catch { continue }
         }
     }
-    return $results
+    return @($exactMatches + $results) | Select-Object -First $MaxItems
 }
 
 function Await-WinRT($AsyncOp, [Type]$ResultType) {
@@ -1007,14 +1002,50 @@ function Invoke-VerifiedClick([string]$WindowTarget, [string]$SearchQuery, [bool
         }
     } catch { }
 
+    # 2.5 Capture lightweight before-click state (foreground hwnd + small patch hash)
+    $fgBefore = [MeuxeWin32]::GetForegroundWindow()
+    $patchBefore = ""
+    try {
+        $pb = New-Object System.Drawing.Bitmap(48, 48)
+        $pg = [System.Drawing.Graphics]::FromImage($pb)
+        $pg.CopyFromScreen([Math]::Max(0, $aimX - 24), [Math]::Max(0, $aimY - 24), 0, 0, (New-Object System.Drawing.Size(48, 48)))
+        $pg.Dispose()
+        $pms = New-Object System.IO.MemoryStream
+        $pb.Save($pms, [System.Drawing.Imaging.ImageFormat]::Png)
+        $pb.Dispose()
+        $patchBefore = [Convert]::ToBase64String($pms.ToArray())
+        $pms.Dispose()
+    } catch { }
+
     $res = Invoke-MouseAction "click" $aimX $aimY -1 -1 0
+    Start-Sleep -Milliseconds 140
+    $effectDetected = $false
+    try {
+        $fgAfter = [MeuxeWin32]::GetForegroundWindow()
+        if ($fgAfter -ne $fgBefore) {
+            $effectDetected = $true
+        } elseif (-not [string]::IsNullOrEmpty($patchBefore)) {
+            $pb2 = New-Object System.Drawing.Bitmap(48, 48)
+            $pg2 = [System.Drawing.Graphics]::FromImage($pb2)
+            $pg2.CopyFromScreen([Math]::Max(0, $aimX - 24), [Math]::Max(0, $aimY - 24), 0, 0, (New-Object System.Drawing.Size(48, 48)))
+            $pg2.Dispose()
+            $pms2 = New-Object System.IO.MemoryStream
+            $pb2.Save($pms2, [System.Drawing.Imaging.ImageFormat]::Png)
+            $pb2.Dispose()
+            $patchAfter = [Convert]::ToBase64String($pms2.ToArray())
+            $pms2.Dispose()
+            $effectDetected = ($patchAfter -ne $patchBefore)
+        }
+    } catch { }
+
     return [PSCustomObject]@{
-        clicked  = $el.name
-        type     = $el.controlType
-        x        = $aimX
-        y        = $aimY
-        adjusted = $adjusted
-        status   = $res.status
+        clicked        = $el.name
+        type           = $el.controlType
+        x              = $aimX
+        y              = $aimY
+        adjusted       = $adjusted
+        effectDetected = $effectDetected
+        status         = $res.status
     }
 }
 
@@ -2482,6 +2513,20 @@ if ($Daemon) {
                             $res = Invoke-DaemonPayload $j
                             Add-DaemonEvent "act" "command=$([string]$j.command) action=$([string]$j.action)"
                             $outText = ($res | Out-String).Trim()
+                            # 4.7 Append-only action audit log
+                            try {
+                                $auditDir = Join-Path $env:LOCALAPPDATA "Asuna"
+                                if (-not (Test-Path $auditDir)) { New-Item -ItemType Directory -Path $auditDir -Force | Out-Null }
+                                $auditPath = Join-Path $auditDir "action_audit.log"
+                                $auditEntry = ([PSCustomObject]@{
+                                    ts      = (Get-Date).ToString("o")
+                                    command = [string]$j.command
+                                    action  = [string]$j.action
+                                    target  = [string]$j.target
+                                    ok      = (-not $outText.Contains('"error"'))
+                                } | ConvertTo-Json -Compress)
+                                Add-Content -Path $auditPath -Value $auditEntry -Encoding UTF8 -ErrorAction SilentlyContinue
+                            } catch { }
                         }
                     } else {
                         $statusCode = 404

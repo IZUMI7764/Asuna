@@ -183,37 +183,49 @@ pub async fn run_skydive_plan(
     companion_home: &std::path::Path,
     goal: &DecomposedGoal,
 ) -> Result<(), String> {
-    use tokio::process::Command;
-
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let script_path = companion_home.join("tools").join("win-control.ps1");
-    if !script_path.exists() {
-        return Err("win-control.ps1 not found".into());
-    }
     let steps_json = serde_json::to_string(&goal.steps).map_err(|e| e.to_string())?;
 
-    let mut cmd = Command::new("powershell");
-    cmd.arg("-NoProfile")
-        .arg("-ExecutionPolicy")
-        .arg("Bypass")
-        .arg("-File")
-        .arg(&script_path)
-        .arg("skydive")
-        .arg("-StepsJson")
-        .arg(&steps_json)
-        .current_dir(companion_home)
-        .creation_flags(CREATE_NO_WINDOW);
+    // 3.1 Prefer warm HTTP daemon first; fall back to PowerShell if unreachable
+    let daemon_payload = serde_json::json!({
+        "command": "skydive",
+        "stepsJson": steps_json,
+    });
+    let stdout = match crate::acp::daemon_client::call_daemon_act(&daemon_payload).await {
+        Ok(body) => body.trim().to_string(),
+        Err(_) => {
+            use tokio::process::Command;
 
-    let timeout_secs = (20u64 + (goal.steps.len() as u64).saturating_mul(10)).min(180);
-    let out = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output())
-        .await
-        .map_err(|_| "skydive timed out".to_string())?
-        .map_err(|e| e.to_string())?;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let script_path = companion_home.join("tools").join("win-control.ps1");
+            if !script_path.exists() {
+                return Err("win-control.ps1 not found".into());
+            }
 
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let mut cmd = Command::new("powershell");
+            cmd.arg("-NoProfile")
+                .arg("-ExecutionPolicy")
+                .arg("Bypass")
+                .arg("-File")
+                .arg(&script_path)
+                .arg("skydive")
+                .arg("-StepsJson")
+                .arg(&steps_json)
+                .current_dir(companion_home)
+                .creation_flags(CREATE_NO_WINDOW);
+
+            let timeout_secs = (20u64 + (goal.steps.len() as u64).saturating_mul(10)).min(180);
+            let out = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output())
+                .await
+                .map_err(|_| "skydive timed out".to_string())?
+                .map_err(|e| e.to_string())?;
+
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+            }
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+    };
+
     if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&stdout) {
         let total = parsed["total"].as_u64().unwrap_or(0);
         let passed = parsed["passed"].as_u64().unwrap_or(0);

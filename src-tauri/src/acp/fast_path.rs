@@ -702,7 +702,84 @@ fn parse_fast_actions(raw: &str) -> Option<Vec<FastAction>> {
 }
 
 #[cfg(windows)]
+fn args_to_daemon_payload(args: &[String]) -> Option<serde_json::Value> {
+    let command = args.first()?.clone();
+    let mut map = serde_json::Map::new();
+    map.insert("command".into(), serde_json::Value::String(command));
+    let mut i = 1usize;
+    while i < args.len() {
+        let key = args[i].as_str();
+        match key {
+            "-PressEnter" => {
+                map.insert("pressEnter".into(), serde_json::Value::Bool(true));
+                i += 1;
+                continue;
+            }
+            "-DryRun" => {
+                map.insert("dryRun".into(), serde_json::Value::Bool(true));
+                i += 1;
+                continue;
+            }
+            "-Action" | "-Target" | "-Position" | "-Query" | "-Path" | "-Source" | "-Keys"
+            | "-Text" | "-StepsJson" | "-Service" | "-Mode" => {
+                if let Some(val) = args.get(i + 1) {
+                    let field = match key {
+                        "-Action" => "action",
+                        "-Target" => "target",
+                        "-Position" => "position",
+                        "-Query" => "query",
+                        "-Path" => "path",
+                        "-Source" => "source",
+                        "-Keys" => "keys",
+                        "-Text" => "text",
+                        "-StepsJson" => "stepsJson",
+                        "-Service" => "service",
+                        "-Mode" => "mode",
+                        _ => unreachable!(),
+                    };
+                    map.insert(field.into(), serde_json::Value::String(val.clone()));
+                }
+                i += 2;
+                continue;
+            }
+            "-Amount" | "-X" | "-Y" | "-ToX" | "-ToY" | "-Limit" => {
+                if let Some(val) = args.get(i + 1) {
+                    if let Ok(n) = val.parse::<i64>() {
+                        let field = match key {
+                            "-Amount" => "amount",
+                            "-X" => "x",
+                            "-Y" => "y",
+                            "-ToX" => "toX",
+                            "-ToY" => "toY",
+                            "-Limit" => "limit",
+                            _ => unreachable!(),
+                        };
+                        map.insert(field.into(), serde_json::Value::Number(n.into()));
+                    }
+                }
+                i += 2;
+                continue;
+            }
+            _ => i += 1,
+        }
+    }
+    Some(serde_json::Value::Object(map))
+}
+
+#[cfg(windows)]
 async fn execute_ps_command(companion_home: &Path, args: &[String]) -> Result<(), String> {
+    // 3.1 Prefer warm HTTP daemon (~20-100ms) with JSON error check, fallback to PowerShell
+    if let Some(payload) = args_to_daemon_payload(args) {
+        if let Ok(body) = crate::acp::daemon_client::call_daemon_act(&payload).await {
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&body) {
+                if let Some(err) = parsed["error"].as_str().filter(|s| !s.trim().is_empty()) {
+                    return Err(err.to_string());
+                }
+            }
+            return Ok(());
+        }
+    }
+
     use tokio::process::Command;
 
     const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -729,6 +806,12 @@ async fn execute_ps_command(companion_home: &Path, args: &[String]) -> Result<()
         .map_err(|e| e.to_string())?;
 
     if output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&stdout) {
+            if let Some(err) = parsed["error"].as_str().filter(|s| !s.trim().is_empty()) {
+                return Err(err.to_string());
+            }
+        }
         Ok(())
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
