@@ -15,6 +15,7 @@ pub mod mischief;
 mod models;
 pub mod proactive;
 pub(crate) mod run;
+pub mod soul_engine;
 mod tools;
 
 pub use manager::{invalidate_acp, invalidate_acp_if_agent_changed, AcpConnectionManager};

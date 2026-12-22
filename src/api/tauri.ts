@@ -452,3 +452,42 @@ export async function contextClipboardSafe() {
 export async function contextScheduleImportIcs(icsText: string) {
   return invoke<number>("context_schedule_import_ics", { icsText });
 }
+
+// Phase 12 Soul Engine (opinions, daily mood seed, disagreement budget, encrypted vault, milestones, snapshot, privacy lock)
+export async function soulGetStatus() {
+  return invoke<Record<string, unknown>>("soul_get_status");
+}
+
+export async function soulSetOpinion(topic: string, stance: string, reason: string) {
+  return invoke("soul_set_opinion", { topic, stance, reason });
+}
+
+export async function soulPrivacyLock(locked: boolean) {
+  return invoke<boolean>("soul_privacy_lock", { locked });
+}
+
+export async function soulVaultList(currentCloseness: number) {
+  return invoke<Array<{ id: string; title: string; required_closeness: number; unlocked: boolean; content: string }>>(
+    "soul_vault_list",
+    { currentCloseness },
+  );
+}
+
+export async function soulVaultAdd(title: string, content: string, requiredCloseness: number) {
+  return invoke("soul_vault_add", { title, content, requiredCloseness });
+}
+
+export async function soulMilestones(currentCloseness: number) {
+  return invoke<Array<{ level: number; title: string; unlocked: boolean; reward: string }>>(
+    "soul_milestones",
+    { currentCloseness },
+  );
+}
+
+export async function soulSaveSnapshot(mood: string, expression: string, lastNote: string) {
+  return invoke("soul_save_snapshot", { mood, expression, lastNote });
+}
+
+export async function soulEnsureDaemon() {
+  return invoke<boolean>("soul_ensure_daemon");
+}
