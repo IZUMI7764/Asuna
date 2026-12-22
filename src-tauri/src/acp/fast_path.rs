@@ -884,6 +884,16 @@ async fn try_instant_builtin_reply(user_message: &str, data_dir: &Path) -> Optio
         return Some(("neutral".into(), msg));
     }
 
+    // 5. Instant DeskDive-style physical takeover / emergency stop & resume
+    if lower == "emergency stop" || lower == "hands off" || lower == "pause control" {
+        let _ = crate::acp::native_desktop::desktop_emergency_stop();
+        return Some(("neutral".into(), "Paused desktop control immediately — hands off!".into()));
+    }
+    if lower == "resume control" || lower == "resume automation" || lower == "take back over" {
+        let _ = crate::acp::native_desktop::desktop_takeover_reset();
+        return Some(("happy".into(), "Resumed desktop control — ready whenever you are!".into()));
+    }
+
     None
 }
 
