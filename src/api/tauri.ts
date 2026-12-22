@@ -725,6 +725,12 @@ export async function momentsSurpriseReveal(id: string) {
 }
 
 // Phase 18 Assistant & Silent Guard (handoff summary, reminders, guard mode, recap, quiet alarm/timer)
+export async function assistGetStatus() {
+  return invoke<{ guard_enabled: boolean; reminders: unknown[]; timers: unknown[] }>(
+    "assist_get_status",
+  );
+}
+
 export async function assistHandoffSummary(beforeText: string, afterText: string) {
   return invoke<string>("assist_handoff_summary", { beforeText, afterText });
 }

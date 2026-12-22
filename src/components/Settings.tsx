@@ -53,7 +53,7 @@ import {
 } from "./ui";
 import type { AppConfig, Voice } from "../types";
 
-type SettingsPage = "profile" | "llm" | "tts" | "privacy" | "updates" | "expressions" | "memory" | "avatar";
+type SettingsPage = "features" | "profile" | "llm" | "tts" | "privacy" | "updates" | "expressions" | "memory" | "avatar";
 
 const SETTINGS_TTS_PRESETS: Record<string, { name: string; needs_key: boolean; hint?: string }> = {
   tiktok: TTS_PRESETS_UI.tiktok,
@@ -63,6 +63,10 @@ const SETTINGS_TTS_PRESETS: Record<string, { name: string; needs_key: boolean; h
 };
 
 const PAGE_META: Record<SettingsPage, { title: string; description: string }> = {
+  features: {
+    title: "Asuna Features",
+    description: "Toggle tray-first launch, auto-start, wake-word, quiet modes, privacy lock, and wardrobe styling.",
+  },
   llm: {
     title: "Agent",
     description: "Your companion thinks with an assistant already on your computer. Asuna adds their personality, memory, voice, and face.",
@@ -100,6 +104,7 @@ const PAGE_META: Record<SettingsPage, { title: string; description: string }> = 
 type NavItem = { id: SettingsPage; label: string; icon: (props: { className?: string }) => JSX.Element };
 
 const COMPANION_NAV: NavItem[] = [
+  { id: "features", label: "Features", icon: SparkIcon },
   { id: "llm", label: "Agent", icon: SparkIcon },
   { id: "tts", label: "Voice", icon: SpeakerIcon },
   { id: "avatar", label: "Avatar on screen", icon: FrameIcon },
@@ -381,6 +386,8 @@ export function Settings({
   const meta = PAGE_META[page];
 
   const renderPageContent = () => {
+    if (page === "features") return <CompanionControlsSection />;
+
     if (page === "updates") return <UpdatesSection />;
 
     if (page === "avatar") {
@@ -571,8 +578,6 @@ export function Settings({
               </div>
             </Surface>
           </div>
-
-          <CompanionControlsSection />
 
           <div className="pt-4">
             <SectionTitle>Keyboard shortcuts</SectionTitle>

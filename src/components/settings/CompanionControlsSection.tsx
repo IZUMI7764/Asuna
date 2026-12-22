@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
 import {
+  assistGetStatus,
   assistSetGuardMode,
   bodyGetWardrobe,
   bodySetOutfit,
   heartGetStatus,
   heartSetCareMode,
   heartSetSharedSilence,
+  momentsEndWatch,
   momentsGetStatus,
   momentsSetFocusBuddy,
+  momentsStartWatch,
   presenceGetConfig,
   presenceSetAutostart,
   presenceSetHotkey,
@@ -16,9 +19,11 @@ import {
   presenceSetWakeNames,
   soulGetStatus,
   soulPrivacyLock,
+  voiceIdentityGet,
+  voiceIdentitySet,
 } from "../../api/tauri";
 import type { OutfitPreset, PresenceConfig } from "../../api/tauri";
-import { Button, Field, Input, SectionTitle, Surface } from "../ui";
+import { Button, Field, Input, Notice, SectionTitle, Surface } from "../ui";
 
 function ToggleRow({
   title,
@@ -31,7 +36,7 @@ function ToggleRow({
   description: string;
   checked: boolean;
   disabled?: boolean;
-  onToggle: (next: boolean) => void;
+  onToggle: (next: boolean) => void | Promise<void>;
 }) {
   return (
     <div className="flex items-center justify-between gap-4 py-2.5">
@@ -44,7 +49,7 @@ function ToggleRow({
         role="switch"
         aria-checked={checked}
         disabled={disabled}
-        onClick={() => onToggle(!checked)}
+        onClick={() => void onToggle(!checked)}
         className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
           checked ? "bg-accent-500" : "bg-surface-3"
         } ${disabled ? "opacity-50" : ""}`}
@@ -69,15 +74,19 @@ export function CompanionControlsSection() {
   });
   const [wakeInput, setWakeInput] = useState("asuna, hey asuna");
   const [hotkeyInput, setHotkeyInput] = useState("Alt+Shift+A");
+  const [voiceIdentity, setVoiceIdentity] = useState<Record<string, unknown>>({});
+  const [wakeAckEnabled, setWakeAckEnabled] = useState(true);
   const [privacyLocked, setPrivacyLocked] = useState(false);
   const [sharedSilence, setSharedSilence] = useState(false);
   const [careMode, setCareMode] = useState(false);
   const [guardMode, setGuardMode] = useState(true);
   const [focusBuddy, setFocusBuddy] = useState(false);
+  const [watchAlong, setWatchAlong] = useState(false);
   const [outfits, setOutfits] = useState<OutfitPreset[]>([]);
   const [activeOutfitId, setActiveOutfitId] = useState("casual_day");
   const [autoOutfit, setAutoOutfit] = useState(true);
   const [savingMsg, setSavingMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     presenceGetConfig()
@@ -85,6 +94,15 @@ export function CompanionControlsSection() {
         setPresence(cfg);
         setWakeInput((cfg.wake_names || []).join(", "));
         setHotkeyInput(cfg.global_hotkey || "Alt+Shift+A");
+      })
+      .catch(() => {});
+    voiceIdentityGet()
+      .then((v) => {
+        const idObj = (v.identity ?? {}) as Record<string, unknown>;
+        setVoiceIdentity(idObj);
+        if (typeof idObj.wake_ack_enabled === "boolean") {
+          setWakeAckEnabled(idObj.wake_ack_enabled);
+        }
       })
       .catch(() => {});
     soulGetStatus()
@@ -96,8 +114,15 @@ export function CompanionControlsSection() {
         setCareMode(Boolean(h.care_mode));
       })
       .catch(() => {});
+    assistGetStatus()
+      .then((a) => setGuardMode(Boolean(a.guard_enabled)))
+      .catch(() => {});
     momentsGetStatus()
-      .then((m) => setFocusBuddy(Boolean(m.focus_buddy_active)))
+      .then((m) => {
+        setFocusBuddy(Boolean(m.focus_buddy_active));
+        const activeWatch = m.active_watch as { active?: boolean } | null | undefined;
+        setWatchAlong(Boolean(activeWatch?.active));
+      })
       .catch(() => {});
     bodyGetWardrobe()
       .then((w) => {
@@ -109,44 +134,71 @@ export function CompanionControlsSection() {
   }, []);
 
   const flash = (msg: string) => {
+    setErrorMsg(null);
     setSavingMsg(msg);
-    window.setTimeout(() => setSavingMsg(null), 2000);
+    window.setTimeout(() => setSavingMsg(null), 2200);
+  };
+
+  const runToggle = async (fn: () => Promise<void>, okMsg: string) => {
+    try {
+      setErrorMsg(null);
+      await fn();
+      flash(okMsg);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
   };
 
   return (
-    <div className="space-y-6 pt-4">
+    <div className="space-y-6">
+      {errorMsg && <Notice tone="danger">{errorMsg}</Notice>}
+      {savingMsg && <Notice tone="neutral">{savingMsg}</Notice>}
+
       <div>
-        <SectionTitle>Presence &amp; wake-word</SectionTitle>
+        <SectionTitle>Presence, startup &amp; wake-word</SectionTitle>
         <Surface tone="raised" elevation="soft" className="divide-y divide-line/60 p-4">
           <ToggleRow
             title="Tray-first living"
-            description="Start silently in the system tray with the overlay hidden."
+            description="Start silently in the system tray with the window hidden until summoned."
             checked={presence.tray_first}
-            onToggle={async (next) => {
-              const cfg = await presenceSetTrayFirst(next);
-              setPresence(cfg);
-              flash("Saved tray-first setting");
-            }}
+            onToggle={(next) =>
+              runToggle(async () => {
+                setPresence(await presenceSetTrayFirst(next));
+              }, next ? "Tray-first enabled" : "Tray-first disabled")
+            }
           />
           <ToggleRow
             title="Summon anywhere overlay"
-            description="Allow floating avatar over any app or game without stealing focus."
+            description="Float Asuna over any app or game without stealing focus."
             checked={presence.overlay_enabled}
-            onToggle={async (next) => {
-              const cfg = await presenceSetOverlayEnabled(next);
-              setPresence(cfg);
-              flash("Saved overlay setting");
-            }}
+            onToggle={(next) =>
+              runToggle(async () => {
+                setPresence(await presenceSetOverlayEnabled(next));
+              }, next ? "Overlay summon enabled" : "Overlay summon disabled")
+            }
           />
           <ToggleRow
             title="Auto-start on Windows login"
-            description="Quietly launch Asuna in the tray when Windows starts."
+            description="Registers Asuna (--tray) in Windows Startup Apps / Task Manager."
             checked={presence.auto_start}
-            onToggle={async (next) => {
-              const cfg = await presenceSetAutostart(next);
-              setPresence(cfg);
-              flash("Saved auto-start setting");
-            }}
+            onToggle={(next) =>
+              runToggle(async () => {
+                setPresence(await presenceSetAutostart(next));
+              }, next ? "Added to Windows Startup Apps" : "Removed from Windows Startup Apps")
+            }
+          />
+          <ToggleRow
+            title="Wake-word spoken ack (&ldquo;Yes?&rdquo;)"
+            description="Answer softly in her voice right when called before the window opens."
+            checked={wakeAckEnabled}
+            onToggle={(next) =>
+              runToggle(async () => {
+                const updated = { ...voiceIdentity, wake_ack_enabled: next };
+                await voiceIdentitySet(updated);
+                setVoiceIdentity(updated);
+                setWakeAckEnabled(next);
+              }, next ? "Wake ack enabled" : "Wake ack disabled")
+            }
           />
           <div className="space-y-3 pt-3">
             <Field label="Global summon hotkey" hint="Default: Alt+Shift+A">
@@ -158,11 +210,11 @@ export function CompanionControlsSection() {
                 />
                 <Button
                   variant="secondary"
-                  onClick={async () => {
-                    const cfg = await presenceSetHotkey(hotkeyInput.trim());
-                    setPresence(cfg);
-                    flash("Hotkey updated");
-                  }}
+                  onClick={() =>
+                    void runToggle(async () => {
+                      setPresence(await presenceSetHotkey(hotkeyInput.trim()));
+                    }, "Global hotkey updated")
+                  }
                 >
                   Save
                 </Button>
@@ -177,15 +229,15 @@ export function CompanionControlsSection() {
                 />
                 <Button
                   variant="secondary"
-                  onClick={async () => {
-                    const names = wakeInput
-                      .split(",")
-                      .map((s) => s.trim())
-                      .filter(Boolean);
-                    const cfg = await presenceSetWakeNames(names);
-                    setPresence(cfg);
-                    flash("Wake names updated");
-                  }}
+                  onClick={() =>
+                    void runToggle(async () => {
+                      const names = wakeInput
+                        .split(",")
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                      setPresence(await presenceSetWakeNames(names));
+                    }, "Wake-word nicknames updated")
+                  }
                 >
                   Save
                 </Button>
@@ -202,51 +254,66 @@ export function CompanionControlsSection() {
             title="Privacy lock"
             description="Hide memories, journal &amp; vault notes and pause proactive check-ins."
             checked={privacyLocked}
-            onToggle={async (next) => {
-              const res = await soulPrivacyLock(next);
-              setPrivacyLocked(res);
-              flash(res ? "Privacy lock enabled" : "Privacy lock disabled");
-            }}
+            onToggle={(next) =>
+              runToggle(async () => {
+                setPrivacyLocked(await soulPrivacyLock(next));
+              }, next ? "Privacy lock enabled" : "Privacy lock disabled")
+            }
           />
           <ToggleRow
             title="Shared silence"
             description="Stay calmly present without speaking until you speak first."
             checked={sharedSilence}
-            onToggle={async (next) => {
-              const res = await heartSetSharedSilence(next);
-              setSharedSilence(res);
-              flash(res ? "Shared silence on" : "Shared silence off");
-            }}
+            onToggle={(next) =>
+              runToggle(async () => {
+                setSharedSilence(await heartSetSharedSilence(next));
+              }, next ? "Shared silence enabled" : "Shared silence disabled")
+            }
           />
           <ToggleRow
             title="Care mode"
             description="Softer tone, practical offers, and no teasing until you feel better."
             checked={careMode}
-            onToggle={async (next) => {
-              const res = await heartSetCareMode(next, next ? "enabled in settings" : undefined);
-              setCareMode(res);
-              flash(res ? "Care mode on" : "Care mode off");
-            }}
+            onToggle={(next) =>
+              runToggle(async () => {
+                setCareMode(await heartSetCareMode(next, next ? "enabled in settings" : undefined));
+              }, next ? "Care mode enabled" : "Care mode disabled")
+            }
           />
           <ToggleRow
             title="Silent guard mode"
             description="Quietly notice errors or failed builds on screen without interrupting."
             checked={guardMode}
-            onToggle={async (next) => {
-              const res = await assistSetGuardMode(next);
-              setGuardMode(res);
-              flash(res ? "Silent guard on" : "Silent guard off");
-            }}
+            onToggle={(next) =>
+              runToggle(async () => {
+                setGuardMode(await assistSetGuardMode(next));
+              }, next ? "Silent guard enabled" : "Silent guard disabled")
+            }
           />
           <ToggleRow
             title="Co-working focus buddy"
             description="Quiet working-together presence with minimal interruptions."
             checked={focusBuddy}
-            onToggle={async (next) => {
-              const res = await momentsSetFocusBuddy(next);
-              setFocusBuddy(res);
-              flash(res ? "Focus buddy on" : "Focus buddy off");
-            }}
+            onToggle={(next) =>
+              runToggle(async () => {
+                setFocusBuddy(await momentsSetFocusBuddy(next));
+              }, next ? "Focus buddy enabled" : "Focus buddy disabled")
+            }
+          />
+          <ToggleRow
+            title="Watch-along mode"
+            description="Keep Asuna quiet during a show or movie and react only when talked to."
+            checked={watchAlong}
+            onToggle={(next) =>
+              runToggle(async () => {
+                if (next) {
+                  await momentsStartWatch("Current watch session");
+                } else {
+                  await momentsEndWatch();
+                }
+                setWatchAlong(next);
+              }, next ? "Watch-along enabled" : "Watch-along ended")
+            }
           />
         </Surface>
       </div>
@@ -259,12 +326,13 @@ export function CompanionControlsSection() {
               title="Auto time-of-day outfit"
               description="Switch Asuna's look automatically between day, gaming evening, and night."
               checked={autoOutfit}
-              onToggle={async (next) => {
-                setAutoOutfit(next);
-                const active = await bodySetOutfit(activeOutfitId, next);
-                setActiveOutfitId(active.id);
-                flash(next ? "Auto outfit enabled" : "Manual outfit mode");
-              }}
+              onToggle={(next) =>
+                runToggle(async () => {
+                  const active = await bodySetOutfit(activeOutfitId, next);
+                  setAutoOutfit(next);
+                  setActiveOutfitId(active.id);
+                }, next ? "Auto outfit enabled" : "Manual outfit mode")
+              }
             />
             <div className="flex flex-wrap gap-2">
               {outfits.map((o) => {
@@ -273,12 +341,13 @@ export function CompanionControlsSection() {
                   <button
                     key={o.id}
                     type="button"
-                    onClick={async () => {
-                      const active = await bodySetOutfit(o.id, false);
-                      setAutoOutfit(false);
-                      setActiveOutfitId(active.id);
-                      flash(`Switched to ${active.name}`);
-                    }}
+                    onClick={() =>
+                      void runToggle(async () => {
+                        const active = await bodySetOutfit(o.id, false);
+                        setAutoOutfit(false);
+                        setActiveOutfitId(active.id);
+                      }, `Switched to ${o.name}`)
+                    }
                     className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                       selected
                         ? "border-accent-500 bg-accent-500/15 text-accent-600"
@@ -293,8 +362,6 @@ export function CompanionControlsSection() {
           </Surface>
         </div>
       )}
-
-      {savingMsg && <p className="text-xs font-medium text-accent-600">{savingMsg}</p>}
     </div>
   );
 }

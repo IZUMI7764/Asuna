@@ -398,6 +398,7 @@ pub fn run() {
             acp::moments_engine::moments_scrapbook_add,
             acp::moments_engine::moments_surprise_plan,
             acp::moments_engine::moments_surprise_reveal,
+            acp::assist_engine::assist_get_status,
             acp::assist_engine::assist_handoff_summary,
             acp::assist_engine::assist_add_reminder,
             acp::assist_engine::assist_ack_reminder,

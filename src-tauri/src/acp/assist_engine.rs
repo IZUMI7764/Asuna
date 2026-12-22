@@ -149,6 +149,11 @@ pub fn start_assist_monitor(app: AppHandle, data_dir: PathBuf) {
 
 // ---------- Tauri Commands ----------
 
+#[tauri::command]
+pub fn assist_get_status(state: State<'_, Arc<AppState>>) -> Result<AssistStore, String> {
+    Ok(load_assist(&state.data_dir))
+}
+
 /// 18.1 Plain one-line task handoff summary comparing before/after text.
 #[tauri::command]
 pub fn assist_handoff_summary(before_text: String, after_text: String) -> Result<String, String> {
