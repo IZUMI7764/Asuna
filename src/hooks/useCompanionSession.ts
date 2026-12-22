@@ -90,10 +90,25 @@ export function useCompanionSession({ selectedCharId, expressionsConfigured, age
     });
   }, [setOnExpressionChange, setCurrentExpression]);
 
-  // Wire chat sentence events to audio queue
+  // Wire chat sentence events to audio queue with reactive micro-expressions (4.3 & 4.4)
   useEffect(() => {
     setOnSentence((payload) => {
-      addSentence(payload.request_id, payload);
+      const lower = payload.text.toLowerCase();
+      let expr = payload.expression;
+      if (!expr || expr === "neutral") {
+        if (lower.includes("blush") || lower.includes("cute") || lower.includes("sweet") || lower.includes("love")) {
+          expr = "blush";
+        } else if (lower.includes("heh") || lower.includes("smirk") || lower.includes("teas")) {
+          expr = "smirk";
+        } else if (lower.includes("done!") || lower.includes("opened") || lower.includes("launched") || lower.includes("sent ")) {
+          expr = "happy";
+        } else if (lower.includes("izumi")) {
+          expr = "happy";
+        } else if (lower.includes("sleep") || lower.includes("yawn") || lower.includes("tired")) {
+          expr = "sleepy";
+        }
+      }
+      addSentence(payload.request_id, { ...payload, expression: expr });
     });
     setOnAudio((payload) => {
       addAudio(

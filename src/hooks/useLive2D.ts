@@ -41,6 +41,43 @@ const DEFAULT_PARAMS = {
   bodyAngleX: "ParamBodyAngleX",
 };
 
+type ExpressionParamTargets = {
+  angleX?: number;
+  angleY?: number;
+  angleZ?: number;
+  eyeOpen?: number;
+  mouthForm?: number;
+  cheek?: number;
+  browY?: number;
+};
+
+const LIVE2D_EXPRESSION_PARAMS: Record<string, ExpressionParamTargets> = {
+  neutral:     { angleX: 0, angleY: 0, angleZ: 0, eyeOpen: 1.0, mouthForm: 0.0, cheek: 0.0, browY: 0.0 },
+  happy:       { angleX: 2, angleY: 3, angleZ: 2, eyeOpen: 0.92, mouthForm: 0.85, cheek: 0.35, browY: 0.25 },
+  excited:     { angleX: 0, angleY: 5, angleZ: 4, eyeOpen: 1.0, mouthForm: 1.0, cheek: 0.5, browY: 0.4 },
+  blush:       { angleX: -4, angleY: -2, angleZ: 3, eyeOpen: 0.85, mouthForm: 0.35, cheek: 1.0, browY: -0.1 },
+  embarrassed: { angleX: -6, angleY: -4, angleZ: -3, eyeOpen: 0.72, mouthForm: -0.15, cheek: 1.0, browY: -0.25 },
+  shy:         { angleX: -5, angleY: -3, angleZ: 3, eyeOpen: 0.78, mouthForm: 0.2, cheek: 0.85, browY: -0.15 },
+  smirk:       { angleX: 4, angleY: 1, angleZ: -3, eyeOpen: 0.78, mouthForm: 0.65, cheek: 0.1, browY: 0.15 },
+  sleepy:      { angleX: 0, angleY: -5, angleZ: 5, eyeOpen: 0.22, mouthForm: -0.1, cheek: 0.05, browY: -0.2 },
+  sleeping:    { angleX: 0, angleY: -8, angleZ: 7, eyeOpen: 0.0, mouthForm: 0.0, cheek: 0.1, browY: -0.25 },
+  sleep:       { angleX: 0, angleY: -8, angleZ: 7, eyeOpen: 0.0, mouthForm: 0.0, cheek: 0.1, browY: -0.25 },
+  angry:       { angleX: 0, angleY: -2, angleZ: -2, eyeOpen: 0.85, mouthForm: -0.7, cheek: 0.25, browY: -0.6 },
+  sad:         { angleX: 0, angleY: -6, angleZ: 3, eyeOpen: 0.65, mouthForm: -0.6, cheek: 0.0, browY: -0.45 },
+  surprised:   { angleX: 0, angleY: 4, angleZ: 0, eyeOpen: 1.0, mouthForm: -0.2, cheek: 0.2, browY: 0.55 },
+  thinking:    { angleX: 5, angleY: 3, angleZ: 4, eyeOpen: 0.85, mouthForm: -0.1, cheek: 0.0, browY: 0.1 },
+  curious:     { angleX: 4, angleY: 2, angleZ: 6, eyeOpen: 0.95, mouthForm: 0.2, cheek: 0.05, browY: 0.2 },
+};
+
+function resolveExpressionParamTargets(expressionName: string): ExpressionParamTargets {
+  const lower = expressionName.toLowerCase();
+  if (LIVE2D_EXPRESSION_PARAMS[lower]) return LIVE2D_EXPRESSION_PARAMS[lower];
+  for (const [key, val] of Object.entries(LIVE2D_EXPRESSION_PARAMS)) {
+    if (lower.includes(key)) return val;
+  }
+  return LIVE2D_EXPRESSION_PARAMS.neutral;
+}
+
 export interface DebugInfo {
   modelLoaded: boolean;
   currentEmotion: string;
@@ -97,6 +134,17 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
   const lastToggleRef = useRef(0);
   const breathPhaseRef = useRef(0);
   const breathSpeedRef = useRef(0.03); // Adjustable per emotion
+  const exprTargetRef = useRef<ExpressionParamTargets>(LIVE2D_EXPRESSION_PARAMS.neutral);
+  const exprCurrentRef = useRef({
+    angleX: 0,
+    angleY: 0,
+    angleZ: 0,
+    eyeOpen: 1.0,
+    mouthForm: 0.0,
+    cheek: 0.0,
+    browY: 0.0,
+  });
+  const isSleepingRef = useRef(false);
   const audioLevelsGetterRef = useRef<(() => AudioLevels) | null>(null);
   const typingReactionRef = useRef<(() => void) | null>(null);
   const mouseCleanupRef = useRef<(() => void) | null>(null);
@@ -324,14 +372,51 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
         coreModel.addParameterValueById("ParamEyeBallY", saccadeY);
       } catch {}
 
-      // --- Random blinking with occasional double blinks ---
-      const blinkClose = blinkScheduler.update(now);
-      if (blinkClose > 0) {
-        const eyeOpen = 1 - blinkClose;
+      // --- Smooth Live2D mood/expression parameter bridge (4.1 & 4.2) ---
+      const tgt = exprTargetRef.current;
+      const cur = exprCurrentRef.current;
+      cur.angleX = lerp(cur.angleX, tgt.angleX ?? 0, 0.06);
+      cur.angleY = lerp(cur.angleY, tgt.angleY ?? 0, 0.06);
+      cur.angleZ = lerp(cur.angleZ, tgt.angleZ ?? 0, 0.06);
+      cur.eyeOpen = lerp(cur.eyeOpen, tgt.eyeOpen ?? 1.0, 0.08);
+      cur.mouthForm = lerp(cur.mouthForm, tgt.mouthForm ?? 0.0, 0.08);
+      cur.cheek = lerp(cur.cheek, tgt.cheek ?? 0.0, 0.07);
+      cur.browY = lerp(cur.browY, tgt.browY ?? 0.0, 0.07);
+
+      try {
+        coreModel.setParameterValueById("ParamCheek", cur.cheek);
+      } catch {}
+      try {
+        if (!lipSyncActiveRef.current) {
+          coreModel.setParameterValueById(params.mouthForm, cur.mouthForm);
+        }
+      } catch {}
+      try {
+        coreModel.setParameterValueById("ParamBrowLY", cur.browY);
+        coreModel.setParameterValueById("ParamBrowRY", cur.browY);
+      } catch {}
+      try {
+        coreModel.addParameterValueById("ParamAngleX", cur.angleX);
+        coreModel.addParameterValueById("ParamAngleY", cur.angleY);
+        coreModel.addParameterValueById("ParamAngleZ", cur.angleZ);
+      } catch {}
+
+      // --- Random blinking with occasional double blinks (disabled when sleeping) ---
+      if (isSleepingRef.current) {
         try {
-          coreModel.setParameterValueById(params.eyeLeftOpen, eyeOpen);
-          coreModel.setParameterValueById(params.eyeRightOpen, eyeOpen);
+          coreModel.setParameterValueById(params.eyeLeftOpen, cur.eyeOpen);
+          coreModel.setParameterValueById(params.eyeRightOpen, cur.eyeOpen);
         } catch {}
+      } else {
+        const blinkClose = blinkScheduler.update(now);
+        const baseEye = Math.max(0.05, cur.eyeOpen);
+        const eyeOpen = blinkClose > 0 ? Math.max(0, baseEye * (1 - blinkClose)) : baseEye;
+        if (blinkClose > 0 || Math.abs(baseEye - 1.0) > 0.05) {
+          try {
+            coreModel.setParameterValueById(params.eyeLeftOpen, eyeOpen);
+            coreModel.setParameterValueById(params.eyeRightOpen, eyeOpen);
+          } catch {}
+        }
       }
 
       // --- Random idle motions (occasional pose shifts) ---
@@ -582,12 +667,17 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
     debugRef.current.currentEmotion = expressionName;
     debugRef.current.expressionId = expressionName;
 
-    // Adjust breathing speed based on emotion intensity
+    // Adjust breathing speed & Cubism parameter targets based on emotion intensity
     const fastEmotions = ["excited", "angry", "surprised", "生气"];
-    const slowEmotions = ["sad", "thinking", "伤心"];
+    const slowEmotions = ["sad", "thinking", "sleepy", "sleep", "sleeping", "伤心"];
     const name = expressionName.toLowerCase();
 
-    if (fastEmotions.some(e => name.includes(e))) {
+    isSleepingRef.current = name.includes("sleep");
+    exprTargetRef.current = resolveExpressionParamTargets(expressionName);
+
+    if (name.includes("sleep")) {
+      breathSpeedRef.current = 0.014; // Deep sleeping breath
+    } else if (fastEmotions.some(e => name.includes(e))) {
       breathSpeedRef.current = 0.06; // Fast breathing
     } else if (slowEmotions.some(e => name.includes(e))) {
       breathSpeedRef.current = 0.02; // Slow, deep breathing

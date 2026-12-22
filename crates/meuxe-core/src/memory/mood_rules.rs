@@ -45,7 +45,13 @@ fn apply_mood_decay(bond: &mut Bond, now: DateTime<Utc>) -> bool {
 
     let hours = elapsed.num_seconds() as f64 / 3600.0;
     let half_life_hours = if is_negative_mood(&bond.mood.name) {
-        48.0
+        if bond.mood.intensity >= 0.7 {
+            60.0 // Stronger grudges linger longer
+        } else {
+            48.0
+        }
+    } else if bond.closeness >= 0.65 {
+        20.0 // Soft-spot warmth lasts longer when close
     } else {
         12.0
     };
@@ -141,7 +147,12 @@ pub(super) fn apply_mood_note(mood: &mut Mood, note: &MoodNote, now: DateTime<Ut
         is_negative_mood(&mood.name) && mood.intensity > NO_FORGIVENESS_THRESHOLD;
 
     if current_negative && !proposed_negative {
-        mood.intensity = (mood.intensity - NO_FORGIVENESS_DROP).max(0.0);
+        let softness_bonus = if is_neutral_mood(&note.name) {
+            0.0
+        } else {
+            0.12 // Warm playful banter thaws grudges slightly faster
+        };
+        mood.intensity = (mood.intensity - (NO_FORGIVENESS_DROP + softness_bonus)).max(0.0);
         mood.since = now;
         if mood.intensity < MOOD_FADE_THRESHOLD {
             // Thawed all the way: this was addressed, so no "never got closure" thread.
