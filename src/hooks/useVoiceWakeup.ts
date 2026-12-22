@@ -8,9 +8,10 @@ import {
 import { whisperModelStatus } from "../api/whisper";
 
 const TARGET_SAMPLE_RATE = 16000;
-const WAKE_RMS_THRESHOLD = 0.007;
-const WAKE_SILENCE_MS = 650;
-const WAKE_MAX_UTTERANCE_MS = 3200;
+const WAKE_RMS_THRESHOLD = 0.024;
+const WAKE_SILENCE_MS = 700;
+const WAKE_MAX_UTTERANCE_MS = 2800;
+const WAKE_COOLDOWN_MS = 1400;
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -225,12 +226,14 @@ export function useVoiceWakeup({
         let speaking = false;
         let speechStartTime = 0;
         let lastLoudTime = 0;
+        let lastTranscribeAt = 0;
         let transcribing = false;
 
         const flushUtterance = async (chunks: Float32Array[], sampleRate: number) => {
           if (stopped || transcribing) return;
+          if (Date.now() - lastTranscribeAt < WAKE_COOLDOWN_MS) return;
           const total = chunks.reduce((acc, c) => acc + c.length, 0);
-          if (total < sampleRate * 0.25) return;
+          if (total < sampleRate * 0.45) return;
           const merged = new Float32Array(total);
           let off = 0;
           for (const c of chunks) {
@@ -240,6 +243,7 @@ export function useVoiceWakeup({
           const resampled = resampleTo16k(merged, sampleRate);
           const b64 = normalizeAndEncode(resampled);
           transcribing = true;
+          lastTranscribeAt = Date.now();
           try {
             const text = await transcribeVoiceLocal(b64);
             if (!stopped && text.trim()) {

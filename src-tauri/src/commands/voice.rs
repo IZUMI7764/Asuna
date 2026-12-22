@@ -104,7 +104,8 @@ fn whisper_transcribe_inner(ctx: &WhisperContext, pcm_samples: &[f32]) -> Result
         .map_err(|e| format!("whisper state: {e}"))?;
 
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-    params.set_n_threads(num_cpus());
+    // Cap Whisper to at most 2 CPU threads so background wake-word checks never pin CPU to 100%
+    params.set_n_threads(num_cpus().clamp(1, 2));
     params.set_language(Some("en"));
     params.set_print_special(false);
     params.set_print_progress(false);
