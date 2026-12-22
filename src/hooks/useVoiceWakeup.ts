@@ -1,5 +1,10 @@
 import { useEffect, useRef } from "react";
-import { presenceGetConfig, presenceWakeSummon, transcribeVoiceLocal } from "../api/tauri";
+import {
+  presenceGetConfig,
+  presenceWakeSummon,
+  transcribeVoiceLocal,
+  voiceIdentityAckPhrase,
+} from "../api/tauri";
 import { whisperModelStatus } from "../api/whisper";
 
 const TARGET_SAMPLE_RATE = 16000;
@@ -147,6 +152,18 @@ export function useVoiceWakeup({
       if (now - lastTriggerRef.current < 2500) return true;
       lastTriggerRef.current = now;
       const trailing = (match[1] ?? "").trim();
+      // 15.2 Instant spoken acknowledgment in Asuna's voice before the window opens
+      void voiceIdentityAckPhrase()
+        .then((phrase) => {
+          if (!phrase || typeof window === "undefined" || !("speechSynthesis" in window)) return;
+          const utter = new SpeechSynthesisUtterance(phrase);
+          utter.rate = 1.04;
+          utter.pitch = 1.08;
+          utter.volume = 0.9;
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(utter);
+        })
+        .catch(() => {});
       void presenceWakeSummon().catch(() => {});
       onWakeupRef.current(trailing || undefined);
       return true;

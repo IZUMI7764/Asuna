@@ -678,6 +678,11 @@ async fn run_chat_stream(
         persona_context.push_str("\n\n");
         persona_context.push_str(&heart_ctx);
     }
+    let voice_ctx = crate::acp::voice_identity::format_voice_context(&state.data_dir);
+    if !voice_ctx.is_empty() {
+        persona_context.push_str("\n\n");
+        persona_context.push_str(&voice_ctx);
+    }
     persona_context.push_str("\n\n## Memory notes (required)\n");
     persona_context.push_str(meuxe_core::memory::TURN_NOTES_INSTRUCTIONS);
 

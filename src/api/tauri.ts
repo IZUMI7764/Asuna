@@ -573,3 +573,50 @@ export async function presenceSetAutostart(enabled: boolean) {
 export async function presenceWakeSummon() {
   return invoke("presence_wake_summon");
 }
+
+// Phase 15 Voice Identity, Wake Ack, Speaker ID, Tone Sensing & User-Voice Drafting
+export async function voiceIdentityGet() {
+  return invoke<Record<string, unknown>>("voice_identity_get");
+}
+
+export async function voiceIdentitySet(identity: Record<string, unknown>) {
+  return invoke<Record<string, unknown>>("voice_identity_set", { identity });
+}
+
+export async function voiceIdentityAckPhrase() {
+  return invoke<string | null>("voice_identity_ack_phrase");
+}
+
+export async function voiceSpeakerEnroll(rms: number, zcr: number, pitchHz: number, label?: string) {
+  return invoke<Record<string, unknown>>("voice_speaker_enroll", {
+    label: label ?? null,
+    rms,
+    zcr,
+    pitchHz,
+  });
+}
+
+export async function voiceSpeakerVerify(rms: number, zcr: number, pitchHz: number) {
+  return invoke<{ enrolled: boolean; matched: boolean; confidence: number; label: string }>(
+    "voice_speaker_verify",
+    { rms, zcr, pitchHz },
+  );
+}
+
+export async function voiceToneAnalyze(rms: number, zcr: number, pitchHz: number, wpm: number) {
+  return invoke<{ tone: string; confidence: number; guidance: string; updated_at: number }>(
+    "voice_tone_analyze",
+    { rms, zcr, pitchHz, wpm },
+  );
+}
+
+export async function voiceStyleLearn(sample: string, defaultSignoff?: string) {
+  return invoke<Record<string, unknown>>("voice_style_learn", {
+    sample,
+    defaultSignoff: defaultSignoff ?? null,
+  });
+}
+
+export async function voiceDraftReply(recipientKind: string, incomingMessage: string, intent: string) {
+  return invoke<string>("voice_draft_reply", { recipientKind, incomingMessage, intent });
+}
