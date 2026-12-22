@@ -688,6 +688,11 @@ async fn run_chat_stream(
         persona_context.push_str("\n\n");
         persona_context.push_str(&body_ctx);
     }
+    let moments_ctx = crate::acp::moments_engine::format_moments_context(&state.data_dir);
+    if !moments_ctx.is_empty() {
+        persona_context.push_str("\n\n");
+        persona_context.push_str(&moments_ctx);
+    }
     persona_context.push_str("\n\n## Memory notes (required)\n");
     persona_context.push_str(meuxe_core::memory::TURN_NOTES_INSTRUCTIONS);
 

@@ -664,3 +664,62 @@ export async function bodyReactScreenEvent(kind: string, title: string) {
 export async function bodyTriggerGesture(gesture: "victory_cheer" | "glance_camera", reason?: string) {
   return invoke<BodyReactionEvent>("body_trigger_gesture", { gesture, reason: reason ?? null });
 }
+
+// Phase 17 Shared Moments & Rituals (watch-along, focus buddy, bedtime story, "Us" calendar, scrapbook, surprises)
+export async function momentsGetStatus() {
+  return invoke<Record<string, unknown>>("moments_get_status");
+}
+
+export async function momentsStartWatch(title: string) {
+  return invoke<Record<string, unknown>>("moments_start_watch", { title });
+}
+
+export async function momentsWatchReact(note: string) {
+  return invoke("moments_watch_react", { note });
+}
+
+export async function momentsEndWatch(summaryNote?: string) {
+  return invoke("moments_end_watch", { summaryNote: summaryNote ?? null });
+}
+
+export async function momentsSetFocusBuddy(active: boolean) {
+  return invoke<boolean>("moments_set_focus_buddy", { active });
+}
+
+export async function momentsTellStory() {
+  return invoke<{ title: string; story: string }>("moments_tell_story");
+}
+
+export async function momentsCalendarList() {
+  return invoke<Array<Record<string, unknown>>>("moments_calendar_list");
+}
+
+export async function momentsCalendarAdd(title: string, dateMmdd: string, kind: string, note: string) {
+  return invoke<Record<string, unknown>>("moments_calendar_add", { title, dateMmdd, kind, note });
+}
+
+export async function momentsScrapbookList() {
+  return invoke<Array<Record<string, unknown>>>("moments_scrapbook_list");
+}
+
+export async function momentsScrapbookAdd(
+  kind: string,
+  title: string,
+  caption: string,
+  imagePath?: string,
+) {
+  return invoke<Record<string, unknown>>("moments_scrapbook_add", {
+    kind,
+    title,
+    caption,
+    imagePath: imagePath ?? null,
+  });
+}
+
+export async function momentsSurprisePlan(kind?: "themed_day" | "chosen_song" | "note") {
+  return invoke<Record<string, unknown>>("moments_surprise_plan", { kind: kind ?? null });
+}
+
+export async function momentsSurpriseReveal(id: string) {
+  return invoke<Record<string, unknown> | null>("moments_surprise_reveal", { id });
+}

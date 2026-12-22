@@ -150,6 +150,7 @@ pub fn start_proactive_monitor(app: AppHandle, data_dir: PathBuf) {
                 if is_fullscreen_app_active()
                     || crate::acp::soul_engine::is_privacy_locked()
                     || crate::acp::heart_engine::is_shared_silence()
+                    || crate::acp::moments_engine::is_quiet_mode()
                 {
                     continue;
                 }
