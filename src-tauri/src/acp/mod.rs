@@ -7,6 +7,7 @@ pub mod auto_reply;
 pub mod banter_vault;
 pub mod fast_path;
 pub mod goal_engine;
+pub mod long_memory;
 mod manager;
 pub mod mischief;
 mod models;

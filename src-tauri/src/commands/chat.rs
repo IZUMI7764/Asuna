@@ -659,6 +659,11 @@ async fn run_chat_stream(
         persona_context.push_str("\n\n");
         persona_context.push_str(&banter_ctx);
     }
+    let long_mem_ctx = crate::acp::long_memory::format_long_memory_context(&state.data_dir, &message);
+    if !long_mem_ctx.is_empty() {
+        persona_context.push_str("\n\n");
+        persona_context.push_str(&long_mem_ctx);
+    }
     persona_context.push_str("\n\n## Memory notes (required)\n");
     persona_context.push_str(meuxe_core::memory::TURN_NOTES_INSTRUCTIONS);
 

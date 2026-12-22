@@ -391,3 +391,24 @@ export async function mischiefFakeAlert(customMessage?: string) {
     { customMessage: customMessage || null },
   );
 }
+
+// Long-Term Episodic, Entity, Firsts, Journal, Grudge, Boundary & Ritual Memory
+export async function longMemoryGet() {
+  return invoke<Record<string, unknown>>("long_memory_get");
+}
+
+export async function longMemoryWriteJournal(summary: string, mood: string) {
+  return invoke("long_memory_write_journal", { summary, mood });
+}
+
+export async function longMemoryAddFirst(category: string, description: string) {
+  return invoke("long_memory_add_first", { category, description });
+}
+
+export async function longMemoryAddBoundary(kind: "dislike" | "avoid" | "style", text: string) {
+  return invoke("long_memory_add_boundary", { kind, text });
+}
+
+export async function longMemoryCompleteRitual(id: string) {
+  return invoke<boolean>("long_memory_complete_ritual", { id });
+}
