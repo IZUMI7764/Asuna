@@ -18,11 +18,33 @@ fn uploads_dir(data_dir: &std::path::Path) -> PathBuf {
     data_dir.join("uploads")
 }
 
-async fn try_pollinations(client: &reqwest::Client, prompt: &str) -> Result<(Vec<u8>, String), String> {
+/// Trim verbose prompts so Pollinations' free tier accepts them cleanly (no `model=` param).
+fn shorten_prompt(prompt: &str, max_chars: usize) -> String {
+    let cleaned = prompt
+        .split(',')
+        .map(str::trim)
+        .filter(|seg| {
+            let l = seg.to_lowercase();
+            !l.is_empty() && !l.starts_with("not ") && !l.starts_with("no ")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let base = if cleaned.is_empty() {
+        prompt.trim()
+    } else {
+        cleaned.as_str()
+    };
+    base.chars().take(max_chars).collect::<String>().trim().to_string()
+}
+
+async fn fetch_pollinations_once(
+    client: &reqwest::Client,
+    prompt: &str,
+) -> Result<(Vec<u8>, String), String> {
     let encoded = percent_encoding::utf8_percent_encode(prompt, percent_encoding::NON_ALPHANUMERIC)
         .to_string();
     let url = format!(
-        "https://image.pollinations.ai/prompt/{encoded}?nologo=true&width=512&height=512"
+        "https://image.pollinations.ai/prompt/{encoded}?width=512&height=512&nologo=true"
     );
     let resp = client
         .get(&url)
@@ -53,18 +75,73 @@ async fn try_pollinations(client: &reqwest::Client, prompt: &str) -> Result<(Vec
     Ok((bytes, content_type))
 }
 
+async fn try_pollinations(client: &reqwest::Client, prompt: &str) -> Result<(Vec<u8>, String), String> {
+    let short = shorten_prompt(prompt, 160);
+    match fetch_pollinations_once(client, &short).await {
+        Ok(res) => Ok(res),
+        Err(_) => {
+            // Retry with a very concise prompt (free tier often accepts shorter prompts immediately)
+            let ultra_short = shorten_prompt(prompt, 80);
+            fetch_pollinations_once(client, &ultra_short).await
+        }
+    }
+}
+
+/// Pick the fastest active AI Horde model (preferring anime-friendly models like MeinaMix).
+async fn pick_fast_horde_models(client: &reqwest::Client) -> Vec<String> {
+    if let Ok(resp) = client
+        .get("https://stablehorde.net/api/v2/status/models?type=image")
+        .header("User-Agent", "Asuna-Desktop/2.0")
+        .send()
+        .await
+    {
+        if let Ok(models) = resp.json::<Vec<serde_json::Value>>().await {
+            let mut active: Vec<(i64, String)> = models
+                .into_iter()
+                .filter_map(|m| {
+                    let count = m["count"].as_i64().unwrap_or(0);
+                    let eta = m["eta"].as_i64().unwrap_or(9999);
+                    let name = m["name"].as_str()?.to_string();
+                    if count >= 1 && eta < 600 {
+                        // Slightly prefer anime models when ETAs are close
+                        let bonus = if name.to_lowercase().contains("meina")
+                            || name.to_lowercase().contains("anima")
+                        {
+                            -20
+                        } else {
+                            0
+                        };
+                        Some((eta + bonus, name))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            active.sort_by_key(|(score, _)| *score);
+            let picked: Vec<String> = active.into_iter().take(2).map(|(_, n)| n).collect();
+            if !picked.is_empty() {
+                return picked;
+            }
+        }
+    }
+    vec!["MeinaMix".to_string(), "majicMIX realistic".to_string()]
+}
+
 /// Free community-powered Stable Diffusion fallback via AI Horde (anonymous public key `0000000000`).
 async fn try_ai_horde(client: &reqwest::Client, prompt: &str) -> Result<(Vec<u8>, String), String> {
+    let models = pick_fast_horde_models(client).await;
+    let concise = shorten_prompt(prompt, 240);
     let submit = client
         .post("https://stablehorde.net/api/v2/generate/async")
         .header("apikey", "0000000000")
         .header("Client-Agent", "Asuna-Desktop:2.0:https://github.com/IZUMI7764/Asuna")
         .json(&serde_json::json!({
-            "prompt": prompt,
+            "prompt": concise,
+            "models": models,
             "params": {
                 "width": 512,
                 "height": 512,
-                "steps": 20,
+                "steps": 18,
                 "n": 1
             },
             "nsfw": false,
@@ -87,7 +164,8 @@ async fn try_ai_horde(client: &reqwest::Client, prompt: &str) -> Result<(Vec<u8>
         .ok_or_else(|| "AI Horde did not return a job id".to_string())?;
 
     let status_url = format!("https://stablehorde.net/api/v2/generate/status/{job_id}");
-    for _ in 0..24 {
+    // Poll up to ~150s so free community workers finish reliably
+    for _ in 0..50 {
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         let st_resp = match client
             .get(&status_url)
@@ -141,8 +219,8 @@ async fn try_ai_horde(client: &reqwest::Client, prompt: &str) -> Result<(Vec<u8>
 }
 
 /// Generate an image from a text prompt using 100% free providers (no API key / no payment):
-/// 1) Pollinations.ai (fast)
-/// 2) AI Horde anonymous free Stable Diffusion fallback (if Pollinations returns 402/429/error)
+/// 1) Pollinations.ai free tier (shortened prompt + retry)
+/// 2) AI Horde anonymous free Stable Diffusion targeting the fastest online model
 #[tauri::command]
 pub async fn media_generate_image(
     state: State<'_, Arc<AppState>>,
@@ -155,7 +233,7 @@ pub async fn media_generate_image(
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(45))
-        .user_agent("Asuna-Desktop/2.0")
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36")
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -238,7 +316,7 @@ pub async fn media_proxy_url(url: String) -> Result<String, String> {
 pub fn format_media_capabilities_prompt() -> &'static str {
     "## Inline Rich Chat Media (Inside Chat Bubbles)\n\
 You can send rich media right inside chat without opening any new window:\n\
-- Generate an image when asked to draw/create/imagine something: `[gen_image: concise visual prompt]`\n\
+- Generate an image when asked to draw/create/imagine something: `[gen_image: short 8-16 word visual prompt]`\n\
 - Send an inline image URL: `[image: https://...]`\n\
 - Send an inline video URL: `[video: https://...]`\n\
 - Send an inline GIF URL: `[gif: https://...]`\n\
