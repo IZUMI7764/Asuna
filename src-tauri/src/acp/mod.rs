@@ -9,6 +9,7 @@ pub mod context_awareness;
 pub mod fast_path;
 pub mod goal_engine;
 pub mod habits;
+pub mod heart_engine;
 pub mod long_memory;
 mod manager;
 pub mod mischief;

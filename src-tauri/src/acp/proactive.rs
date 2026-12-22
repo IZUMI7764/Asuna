@@ -147,7 +147,10 @@ pub fn start_proactive_monitor(app: AppHandle, data_dir: PathBuf) {
 
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                if is_fullscreen_app_active() || crate::acp::soul_engine::is_privacy_locked() {
+                if is_fullscreen_app_active()
+                    || crate::acp::soul_engine::is_privacy_locked()
+                    || crate::acp::heart_engine::is_shared_silence()
+                {
                     continue;
                 }
 

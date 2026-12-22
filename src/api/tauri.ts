@@ -491,3 +491,48 @@ export async function soulSaveSnapshot(mood: string, expression: string, lastNot
 export async function soulEnsureDaemon() {
   return invoke<boolean>("soul_ensure_daemon");
 }
+
+// Phase 13 Heart & Presence Engine
+export async function heartGetStatus() {
+  return invoke<Record<string, unknown>>("heart_get_status");
+}
+
+export async function heartClearUnfinished() {
+  return invoke("heart_clear_unfinished");
+}
+
+export async function heartAnswerDailyQuestion(answer: string) {
+  return invoke("heart_answer_daily_question", { answer });
+}
+
+export async function heartSetCareMode(active: boolean, reason?: string) {
+  return invoke<boolean>("heart_set_care_mode", { active, reason: reason ?? null });
+}
+
+export async function heartReactSong(reaction: "loved" | "liked" | "meh" | "skipped") {
+  return invoke<Record<string, unknown> | null>("heart_react_song", { reaction });
+}
+
+export async function heartAddKeepsake(title: string, icon: string, story: string) {
+  return invoke<Record<string, unknown>>("heart_add_keepsake", { title, icon, story });
+}
+
+export async function heartSetNickname(nickname: string, stuck: boolean) {
+  return invoke<string>("heart_set_nickname", { nickname, stuck });
+}
+
+export async function heartStartRepair(reason: string) {
+  return invoke<Record<string, unknown>>("heart_start_repair", { reason });
+}
+
+export async function heartRepairStep(reset?: boolean) {
+  return invoke<Record<string, unknown>>("heart_repair_step", { reset: reset ?? false });
+}
+
+export async function heartSetSharedSilence(active: boolean) {
+  return invoke<boolean>("heart_set_shared_silence", { active });
+}
+
+export async function heartWorkComment(windowTitle: string) {
+  return invoke<string | null>("heart_work_comment", { windowTitle });
+}

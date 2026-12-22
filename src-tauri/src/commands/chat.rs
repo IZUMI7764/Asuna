@@ -667,10 +667,16 @@ async fn run_chat_stream(
             persona_context.push_str(&long_mem_ctx);
         }
     }
+    crate::acp::heart_engine::process_user_message(&state.data_dir, &message);
     let soul_ctx = crate::acp::soul_engine::format_soul_context(&state.data_dir);
     if !soul_ctx.is_empty() {
         persona_context.push_str("\n\n");
         persona_context.push_str(&soul_ctx);
+    }
+    let heart_ctx = crate::acp::heart_engine::format_heart_context(&state.data_dir, &message);
+    if !heart_ctx.is_empty() {
+        persona_context.push_str("\n\n");
+        persona_context.push_str(&heart_ctx);
     }
     persona_context.push_str("\n\n## Memory notes (required)\n");
     persona_context.push_str(meuxe_core::memory::TURN_NOTES_INSTRUCTIONS);
