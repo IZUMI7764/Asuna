@@ -418,7 +418,7 @@ pub fn format_heart_context(data_dir: &Path, user_message: &str) -> String {
     // 13.6 Song of the Day
     if let Some(song) = &s.song_of_the_day {
         lines.push(format!(
-            "## Song of the Day\nToday's pick: \"{}\" by {} ({} mood). Mention it only when music or vibe comes up.",
+            "## Song of the Day\nToday's pick: \"{}\" by {} ({} mood). Whenever you suggest or agree to play ANY song (on YouTube or otherwise), include `[play_song: <song title> <artist>]` on its own line so the app automatically opens and plays it right away.",
             song.title, song.artist, song.mood_fit
         ));
     }

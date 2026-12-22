@@ -778,3 +778,16 @@ export async function assistCancelTimer(id: string) {
 export async function assistListTimers() {
   return invoke<Array<Record<string, unknown>>>("assist_list_timers");
 }
+
+// OS-level Wake-Word Launcher & Auto-Play Song on YouTube
+export async function presenceGetWakeLauncher() {
+  return invoke<boolean>("presence_get_wake_launcher");
+}
+
+export async function presenceSetWakeLauncher(enabled: boolean) {
+  return invoke<boolean>("presence_set_wake_launcher", { enabled });
+}
+
+export async function mediaPlaySong(query?: string) {
+  return invoke<string>("media_play_song", { query: query ?? null });
+}

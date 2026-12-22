@@ -66,6 +66,7 @@ pub fn config_reset_all(state: State<Arc<AppState>>) -> Result<(), String> {
                 ])
                 .creation_flags(CREATE_NO_WINDOW)
                 .status();
+            crate::acp::wake_launcher::remove_wake_watcher_registry();
         }
     }
     state.config.reset_to_default().map_err(|e| e.to_string())?;

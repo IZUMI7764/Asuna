@@ -23,6 +23,7 @@ pub(crate) mod run;
 pub mod soul_engine;
 mod tools;
 pub mod voice_identity;
+pub mod wake_launcher;
 
 pub use manager::{invalidate_acp, invalidate_acp_if_agent_changed, AcpConnectionManager};
 pub use run::{ensure_companion_home, run_acp_chat_stream, RunAcpChatStreamParams};

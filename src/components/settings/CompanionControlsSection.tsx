@@ -7,15 +7,18 @@ import {
   heartGetStatus,
   heartSetCareMode,
   heartSetSharedSilence,
+  mediaPlaySong,
   momentsEndWatch,
   momentsGetStatus,
   momentsSetFocusBuddy,
   momentsStartWatch,
   presenceGetConfig,
+  presenceGetWakeLauncher,
   presenceSetAutostart,
   presenceSetHotkey,
   presenceSetOverlayEnabled,
   presenceSetTrayFirst,
+  presenceSetWakeLauncher,
   presenceSetWakeNames,
   soulGetStatus,
   soulPrivacyLock,
@@ -82,6 +85,7 @@ export function CompanionControlsSection() {
   const [guardMode, setGuardMode] = useState(true);
   const [focusBuddy, setFocusBuddy] = useState(false);
   const [watchAlong, setWatchAlong] = useState(false);
+  const [wakeLauncher, setWakeLauncher] = useState(false);
   const [outfits, setOutfits] = useState<OutfitPreset[]>([]);
   const [activeOutfitId, setActiveOutfitId] = useState("casual_day");
   const [autoOutfit, setAutoOutfit] = useState(true);
@@ -95,6 +99,9 @@ export function CompanionControlsSection() {
         setWakeInput((cfg.wake_names || []).join(", "));
         setHotkeyInput(cfg.global_hotkey || "Alt+Shift+A");
       })
+      .catch(() => {});
+    presenceGetWakeLauncher()
+      .then((on) => setWakeLauncher(Boolean(on)))
       .catch(() => {});
     voiceIdentityGet()
       .then((v) => {
@@ -185,6 +192,17 @@ export function CompanionControlsSection() {
               runToggle(async () => {
                 setPresence(await presenceSetAutostart(next));
               }, next ? "Added to Windows Startup Apps" : "Removed from Windows Startup Apps")
+            }
+          />
+          <ToggleRow
+            title="Always-on OS wake launcher"
+            description="Runs a tiny silent Windows listener so saying &ldquo;Asuna&rdquo; launches her even when closed."
+            checked={wakeLauncher}
+            onToggle={(next) =>
+              runToggle(async () => {
+                const res = await presenceSetWakeLauncher(next);
+                setWakeLauncher(res);
+              }, next ? "OS wake launcher active & added to startup" : "OS wake launcher stopped")
             }
           />
           <ToggleRow
@@ -362,6 +380,27 @@ export function CompanionControlsSection() {
           </Surface>
         </div>
       )}
+      <div>
+        <SectionTitle>Music &amp; YouTube auto-play</SectionTitle>
+        <Surface tone="raised" elevation="soft" className="flex items-center justify-between gap-4 p-4">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-ink">Play Song of the Day on YouTube</p>
+            <p className="text-xs text-ink-3">
+              Opens and starts playing Asuna&rsquo;s daily pick (or any song she suggests via [play_song: ...]).
+            </p>
+          </div>
+          <Button
+            variant="secondary"
+            onClick={() =>
+              void runToggle(async () => {
+                await mediaPlaySong();
+              }, "Opening Song of the Day on YouTube")
+            }
+          >
+            Play now
+          </Button>
+        </Surface>
+      </div>
     </div>
   );
 }

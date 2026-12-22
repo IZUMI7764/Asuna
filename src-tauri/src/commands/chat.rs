@@ -179,7 +179,10 @@ struct ChatErrorEvent {
 }
 
 /// Strip expression tags (<<tag>>, [expression:tag], or [tag]) from text.
+/// Also triggers YouTube auto-play if the reply contains `[play_song: <query>]`.
 pub(crate) fn clean_text_for_memory(text: &str) -> String {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    crate::acp::wake_launcher::spawn_song_tag_player(text);
     clean_text(text)
 }
 
