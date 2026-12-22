@@ -418,11 +418,26 @@ export function CompanionControlsSection() {
                     {usage.daemon_online ? "Online" : "Offline"}
                   </strong>
                 </span>
-                <span>Errors (recent): {usage.recent_errors}</span>
+                <span>
+                  Turns: {usage.turns_today} today / {usage.total_turns} total
+                </span>
+                {usage.avg_latency_ms > 0 && (
+                  <span>Avg: {(usage.avg_latency_ms / 1000).toFixed(1)}s</span>
+                )}
+                <span>Errors: {usage.recent_errors}</span>
                 <span>
                   Saved images: {usage.generated_images_count} ({usage.generated_images_mb} MB)
                 </span>
               </div>
+              {Object.keys(usage.all_agents || {}).length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-1 text-[11px] text-ink-3">
+                  {Object.entries(usage.all_agents).map(([name, m]) => (
+                    <span key={name} className="rounded bg-surface-2 px-2 py-0.5">
+                      {name}: {m.turns_today} today · {m.errors_today} err
+                    </span>
+                  ))}
+                </div>
+              )}
               {usage.last_error && (
                 <p className="rounded-lg bg-surface-2 px-3 py-2 text-red-500">
                   Last error: {usage.last_error}

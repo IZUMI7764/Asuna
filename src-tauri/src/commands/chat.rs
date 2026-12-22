@@ -732,14 +732,18 @@ async fn run_chat_stream(
             include_history,
         );
 
-        crate::acp::usage_monitor::spawn_opencode_limit_watcher(
+        let turn_started = std::time::Instant::now();
+        let usage_preset = config.agent.preset.clone();
+        let usage_data_dir = state.data_dir.clone();
+        crate::acp::usage_monitor::spawn_agent_limit_watcher(
             app.clone(),
+            usage_data_dir.clone(),
             cancel.clone(),
             request_id.clone(),
-            config.agent.preset.clone(),
+            usage_preset.clone(),
         );
 
-        crate::acp::run_acp_chat_stream(crate::acp::RunAcpChatStreamParams {
+        let res = crate::acp::run_acp_chat_stream(crate::acp::RunAcpChatStreamParams {
             app,
             state,
             character_id,
@@ -753,7 +757,29 @@ async fn run_chat_stream(
             tts_config: config.tts.clone(),
             agent_config: config.agent.clone(),
         })
-        .await
+        .await;
+        let elapsed_ms = turn_started.elapsed().as_millis() as u64;
+        match &res {
+            Ok(()) => crate::acp::usage_monitor::record_turn(
+                &usage_data_dir,
+                &usage_preset,
+                elapsed_ms,
+                None,
+                false,
+            ),
+            Err(err) => {
+                let ll = err.to_lowercase();
+                let rl = ll.contains("limit") || ll.contains("quota") || ll.contains("429");
+                crate::acp::usage_monitor::record_turn(
+                    &usage_data_dir,
+                    &usage_preset,
+                    elapsed_ms,
+                    Some(err),
+                    rl,
+                );
+            }
+        }
+        res
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]

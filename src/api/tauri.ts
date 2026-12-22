@@ -804,12 +804,27 @@ export async function mediaProxyUrl(url: string) {
 }
 
 // Live Agent / API Usage & Health Monitor
+export interface AgentMetrics {
+  total_turns: number;
+  turns_today: number;
+  errors_today: number;
+  rate_limits_today: number;
+  last_latency_ms: number;
+  avg_latency_ms: number;
+  last_error: string | null;
+  last_used_at: number;
+}
+
 export interface AgentUsageStatus {
   preset: string;
   model: string;
   rate_limited: boolean;
   last_error: string | null;
   recent_errors: number;
+  turns_today: number;
+  total_turns: number;
+  avg_latency_ms: number;
+  all_agents: Record<string, AgentMetrics>;
   daemon_online: boolean;
   daemon_queue_len: number;
   generated_images_count: number;
