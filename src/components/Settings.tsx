@@ -20,6 +20,7 @@ import {
 } from "../lib/ttsPresets";
 import { AgentSection } from "./settings/AgentSection";
 import { AvatarViewportSettings } from "./settings/AvatarViewportSettings";
+import { CompanionControlsSection } from "./settings/CompanionControlsSection";
 import { TtsSection } from "./settings/TtsSection";
 import { UpdatesSection } from "./settings/UpdatesSection";
 import { WhisperDownloadCard } from "./voice/WhisperDownloadCard";
@@ -571,6 +572,8 @@ export function Settings({
             </Surface>
           </div>
 
+          <CompanionControlsSection />
+
           <div className="pt-4">
             <SectionTitle>Keyboard shortcuts</SectionTitle>
             <Surface tone="raised" elevation="soft" className="divide-y divide-line/70">
@@ -753,8 +756,9 @@ export function Settings({
           <Surface tone="raised" className="p-5 ring-1 ring-clay-200/70">
             <h3 className="text-sm font-semibold text-clay-700">Reset everything</h3>
             <p className="mt-2 text-sm leading-relaxed text-ink-2">
-              Deletes your profile, companions, chat history, saved memories, API keys, and settings, then returns you
-              to onboarding. Imported Live2D and VRM models stay on disk.
+              Wipes your profile, companions, chat history, memories, journal, scrapbook, calendar, screenshots,
+              uploads, reminders, timers, outfits, vault, API keys, and settings like a brand new app, then returns
+              you to onboarding. Imported Live2D and VRM models stay on disk.
             </p>
             {resetError && (
               <Notice tone="danger" className="mt-3">

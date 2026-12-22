@@ -45,6 +45,29 @@ pub fn config_reset_all(state: State<Arc<AppState>>) -> Result<(), String> {
     reset::reset_app_data(&state.data_dir).map_err(|e| e.to_string())?;
     state.characters.clear_cache();
     state.memory.invalidate_all();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        // Reset in-memory companion engine flags and Windows auto-start entry
+        let _ = crate::acp::soul_engine::load_soul(&state.data_dir);
+        let _ = crate::acp::heart_engine::load_heart(&state.data_dir);
+        let _ = crate::acp::moments_engine::load_moments(&state.data_dir);
+        let _ = crate::acp::assist_engine::load_assist(&state.data_dir);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let _ = std::process::Command::new("reg")
+                .args([
+                    "delete",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "Asuna",
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
+    }
     state.config.reset_to_default().map_err(|e| e.to_string())?;
     if let Some(resource_dir) = &state.resource_dir {
         if let Err(err) = seed_bundled_models(resource_dir, &state.data_dir) {
