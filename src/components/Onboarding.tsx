@@ -274,24 +274,38 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
         return;
       }
 
-      const charId = await createCharacter({
-        name: form.companion.name,
-        personality: buildCompanionPersonalityDraft({
-          companionName: form.companion.name,
-          userName: form.user.name,
-          userAbout: form.user.about,
+      let charId: string;
+      try {
+        charId = await createCharacter({
+          name: form.companion.name,
+          personality: buildCompanionPersonalityDraft({
+            companionName: form.companion.name,
+            userName: form.user.name,
+            userAbout: form.user.about,
+            vibe: form.companion.vibe,
+            relationshipStyle: form.companion.relationship_style,
+            speechStyle: form.companion.speech_style,
+          }),
+          modelId: form.companion.model_id,
+          voice: form.tts.voice,
           vibe: form.companion.vibe,
           relationshipStyle: form.companion.relationship_style,
           speechStyle: form.companion.speech_style,
-        }),
-        modelId: form.companion.model_id,
-        voice: form.tts.voice,
-        vibe: form.companion.vibe,
-        relationshipStyle: form.companion.relationship_style,
-        speechStyle: form.companion.speech_style,
-        userName: form.user.name,
-        userAbout: form.user.about,
-      });
+          userName: form.user.name,
+          userAbout: form.user.about,
+        });
+      } catch (createErr) {
+        const msg = createErr instanceof Error ? createErr.message : String(createErr);
+        if (msg.toLowerCase().includes("already exists")) {
+          // Companion already exists (e.g. re-running onboarding) — reuse it cleanly
+          charId = form.companion.name
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-|-$/g, "");
+        } else {
+          throw createErr;
+        }
+      }
 
       await saveConfig({
         user: form.user,
@@ -312,8 +326,9 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
 
       setStep(6);
       setTimeout(onComplete, 2200);
-    } catch {
-      setError("Something went wrong. Please try again.");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg || "Something went wrong. Please try again.");
     }
     setSubmitting(false);
   };
