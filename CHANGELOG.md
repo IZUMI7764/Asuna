@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.0.0 — 2026-12-22
+## [2.0.0] - 2026-12-22
 
 Major milestone release bringing Asuna to a full human-like Windows desktop companion with voice identity, deep memory, proactive presence, and hands-free system automation.
 
