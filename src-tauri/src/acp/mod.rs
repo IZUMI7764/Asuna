@@ -18,7 +18,6 @@ pub mod media_engine;
 pub mod mischief;
 mod models;
 pub mod moments_engine;
-pub mod native_desktop;
 pub mod presence_engine;
 pub mod proactive;
 pub(crate) mod run;
