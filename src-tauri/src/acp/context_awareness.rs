@@ -65,18 +65,39 @@ pub fn classify_app_profile(process: &str, title: &str) -> AppBehaviorProfile {
 pub fn context_active_profile() -> Result<AppBehaviorProfile, String> {
     #[cfg(windows)]
     {
-        let out = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                "$p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } | Select-Object -First 1; if ($p) { \"$($p.ProcessName)|||$($p.MainWindowTitle)\" }",
-            ])
-            .output()
-            .map_err(|e| e.to_string())?;
-        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let mut parts = text.splitn(2, "|||");
-        let proc_name = parts.next().unwrap_or("").to_string();
-        let win_title = parts.next().unwrap_or("").to_string();
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetForegroundWindow() -> isize;
+            fn GetWindowTextW(hwnd: isize, lp_string: *mut u16, n_max_count: i32) -> i32;
+            fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        }
+        let (proc_name, win_title) = unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd == 0 {
+                (String::new(), String::new())
+            } else {
+                let mut buf = [0u16; 256];
+                let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                let title = if len > 0 {
+                    String::from_utf16_lossy(&buf[..len as usize])
+                } else {
+                    String::new()
+                };
+                let mut pid: u32 = 0;
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                let pname = if pid > 0 {
+                    std::process::Command::new("powershell")
+                        .args(["-NoProfile", "-Command", &format!("(Get-Process -Id {pid} -ErrorAction SilentlyContinue).ProcessName")])
+                        .output()
+                        .ok()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                (pname, title)
+            }
+        };
         return Ok(classify_app_profile(&proc_name, &win_title));
     }
     #[cfg(not(windows))]
@@ -213,7 +234,31 @@ pub fn context_clipboard_safe() -> Result<Option<String>, String> {
             return Ok(None);
         }
         let lower = text.to_lowercase();
-        for secret in ["sk-", "bearer ", "api_key", "apikey", "password", "secret", "private key"] {
+        let secret_markers = [
+            "sk-",
+            "sk_live_",
+            "sk_test_",
+            "ghp_",
+            "gho_",
+            "github_pat_",
+            "aiza",
+            "akia",
+            "xoxb-",
+            "xoxp-",
+            "bearer ",
+            "api_key",
+            "apikey",
+            "access_token",
+            "client_secret",
+            "password=",
+            "passwd",
+            "secret=",
+            "private key",
+            "begin rsa",
+            "begin openssh",
+            "eyj",
+        ];
+        for secret in secret_markers {
             if lower.contains(secret) {
                 return Ok(Some("[Redacted: clipboard appears to contain sensitive credentials]".into()));
             }

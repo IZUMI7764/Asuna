@@ -148,6 +148,36 @@ pub fn set_config(
     })
 }
 
+fn normalize_chat_line(line: &str) -> String {
+    let trimmed = line.trim().to_lowercase();
+    if trimmed.is_empty()
+        || trimmed == "typing..."
+        || trimmed == "typing"
+        || trimmed == "seen"
+        || trimmed == "delivered"
+        || trimmed == "active now"
+        || trimmed == "online"
+        || trimmed == "today"
+        || trimmed == "yesterday"
+    {
+        return String::new();
+    }
+    // Filter pure relative timestamps ("2m", "5h", "1d", "3s") or clock times ("10:42 pm")
+    let is_rel_ts = trimmed.len() <= 4
+        && trimmed.ends_with(['s', 'm', 'h', 'd', 'w'])
+        && trimmed[..trimmed.len() - 1].chars().all(|c| c.is_ascii_digit());
+    if is_rel_ts {
+        return String::new();
+    }
+    let is_clock_ts = trimmed.contains(':')
+        && trimmed.len() <= 10
+        && trimmed.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false);
+    if is_clock_ts {
+        return String::new();
+    }
+    trimmed
+}
+
 async fn run_auto_reply_loop(app: AppHandle, companion_home: PathBuf) {
     #[cfg(not(windows))]
     {
@@ -158,6 +188,7 @@ async fn run_auto_reply_loop(app: AppHandle, companion_home: PathBuf) {
     #[cfg(windows)]
     {
         let mut last_chat_signature = String::new();
+        let mut last_reply_at: u64 = 0;
         let mut initialized = false;
 
         loop {
@@ -182,15 +213,20 @@ async fn run_auto_reply_loop(app: AppHandle, companion_home: PathBuf) {
                             arr.iter()
                                 .filter_map(|v| v.as_str())
                                 .filter(|line| !line.contains(&cfg.reply_text))
+                                .map(normalize_chat_line)
+                                .filter(|norm| !norm.is_empty())
                                 .collect::<Vec<_>>()
                                 .join("|")
                         })
                         .unwrap_or_default();
 
+                    let now_ts = now_unix_secs();
+                    let cooldown_ok = now_ts.saturating_sub(last_reply_at) >= 30;
                     if !initialized {
                         last_chat_signature = chat_lines;
                         initialized = true;
-                    } else if !chat_lines.is_empty() && chat_lines != last_chat_signature {
+                    } else if !chat_lines.is_empty() && chat_lines != last_chat_signature && cooldown_ok {
+                        last_reply_at = now_ts;
                         let target_contact = if cfg.contact_filter.trim().is_empty() {
                             parsed["windowTitle"]
                                 .as_str()

@@ -841,13 +841,22 @@ function Find-OcrElements([string]$WindowTarget, [string]$SearchQuery, [int]$Max
     [Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType=WindowsRuntime] | Out-Null
 
     $ras = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($ms)
-    $decoder = Await-WinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
-    $softwareBmp = Await-WinRT ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-    $ocrResult = Await-WinRT ($engine.RecognizeAsync($softwareBmp)) ([Windows.Media.Ocr.OcrResult])
-
-    $ras.Dispose()
-    $ms.Dispose()
+    $decoder = $null
+    $softwareBmp = $null
+    $ocrResult = $null
+    try {
+        $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+        if ($null -eq $engine) {
+            throw "Windows OCR language pack is not installed. Enable an English/user language pack in Windows Settings > Time & Language > Language."
+        }
+        $decoder = Await-WinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $softwareBmp = Await-WinRT ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        $ocrResult = Await-WinRT ($engine.RecognizeAsync($softwareBmp)) ([Windows.Media.Ocr.OcrResult])
+    } finally {
+        if ($null -ne $softwareBmp -and ($softwareBmp -is [IDisposable])) { $softwareBmp.Dispose() }
+        if ($null -ne $ras -and ($ras -is [IDisposable])) { $ras.Dispose() }
+        $ms.Dispose()
+    }
 
     $results = @()
     $queryTokens = if (-not [string]::IsNullOrWhiteSpace($SearchQuery)) {
@@ -1205,10 +1214,7 @@ switch ($Command) {
                 "maximize" { [void][MeuxeWin32]::ShowWindow($hwnd, 3) }
                 "restore"  { [void][MeuxeWin32]::ShowWindow($hwnd, 9) }
                 "focus"    {
-                    if ([MeuxeWin32]::IsIconic($hwnd)) {
-                        [void][MeuxeWin32]::ShowWindow($hwnd, 9)
-                    }
-                    [void][MeuxeWin32]::SetForegroundWindow($hwnd)
+                    Force-ForegroundWindow $hwnd
                 }
                 "close"    { [void]$proc.CloseMainWindow() }
                 default    { throw "Unknown action '$Action'. Use minimize, maximize, restore, focus, or close." }
@@ -1902,8 +1908,24 @@ switch ($Command) {
                 if ([string]::IsNullOrWhiteSpace($delTarget)) {
                     throw "-Path or -Target is required for delete."
                 }
-                Remove-Item -Path $delTarget -Recurse -Force
-                [PSCustomObject]@{ action = "delete"; path = $delTarget; status = "deleted" } | ConvertTo-Json -Depth 2
+                # 2.9 Move to Recycle Bin safely instead of permanent delete
+                Add-Type -AssemblyName Microsoft.VisualBasic
+                if (Test-Path $delTarget -PathType Container) {
+                    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(
+                        $delTarget,
+                        [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,
+                        [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin
+                    )
+                } elseif (Test-Path $delTarget -PathType Leaf) {
+                    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(
+                        $delTarget,
+                        [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,
+                        [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin
+                    )
+                } else {
+                    throw "Path not found: $delTarget"
+                }
+                [PSCustomObject]@{ action = "delete"; path = $delTarget; recycleBin = $true; status = "recycled" } | ConvertTo-Json -Depth 2
             }
             "mkdir" {
                 $dirPath = if (-not [string]::IsNullOrWhiteSpace($Path)) { $Path } else { $Target }
@@ -1924,8 +1946,8 @@ switch ($Command) {
         switch ($Action.ToLowerInvariant()) {
             "brightness" {
                 $level = [Math]::Max(0, [Math]::Min(100, $Amount))
-                $monitor = Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods -ErrorAction Stop
-                $monitor.WmiSetBrightness(1, $level)
+                $monitor = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop
+                Invoke-CimMethod -InputObject $monitor -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]1; Brightness = [byte]$level } | Out-Null
                 [PSCustomObject]@{ setting = "brightness"; level = $level; status = "ok" } | ConvertTo-Json -Depth 2
             }
             "volume" {
@@ -2199,8 +2221,20 @@ switch ($Command) {
                         -PressEnter $(if ($null -ne $step.pressEnter) { [bool]$step.pressEnter } else { $false }) `
                         -DryRun $(if ($null -ne $step.dryRun) { [bool]$step.dryRun } else { $false })
                     $stepOut = ($raw | Out-String).Trim()
-                    $stepOk = $true
-                    break
+                    $hasJsonErr = $false
+                    if ($stepOut.StartsWith("{") -and $stepOut.Contains('"error"')) {
+                        try {
+                            $parsedOut = $stepOut | ConvertFrom-Json
+                            if ($null -ne $parsedOut.error -and -not [string]::IsNullOrWhiteSpace([string]$parsedOut.error)) {
+                                $hasJsonErr = $true
+                                $stepErr = [string]$parsedOut.error
+                            }
+                        } catch { }
+                    }
+                    if (-not $hasJsonErr) {
+                        $stepOk = $true
+                        break
+                    }
                 } catch {
                     $stepErr = $_.Exception.Message
                     if ($try -lt 2) { Start-Sleep -Milliseconds 250 }

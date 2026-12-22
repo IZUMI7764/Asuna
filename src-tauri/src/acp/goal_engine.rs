@@ -204,14 +204,34 @@ pub async fn run_skydive_plan(
         .current_dir(companion_home)
         .creation_flags(CREATE_NO_WINDOW);
 
-    let out = tokio::time::timeout(std::time::Duration::from_secs(30), cmd.output())
+    let timeout_secs = (20u64 + (goal.steps.len() as u64).saturating_mul(10)).min(180);
+    let out = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output())
         .await
         .map_err(|_| "skydive timed out".to_string())?
         .map_err(|e| e.to_string())?;
 
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&stdout) {
+        let total = parsed["total"].as_u64().unwrap_or(0);
+        let passed = parsed["passed"].as_u64().unwrap_or(0);
+        if total > 0 && passed < total {
+            let err_detail = parsed["results"]
+                .as_array()
+                .and_then(|arr| arr.iter().find(|r| !r["ok"].as_bool().unwrap_or(true)))
+                .map(|r| {
+                    format!(
+                        "step {} ({}) failed: {}",
+                        r["step"].as_u64().unwrap_or(0),
+                        r["command"].as_str().unwrap_or("?"),
+                        r["error"].as_str().unwrap_or("unknown error")
+                    )
+                })
+                .unwrap_or_else(|| format!("{passed}/{total} steps succeeded"));
+            return Err(format!("skydive incomplete: {err_detail}"));
+        }
+    }
+    Ok(())
 }

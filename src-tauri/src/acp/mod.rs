@@ -8,6 +8,7 @@ pub mod auto_reply;
 pub mod banter_vault;
 pub mod body_engine;
 pub mod context_awareness;
+pub mod daemon_client;
 pub mod fast_path;
 pub mod goal_engine;
 pub mod habits;

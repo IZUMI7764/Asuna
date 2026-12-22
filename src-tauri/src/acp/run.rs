@@ -50,22 +50,43 @@ pub fn ensure_companion_home(data_dir: &Path) -> std::io::Result<()> {
         let script_path = root.join("tools").join("win-control.ps1");
         std::fs::write(&script_path, include_str!("win_control.ps1"))?;
 
-        static DAEMON_STARTED: std::sync::Once = std::sync::Once::new();
-        DAEMON_STARTED.call_once(|| {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            let _ = std::process::Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    &script_path.to_string_lossy(),
-                    "-Daemon",
-                ])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn();
-        });
+        // 2.2 Check daemon version & auto-restart if outdated or stopped
+        static DAEMON_STARTING: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if !DAEMON_STARTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let sp = script_path.clone();
+            let spawn_daemon = move || {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x08000000;
+                let _ = std::process::Command::new("powershell")
+                    .args([
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        &sp.to_string_lossy(),
+                        "-Daemon",
+                    ])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn();
+            };
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let was_outdated = crate::acp::daemon_client::shutdown_daemon_if_outdated().await;
+                    if was_outdated {
+                        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                    }
+                    let alive = crate::acp::daemon_client::get_daemon_status().await.is_some();
+                    if !alive {
+                        spawn_daemon();
+                    }
+                    DAEMON_STARTING.store(false, std::sync::atomic::Ordering::SeqCst);
+                });
+            } else {
+                spawn_daemon();
+                DAEMON_STARTING.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
     }
     Ok(())
 }
@@ -74,7 +95,7 @@ pub fn render_agents_md(persona_context: &str) -> String {
     let platform_tools = if cfg!(windows) {
         "\n## Windows laptop control\n\
 You have full access to control the user's Windows laptop. IMPORTANT RULES:\n\
-1. **INSTANT EXECUTION (~20-100ms):** A warm persistent daemon is running at `http://127.0.0.1:47891/` (`POST /act` for immediate commands, `POST /queue` for persisted multi-step JSON task queues, `GET /status` & `GET /events` for background state). Prefer `curl.exe -s -X POST http://127.0.0.1:47891/act -H \"Content-Type: application/json\" -d '{\"command\":\"...\"}'` (fallback: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 ...`). NEVER write inline `powershell -Command \"... $var ...\"`.\n\
+1. **INSTANT EXECUTION (~20-100ms):** A warm persistent daemon is running at `http://127.0.0.1:47891/` (`POST /act` for immediate commands, `POST /queue` for persisted multi-step JSON task queues, `GET /status`, `GET /version`, & `GET /events` for background state). Mutating `POST` requests require the `X-Asuna-Token` header from `%LOCALAPPDATA%\\Asuna\\daemon.token`. Prefer PowerShell: `$t=(Get-Content \"$env:LOCALAPPDATA\\Asuna\\daemon.token\").Trim(); Invoke-RestMethod -Uri http://127.0.0.1:47891/act -Method Post -Headers @{\"X-Asuna-Token\"=$t} -ContentType application/json -Body '{\"command\":\"...\"}'` (fallback: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 ...`). NEVER write inline `powershell -Command \"... $var ...\"`.\n\
 - **Skydive deep multi-step execution** (auto-retries each step): `{\"command\":\"skydive\",\"stepsJson\":\"[...]\"}` or `POST /queue` with `{\"steps\":[...]}`.\n\
 - **Multi-app macro workspaces** (`dev`, `gaming`, `focus`, `chill`): `{\"command\":\"workspace\",\"target\":\"dev\"}`.\n\
 - **User idle & active window awareness**: `{\"command\":\"idle-info\"}`.\n\
