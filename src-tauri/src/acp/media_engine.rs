@@ -92,6 +92,48 @@ pub async fn media_generate_image(
     }))
 }
 
+/// Fetch an external image or GIF via Rust reqwest and return a `data:<mime>;base64,...` URI
+/// so inline chat media renders reliably regardless of WebView CSP or hotlink restrictions.
+#[tauri::command]
+pub async fn media_proxy_url(url: String) -> Result<String, String> {
+    let clean = url.trim();
+    if !(clean.starts_with("http://") || clean.starts_with("https://")) {
+        return Err("Only http/https URLs can be proxied.".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36")
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let resp = client
+        .get(clean)
+        .send()
+        .await
+        .map_err(|e| format!("Failed fetching media: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Media host returned HTTP {}", resp.status()));
+    }
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/jpeg")
+        .split(';')
+        .next()
+        .unwrap_or("image/jpeg")
+        .trim()
+        .to_string();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed reading media bytes: {e}"))?;
+    if bytes.is_empty() {
+        return Err("Media response was empty.".into());
+    }
+    Ok(format!("data:{content_type};base64,{}", STANDARD.encode(&bytes)))
+}
+
 pub fn format_media_capabilities_prompt() -> &'static str {
     "## Inline Rich Chat Media (Inside Chat Bubbles)\n\
 You can send rich media right inside chat without opening any new window:\n\

@@ -798,3 +798,7 @@ export async function mediaGenerateImage(prompt: string) {
     { prompt },
   );
 }
+
+export async function mediaProxyUrl(url: string) {
+  return invoke<string>("media_proxy_url", { url });
+}

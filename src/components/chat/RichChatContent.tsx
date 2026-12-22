@@ -1,7 +1,7 @@
 import { memo, useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { mediaGenerateImage } from "../../api/tauri";
+import { mediaGenerateImage, mediaProxyUrl } from "../../api/tauri";
 
 const STICKER_MAP: Record<string, { emoji: string; label: string; bg: string }> = {
   happy: { emoji: "😊", label: "Happy", bg: "from-amber-200/80 to-orange-200/70 text-amber-900" },
@@ -20,8 +20,8 @@ const STICKER_MAP: Record<string, { emoji: string; label: string; bg: string }> 
   star: { emoji: "✨", label: "Sparkle", bg: "from-yellow-200/85 to-pink-200/70 text-amber-900" },
 };
 
-// Cache generated images by prompt so re-renders never re-call the API
 const generatedImageCache = new Map<string, string>();
+const proxiedImageCache = new Map<string, string>();
 
 const TOKEN_RE = /\[(gen_image|image|video|gif|sticker):\s*([^\]]+)\]/gi;
 
@@ -51,10 +51,94 @@ function splitRichSegments(raw: string): Segment[] {
   return out;
 }
 
+function ZoomableImage({
+  src,
+  alt,
+  badge,
+  onError,
+}: {
+  src: string;
+  alt: string;
+  badge?: string;
+  onError?: () => void;
+}) {
+  const [zoomed, setZoomed] = useState(false);
+  return (
+    <>
+      <span className="relative my-2 inline-block">
+        <img
+          src={src}
+          alt={alt}
+          onClick={() => setZoomed(true)}
+          onError={onError}
+          className="max-h-72 max-w-full cursor-zoom-in rounded-xl border border-line/60 object-contain shadow-sm"
+        />
+        {badge && (
+          <span className="absolute bottom-2 left-2 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-bold text-white">
+            {badge}
+          </span>
+        )}
+      </span>
+      {zoomed && (
+        <div
+          onClick={() => setZoomed(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6"
+        >
+          <img src={src} alt={alt} className="max-h-full max-w-full rounded-xl shadow-2xl" />
+        </div>
+      )}
+    </>
+  );
+}
+
+function ProxiedImageCard({ url, alt, badge }: { url: string; alt: string; badge?: string }) {
+  const isHttp = /^https?:\/\//i.test(url);
+  const [src, setSrc] = useState<string | null>(() =>
+    isHttp ? (proxiedImageCache.get(url) ?? null) : url,
+  );
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!isHttp || src) return;
+    let cancelled = false;
+    mediaProxyUrl(url)
+      .then((dataUri) => {
+        if (cancelled) return;
+        proxiedImageCache.set(url, dataUri);
+        setSrc(dataUri);
+      })
+      .catch(() => {
+        // Fallback: try direct URL (now allowed by CSP)
+        if (!cancelled) {
+          setSrc(url);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isHttp, url, src]);
+
+  if (failed) {
+    return (
+      <div className="my-2 rounded-xl border border-line bg-surface-2 px-3 py-2 text-xs text-ink-3">
+        Could not load {badge ?? "image"}: {url.slice(0, 60)}
+      </div>
+    );
+  }
+  if (!src) {
+    return (
+      <div className="my-2 inline-flex items-center gap-2 rounded-xl border border-line bg-surface-2 px-3 py-2 text-xs text-ink-2">
+        <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-accent-500" />
+        Loading {badge ?? "image"}…
+      </div>
+    );
+  }
+  return <ZoomableImage src={src} alt={alt} badge={badge} onError={() => setFailed(true)} />;
+}
+
 function GeneratedImageCard({ prompt }: { prompt: string }) {
   const [src, setSrc] = useState<string | null>(() => generatedImageCache.get(prompt) ?? null);
   const [err, setErr] = useState<string | null>(null);
-  const [zoomed, setZoomed] = useState(false);
 
   useEffect(() => {
     if (src) return;
@@ -88,24 +172,7 @@ function GeneratedImageCard({ prompt }: { prompt: string }) {
       </div>
     );
   }
-  return (
-    <>
-      <img
-        src={src}
-        alt={prompt}
-        onClick={() => setZoomed(true)}
-        className="my-2 max-h-72 max-w-full cursor-zoom-in rounded-xl border border-line/60 object-contain shadow-sm"
-      />
-      {zoomed && (
-        <div
-          onClick={() => setZoomed(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6"
-        >
-          <img src={src} alt={prompt} className="max-h-full max-w-full rounded-xl shadow-2xl" />
-        </div>
-      )}
-    </>
-  );
+  return <ZoomableImage src={src} alt={prompt} />;
 }
 
 function StickerCard({ name }: { name: string }) {
@@ -138,13 +205,7 @@ export const RichChatContent = memo(function RichChatContent({
   const mergedMdComponents = {
     ...markdownComponents,
     img: ({ src, alt }: { src?: string; alt?: string }) =>
-      src ? (
-        <img
-          src={src}
-          alt={alt ?? ""}
-          className="my-2 max-h-72 max-w-full rounded-xl border border-line/60 object-contain"
-        />
-      ) : null,
+      src ? <ProxiedImageCard url={src} alt={alt ?? "Image"} /> : null,
   };
 
   return (
@@ -179,27 +240,9 @@ export const RichChatContent = memo(function RichChatContent({
           );
         }
         if (seg.type === "gif") {
-          return (
-            <span key={i} className="relative my-2 inline-block">
-              <img
-                src={seg.value}
-                alt="GIF"
-                className="max-h-64 max-w-full rounded-xl border border-line/60 object-contain"
-              />
-              <span className="absolute bottom-2 left-2 rounded bg-black/65 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                GIF
-              </span>
-            </span>
-          );
+          return <ProxiedImageCard key={i} url={seg.value} alt="GIF" badge="GIF" />;
         }
-        return (
-          <img
-            key={i}
-            src={seg.value}
-            alt="Image"
-            className="my-2 max-h-72 max-w-full rounded-xl border border-line/60 object-contain"
-          />
-        );
+        return <ProxiedImageCard key={i} url={seg.value} alt="Image" />;
       })}
     </>
   );
