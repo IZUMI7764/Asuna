@@ -425,3 +425,30 @@ export async function habitsRecord(hour: number, label: string) {
 export async function habitsSnoozeWellness(minutes?: number) {
   return invoke<number>("habits_snooze_wellness", { minutes: minutes ?? 90 });
 }
+
+// Phase 11 Context Awareness
+export async function contextActiveProfile() {
+  return invoke<{ category: string; tone: string; overlay_scale: number; allow_interruptions: boolean; process: string; title: string }>(
+    "context_active_profile",
+  );
+}
+
+export async function contextNowPlaying() {
+  return invoke<{ active: boolean; source: string; title: string }>("context_now_playing");
+}
+
+export async function contextDescribeScene() {
+  return invoke<string>("context_describe_scene");
+}
+
+export async function contextNotificationDigest() {
+  return invoke<string>("context_notification_digest");
+}
+
+export async function contextClipboardSafe() {
+  return invoke<string | null>("context_clipboard_safe");
+}
+
+export async function contextScheduleImportIcs(icsText: string) {
+  return invoke<number>("context_schedule_import_ics", { icsText });
+}
