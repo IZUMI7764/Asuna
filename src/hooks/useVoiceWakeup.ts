@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { transcribeVoiceLocal } from "../api/tauri";
+import { presenceGetConfig, presenceWakeSummon, transcribeVoiceLocal } from "../api/tauri";
 import { whisperModelStatus } from "../api/whisper";
 
 const TARGET_SAMPLE_RATE = 16000;
@@ -126,13 +126,28 @@ export function useVoiceWakeup({
     let wakeGain: GainNode | null = null;
     let localActive = false;
 
+    let wakeNames = ["asuna", "hey asuna", "hi asuna", "ok asuna"];
+    presenceGetConfig()
+      .then((cfg) => {
+        if (Array.isArray(cfg.wake_names) && cfg.wake_names.length > 0) {
+          wakeNames = cfg.wake_names.map((n) => n.trim().toLowerCase()).filter(Boolean);
+        }
+      })
+      .catch(() => {});
+
     const triggerWake = (transcript: string) => {
-      const match = transcript.match(/\b(?:hey\s+|hi\s+|ok\s+)?asuna\b[,:\s]*(.*)$/i);
+      const escaped = wakeNames
+        .map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+        .sort((a, b) => b.length - a.length)
+        .join("|");
+      const re = new RegExp(`\\b(?:(?:hey|hi|ok)\\s+)?(?:${escaped})\\b[,:\\s]*(.*)$`, "i");
+      const match = transcript.match(re);
       if (!match) return false;
       const now = Date.now();
       if (now - lastTriggerRef.current < 2500) return true;
       lastTriggerRef.current = now;
       const trailing = (match[1] ?? "").trim();
+      void presenceWakeSummon().catch(() => {});
       onWakeupRef.current(trailing || undefined);
       return true;
     };

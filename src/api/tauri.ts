@@ -536,3 +536,40 @@ export async function heartSetSharedSilence(active: boolean) {
 export async function heartWorkComment(windowTitle: string) {
   return invoke<string | null>("heart_work_comment", { windowTitle });
 }
+
+// Phase 14 Presence, Wake-Word, Tray-First, Global Hotkey & Auto-Start
+export interface PresenceConfig {
+  wake_names: string[];
+  tray_first: boolean;
+  overlay_enabled: boolean;
+  global_hotkey: string;
+  auto_start: boolean;
+}
+
+export async function presenceGetConfig() {
+  return invoke<PresenceConfig>("presence_get_config");
+}
+
+export async function presenceSetWakeNames(names: string[]) {
+  return invoke<PresenceConfig>("presence_set_wake_names", { names });
+}
+
+export async function presenceSetTrayFirst(enabled: boolean) {
+  return invoke<PresenceConfig>("presence_set_tray_first", { enabled });
+}
+
+export async function presenceSetOverlayEnabled(enabled: boolean) {
+  return invoke<PresenceConfig>("presence_set_overlay_enabled", { enabled });
+}
+
+export async function presenceSetHotkey(hotkey: string) {
+  return invoke<PresenceConfig>("presence_set_hotkey", { hotkey });
+}
+
+export async function presenceSetAutostart(enabled: boolean) {
+  return invoke<PresenceConfig>("presence_set_autostart", { enabled });
+}
+
+export async function presenceWakeSummon() {
+  return invoke("presence_wake_summon");
+}

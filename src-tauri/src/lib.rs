@@ -248,6 +248,20 @@ pub fn run() {
             }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                let presence = acp::presence_engine::load_presence(&data_dir);
+                let launched_tray = std::env::args().any(|a| a == "--tray");
+                if presence.tray_first || launched_tray {
+                    window::hide_main_window(app.handle());
+                }
+                if let Err(err) =
+                    acp::presence_engine::register_summon_hotkey(app.handle(), &presence.global_hotkey)
+                {
+                    eprintln!("[presence] hotkey disabled: {err}");
+                }
+            }
+
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             acp::proactive::start_proactive_monitor(app.handle().clone(), data_dir.clone());
 
             allow_webview_autoplay(app);
@@ -348,6 +362,13 @@ pub fn run() {
             acp::heart_engine::heart_repair_step,
             acp::heart_engine::heart_set_shared_silence,
             acp::heart_engine::heart_work_comment,
+            acp::presence_engine::presence_get_config,
+            acp::presence_engine::presence_set_wake_names,
+            acp::presence_engine::presence_set_tray_first,
+            acp::presence_engine::presence_set_overlay_enabled,
+            acp::presence_engine::presence_set_hotkey,
+            acp::presence_engine::presence_set_autostart,
+            acp::presence_engine::presence_wake_summon,
             get_data_dir,
             broadcast_event,
             resolve_asset_path,

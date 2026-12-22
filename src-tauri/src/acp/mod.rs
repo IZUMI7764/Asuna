@@ -14,6 +14,7 @@ pub mod long_memory;
 mod manager;
 pub mod mischief;
 mod models;
+pub mod presence_engine;
 pub mod proactive;
 pub(crate) mod run;
 pub mod soul_engine;

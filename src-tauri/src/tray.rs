@@ -7,13 +7,18 @@ use tauri::{
 
 pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
     let open =
-        MenuItem::with_id(app, "open", "Open", true, None::<&str>).map_err(|e| e.to_string())?;
+        MenuItem::with_id(app, "open", "Open Asuna", true, None::<&str>).map_err(|e| e.to_string())?;
+    let summon = MenuItem::with_id(app, "summon", "Summon Overlay", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let hide_tray = MenuItem::with_id(app, "hide_tray", "Hide to Tray", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
     let toggle_mini = MenuItem::with_id(app, "toggle_mini", "Toggle Mini Mode", true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let quit =
         MenuItem::with_id(app, "quit", "Quit", true, None::<&str>).map_err(|e| e.to_string())?;
 
-    let menu = Menu::with_items(app, &[&open, &toggle_mini, &quit]).map_err(|e| e.to_string())?;
+    let menu = Menu::with_items(app, &[&open, &summon, &toggle_mini, &hide_tray, &quit])
+        .map_err(|e| e.to_string())?;
 
     #[cfg(target_os = "macos")]
     let builder = TrayIconBuilder::new()
@@ -24,9 +29,11 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
 
     builder
         .menu(&menu)
-        .tooltip("Meuxe")
+        .tooltip("Asuna")
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => window::show_main_window(app),
+            "summon" => window::toggle_summon_overlay(app),
+            "hide_tray" => window::hide_main_window(app),
             "toggle_mini" => {
                 let _ = window::window_toggle_mini(app.clone(), None);
             }

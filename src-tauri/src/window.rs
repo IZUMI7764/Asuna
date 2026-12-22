@@ -52,6 +52,65 @@ pub fn hide_main_window(app: &AppHandle) {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn toggle_main_visibility(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        if window.is_visible().unwrap_or(false) {
+            let _ = window.hide();
+        } else {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }
+}
+
+/// 14.3 / 14.4 Summon floating avatar overlay over any app or game WITHOUT stealing focus.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn summon_overlay_no_focus(app: &AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("mini") {
+        let _ = win.show();
+        return Ok(());
+    }
+    let window = WebviewWindowBuilder::new(
+        app,
+        "mini",
+        WebviewUrl::App("index.html?mode=mini".into()),
+    )
+    .title("Asuna")
+    .inner_size(240.0, 360.0)
+    .transparent(true)
+    .shadow(false)
+    .decorations(false)
+    .always_on_top(true)
+    .focused(false)
+    .resizable(false)
+    .skip_taskbar(true)
+    .build()
+    .map_err(|e: tauri::Error| e.to_string())?;
+
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let size = monitor.size();
+        let scale = monitor.scale_factor();
+        let x = ((size.width as f64 / scale) - 270.0).max(20.0);
+        let y = ((size.height as f64 / scale) - 410.0).max(20.0);
+        let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn toggle_summon_overlay(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("mini") {
+        if win.is_visible().unwrap_or(false) {
+            let _ = win.hide();
+        } else {
+            let _ = win.show();
+        }
+    } else {
+        let _ = summon_overlay_no_focus(app);
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn close_mini_widget(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("mini") {
         let _ = window.close();
