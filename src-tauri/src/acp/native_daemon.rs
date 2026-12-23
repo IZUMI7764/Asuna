@@ -5,7 +5,6 @@
 
 use base64::Engine as _;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -27,19 +26,78 @@ struct DaemonState {
     shutdown: Notify,
 }
 
-fn generate_and_save_token() -> String {
-    let mut hasher = Sha256::new();
+fn generate_os_random_bytes(buf: &mut [u8]) {
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: isize,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        let status = unsafe {
+            BCryptGenRandom(0, buf.as_mut_ptr(), buf.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
+        };
+        if status == 0 {
+            return;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(buf).is_ok() {
+                return;
+            }
+        }
+    }
+    // Last-resort fallback only if OS CSPRNG call failed
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_nanos();
-    hasher.update(nanos.to_le_bytes());
-    hasher.update(std::process::id().to_le_bytes());
-    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&hasher.finalize()[..24]);
+        .as_nanos()
+        .to_le_bytes();
+    for (i, b) in buf.iter_mut().enumerate() {
+        *b = nanos[i % nanos.len()] ^ (i as u8).wrapping_mul(37);
+    }
+}
+
+fn restrict_token_file_acl(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        if let Ok(user) = std::env::var("USERNAME") {
+            let grant = format!("{user}:(R,W)");
+            let _ = std::process::Command::new("icacls")
+                .arg(path)
+                .args(["/inheritance:r", "/grant:r", &grant])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+    }
+}
+
+fn generate_and_save_token() -> String {
+    // 1.5b 32 random bytes from OS CSPRNG + explicit user-only ACL
+    let mut raw = [0u8; 32];
+    generate_os_random_bytes(&mut raw);
+    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
     if let Ok(base) = std::env::var("LOCALAPPDATA") {
         let dir = PathBuf::from(base).join("Asuna");
         let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join("daemon.token"), &token);
+        let path = dir.join("daemon.token");
+        if std::fs::write(&path, &token).is_ok() {
+            restrict_token_file_acl(&path);
+        }
     }
     token
 }

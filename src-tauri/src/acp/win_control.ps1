@@ -206,6 +206,54 @@ public static class MeuxeWin32 {
         return list;
     }
 
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int nIndex);
+
+    // 1.4b SendInput virtual-desktop mouse helpers (supports negative multi-monitor coords)
+    public static bool SendMouseMoveVirtual(int x, int y) {
+        int vx = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
+        int vy = GetSystemMetrics(77); // SM_YVIRTUALSCREEN
+        int vw = GetSystemMetrics(78); // SM_CXVIRTUALSCREEN
+        int vh = GetSystemMetrics(79); // SM_CYVIRTUALSCREEN
+        if (vw <= 1) vw = 1;
+        if (vh <= 1) vh = 1;
+        int ax = (int)Math.Round((x - vx) * 65535.0 / (vw - 1));
+        int ay = (int)Math.Round((y - vy) * 65535.0 / (vh - 1));
+        if (ax < 0) ax = 0; if (ax > 65535) ax = 65535;
+        if (ay < 0) ay = 0; if (ay > 65535) ay = 65535;
+        var inp = new INPUT {
+            type = 0,
+            u = new INPUTUNION {
+                mi = new MOUSEINPUT {
+                    dx = ax,
+                    dy = ay,
+                    mouseData = 0,
+                    dwFlags = 0x0001 | 0x8000 | 0x4000, // MOVE | ABSOLUTE | VIRTUALDESK
+                    time = 0,
+                    dwExtraInfo = UIntPtr.Zero
+                }
+            }
+        };
+        return SendInput(1, new INPUT[] { inp }, Marshal.SizeOf(typeof(INPUT))) == 1;
+    }
+
+    public static bool SendMouseEvent(uint dwFlags, int mouseData) {
+        var inp = new INPUT {
+            type = 0,
+            u = new INPUTUNION {
+                mi = new MOUSEINPUT {
+                    dx = 0,
+                    dy = 0,
+                    mouseData = unchecked((uint)mouseData),
+                    dwFlags = dwFlags,
+                    time = 0,
+                    dwExtraInfo = UIntPtr.Zero
+                }
+            }
+        };
+        return SendInput(1, new INPUT[] { inp }, Marshal.SizeOf(typeof(INPUT))) == 1;
+    }
+
     public static void SendTextUnicode(string text) {
         if (string.IsNullOrEmpty(text)) return;
         int cb = Marshal.SizeOf(typeof(INPUT));
@@ -326,7 +374,7 @@ public static class MeuxeWin32 {
 "@
 
 $cacheDir = Join-Path $env:LOCALAPPDATA "Asuna"
-$win32Dll = Join-Path $cacheDir "MeuxeWin32_v8.dll"
+$win32Dll = Join-Path $cacheDir "MeuxeWin32_v9.dll"
 if (-not ("MeuxeWin32" -as [type])) {
     try {
         if (Test-Path $win32Dll -ErrorAction SilentlyContinue) {
@@ -626,14 +674,14 @@ function Move-CursorSmooth([int]$TargetX, [int]$TargetY) {
     for ($i = 1; $i -le $steps; $i++) {
         $nx = [int]($pt.X + (($TargetX - $pt.X) * $i / $steps))
         $ny = [int]($pt.Y + (($TargetY - $pt.Y) * $i / $steps))
-        [void][MeuxeWin32]::SetCursorPos($nx, $ny)
+        [void][MeuxeWin32]::SendMouseMoveVirtual($nx, $ny)
         Start-Sleep -Milliseconds 8
     }
-    # 1.4 Verify final cursor position reached target within tolerance
+    # 1.4b Verify final cursor position reached target within tolerance
     $check = New-Object MeuxeWin32+POINT
     [void][MeuxeWin32]::GetCursorPos([ref]$check)
     if ([Math]::Abs($check.X - $TargetX) -gt 4 -or [Math]::Abs($check.Y - $TargetY) -gt 4) {
-        [void][MeuxeWin32]::SetCursorPos($TargetX, $TargetY)
+        [void][MeuxeWin32]::SendMouseMoveVirtual($TargetX, $TargetY)
     }
 }
 
@@ -662,39 +710,39 @@ function Invoke-MouseAction([string]$Act, [int]$PosX, [int]$PosY, [int]$EndX, [i
         "move"         { }
         "hover"        { }
         "click"        {
-            [MeuxeWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-            [MeuxeWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+            [void][MeuxeWin32]::SendMouseEvent(0x0002, 0)
+            [void][MeuxeWin32]::SendMouseEvent(0x0004, 0)
         }
         "double-click" {
-            [MeuxeWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-            [MeuxeWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+            [void][MeuxeWin32]::SendMouseEvent(0x0002, 0)
+            [void][MeuxeWin32]::SendMouseEvent(0x0004, 0)
             Start-Sleep -Milliseconds 60
-            [MeuxeWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-            [MeuxeWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+            [void][MeuxeWin32]::SendMouseEvent(0x0002, 0)
+            [void][MeuxeWin32]::SendMouseEvent(0x0004, 0)
         }
         "right-click"  {
-            [MeuxeWin32]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero)
-            [MeuxeWin32]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
+            [void][MeuxeWin32]::SendMouseEvent(0x0008, 0)
+            [void][MeuxeWin32]::SendMouseEvent(0x0010, 0)
         }
         "middle-click" {
-            [MeuxeWin32]::mouse_event(0x0020, 0, 0, 0, [UIntPtr]::Zero)
-            [MeuxeWin32]::mouse_event(0x0040, 0, 0, 0, [UIntPtr]::Zero)
+            [void][MeuxeWin32]::SendMouseEvent(0x0020, 0)
+            [void][MeuxeWin32]::SendMouseEvent(0x0040, 0)
         }
         "mouse-down"   {
-            [MeuxeWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+            [void][MeuxeWin32]::SendMouseEvent(0x0002, 0)
         }
         "mouse-up"     {
-            [MeuxeWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+            [void][MeuxeWin32]::SendMouseEvent(0x0004, 0)
         }
         "scroll"       {
-            [MeuxeWin32]::mouse_event(0x0800, 0, 0, $ScrollAmt, [UIntPtr]::Zero)
+            [void][MeuxeWin32]::SendMouseEvent(0x0800, $ScrollAmt)
         }
         "drag"         {
             if ($EndX -eq -1 -and $EndY -eq -1) { throw "ToX and ToY are required for drag." }
-            [MeuxeWin32]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+            [void][MeuxeWin32]::SendMouseEvent(0x0002, 0)
             Start-Sleep -Milliseconds 40
             Move-CursorSmooth $EndX $EndY
-            [MeuxeWin32]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+            [void][MeuxeWin32]::SendMouseEvent(0x0004, 0)
         }
         default        { throw "Unknown mouse action '$Act'." }
     }
@@ -1075,39 +1123,48 @@ function Invoke-VerifiedClick([string]$WindowTarget, [string]$SearchQuery, [bool
 }
 
 function Invoke-OnStaThread([scriptblock]$Action) {
-    $result = $null
-    $err = $null
-    $t = New-Object System.Threading.Thread([System.Threading.ThreadStart]{
+    # 1.3b Re-entrancy-safe per-call state passed directly to the STA thread
+    $state = [hashtable]::Synchronized(@{
+        Action = $Action
+        Result = $null
+        Error  = $null
+    })
+    $t = New-Object System.Threading.Thread([System.Threading.ParameterizedThreadStart]{
+        param($s)
         try {
-            $script:__staResult = & $Action
+            $s.Result = & $s.Action
         } catch {
-            $script:__staErr = $_
+            $s.Error = $_
         }
     })
     $t.SetApartmentState([System.Threading.ApartmentState]::STA)
-    $t.Start()
+    $t.Start($state)
     $t.Join(2000) | Out-Null
-    $result = $script:__staResult
-    $err = $script:__staErr
-    $script:__staResult = $null
-    $script:__staErr = $null
-    if ($null -ne $err) { throw $err }
-    return $result
+    if ($null -ne $state.Error) { throw $state.Error }
+    return $state.Result
 }
 
 function Send-TextClipboard([string]$Value, [bool]$HitEnter) {
     if ([string]::IsNullOrEmpty($Value)) { return $false }
-    $prevClip = $null
+    # 1.3b Snapshot all clipboard formats (text, RTF, HTML, images, file drops) to avoid data loss
+    $prevFormats = $null
     $hadPrev = $false
     try {
         $prevObj = Invoke-OnStaThread {
-            if ([System.Windows.Forms.Clipboard]::ContainsText()) {
-                return [System.Windows.Forms.Clipboard]::GetText()
+            $dataObj = [System.Windows.Forms.Clipboard]::GetDataObject()
+            if ($null -eq $dataObj) { return $null }
+            $saved = @{}
+            foreach ($fmt in $dataObj.GetFormats($false)) {
+                try {
+                    $val = $dataObj.GetData($fmt, $false)
+                    if ($null -ne $val) { $saved[$fmt] = $val }
+                } catch { }
             }
+            if ($saved.Count -gt 0) { return $saved }
             return $null
         }
-        if ($null -ne $prevObj) {
-            $prevClip = [string]$prevObj
+        if ($null -ne $prevObj -and $prevObj.Count -gt 0) {
+            $prevFormats = $prevObj
             $hadPrev = $true
         }
     } catch { }
@@ -1139,11 +1196,15 @@ function Send-TextClipboard([string]$Value, [bool]$HitEnter) {
         [MeuxeWin32]::SendKeyVk(0x0D, $false, $false, $false)
     }
 
-    if ($hadPrev -and $null -ne $prevClip) {
+    if ($hadPrev -and $null -ne $prevFormats) {
         Start-Sleep -Milliseconds 90
         try {
             $null = Invoke-OnStaThread {
-                [System.Windows.Forms.Clipboard]::SetText($prevClip)
+                $restored = New-Object System.Windows.Forms.DataObject
+                foreach ($k in $prevFormats.Keys) {
+                    try { $restored.SetData($k, $false, $prevFormats[$k]) } catch { }
+                }
+                [System.Windows.Forms.Clipboard]::SetDataObject($restored, $true)
                 return $true
             }
         } catch { }
@@ -1394,7 +1455,7 @@ switch ($Command) {
                 $targetProc = $fgProc
             }
         }
-        if ($targetProc -and ($posX -lt 0 -or $posY -lt 0)) {
+        if ($targetProc -and ($posX -eq -1 -and $posY -eq -1)) {
             $rect = New-Object MeuxeWin32+RECT
             if ([MeuxeWin32]::GetWindowRect($targetProc.MainWindowHandle, [ref]$rect)) {
                 $w = $rect.Right - $rect.Left
@@ -1444,14 +1505,14 @@ switch ($Command) {
             }
         }
         if ($isScroll) {
-            if ($posX -ge 0 -and $posY -ge 0) {
+            if (-not ($posX -eq -1 -and $posY -eq -1)) {
                 Move-CursorSmooth $posX $posY
             }
             $total = if ($Amount -eq 0) { -480 } else { $Amount }
             $step = if ($total -lt 0) { -120 } else { 120 }
             $ticks = [Math]::Max(1, [int][Math]::Ceiling([Math]::Abs($total) / 120.0))
             for ($i = 0; $i -lt $ticks; $i++) {
-                [MeuxeWin32]::mouse_event(0x0800, 0, 0, $step, [UIntPtr]::Zero)
+                [void][MeuxeWin32]::SendMouseEvent(0x0800, $step)
                 Start-Sleep -Milliseconds 30
             }
             $after = New-Object MeuxeWin32+POINT
@@ -2357,12 +2418,22 @@ if ($Daemon) {
         if (-not (Test-Path $tokenDir -ErrorAction SilentlyContinue)) {
             New-Item -ItemType Directory -Path $tokenDir -Force | Out-Null
         }
-        $rngBytes = New-Object byte[] 24
+        $rngBytes = New-Object byte[] 32
         $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
         $rng.GetBytes($rngBytes)
         $rng.Dispose()
         $daemonToken = [Convert]::ToBase64String($rngBytes).Replace("+", "-").Replace("/", "_").TrimEnd("=")
         Set-Content -Path $tokenFile -Value $daemonToken -NoNewline -Encoding ASCII
+        # 1.5b Explicit user-only ACL on daemon.token
+        try {
+            $acl = New-Object System.Security.AccessControl.FileSecurity
+            $acl.SetAccessRuleProtection($true, $false)
+            $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+                "$env:USERDOMAIN\$env:USERNAME", "FullControl", "Allow"
+            )
+            $acl.AddAccessRule($rule)
+            Set-Acl -Path $tokenFile -AclObject $acl
+        } catch { }
     } catch { }
 
     $queueFile = Join-Path $cacheDir "task_queue.json"
