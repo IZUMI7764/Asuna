@@ -2403,53 +2403,124 @@ switch ($Command) {
         if (-not [string]::IsNullOrWhiteSpace($Target)) {
             [void](Focus-TargetWindow $Target)
         }
-        # 4.1 Capture lightweight screen snapshot before typing and verify change after
-        $snapBefore = ""
+
+        $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
+        $focusedEl = $null
+        $valuePat = $null
+        $valBefore = $null
+        $hasValuePat = $false
+        $captureRect = $null
+        $verifyMethod = "none"
+
+        # 1. Inspect focused UI Automation element (ValuePattern first, then padded BoundingRectangle)
         try {
-            $fgHwnd = [MeuxeWin32]::GetForegroundWindow()
-            $r = New-Object MeuxeWin32+RECT
-            if ($fgHwnd -ne [IntPtr]::Zero -and [MeuxeWin32]::GetWindowRect($fgHwnd, [ref]$r)) {
-                $sw = [Math]::Max(32, [Math]::Min(400, $r.Right - $r.Left))
-                $sh = [Math]::Max(32, [Math]::Min(300, $r.Bottom - $r.Top))
-                $tb = New-Object System.Drawing.Bitmap($sw, $sh)
-                $tg = [System.Drawing.Graphics]::FromImage($tb)
-                $tg.CopyFromScreen([Math]::Max(0, $r.Left), [Math]::Max(0, $r.Top), 0, 0, (New-Object System.Drawing.Size($sw, $sh)))
-                $tg.Dispose()
-                $tms = New-Object System.IO.MemoryStream
-                $tb.Save($tms, [System.Drawing.Imaging.ImageFormat]::Png)
-                $tb.Dispose()
-                $snapBefore = [Convert]::ToBase64String($tms.ToArray())
-                $tms.Dispose()
+            $focusedEl = [System.Windows.Automation.AutomationElement]::FocusedElement
+            if ($null -ne $focusedEl) {
+                $vpTmp = $null
+                if ($focusedEl.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vpTmp)) {
+                    $valuePat = $vpTmp
+                    $valBefore = [string]$valuePat.Current.Value
+                    $hasValuePat = $true
+                    $verifyMethod = "uia-value"
+                } else {
+                    $br = $focusedEl.Current.BoundingRectangle
+                    if (-not $br.IsEmpty -and $br.Width -gt 8 -and $br.Height -gt 8) {
+                        $pad = 24
+                        $cLeft = [Math]::Max($vs.Left, [int]$br.Left - $pad)
+                        $cTop = [Math]::Max($vs.Top, [int]$br.Top - $pad)
+                        $cRight = [Math]::Min($vs.Right, [int]($br.Left + $br.Width) + $pad)
+                        $cBottom = [Math]::Min($vs.Bottom, [int]($br.Top + $br.Height) + $pad)
+                        if (($cRight - $cLeft) -gt 12 -and ($cBottom - $cTop) -gt 12) {
+                            $captureRect = @{ Left = $cLeft; Top = $cTop; Width = ($cRight - $cLeft); Height = ($cBottom - $cTop) }
+                            $verifyMethod = "focused-rect"
+                        }
+                    }
+                }
             }
         } catch { }
+
+        function Get-TypeSnapshotHash {
+            param($RectOverride, $VirtualBounds)
+            try {
+                if ($null -ne $RectOverride) {
+                    $sx = $RectOverride.Left; $sy = $RectOverride.Top
+                    $sw = $RectOverride.Width; $sh = $RectOverride.Height
+                    $fullBmp = New-Object System.Drawing.Bitmap($sw, $sh)
+                    $fgGfx = [System.Drawing.Graphics]::FromImage($fullBmp)
+                    $fgGfx.CopyFromScreen($sx, $sy, 0, 0, (New-Object System.Drawing.Size($sw, $sh)))
+                    $fgGfx.Dispose()
+                } else {
+                    $fgHwnd = [MeuxeWin32]::GetForegroundWindow()
+                    $r = New-Object MeuxeWin32+RECT
+                    if ($fgHwnd -eq [IntPtr]::Zero -or -not [MeuxeWin32]::GetWindowRect($fgHwnd, [ref]$r)) { return "" }
+                    $sx = [Math]::Max($VirtualBounds.Left, $r.Left)
+                    $sy = [Math]::Max($VirtualBounds.Top, $r.Top)
+                    $sr = [Math]::Min($VirtualBounds.Right, $r.Right)
+                    $sb = [Math]::Min($VirtualBounds.Bottom, $r.Bottom)
+                    $sw = $sr - $sx; $sh = $sb - $sy
+                    if ($sw -lt 20 -or $sh -lt 20) { return "" }
+                    $fullBmp = New-Object System.Drawing.Bitmap($sw, $sh)
+                    $fgGfx = [System.Drawing.Graphics]::FromImage($fullBmp)
+                    $fgGfx.CopyFromScreen($sx, $sy, 0, 0, (New-Object System.Drawing.Size($sw, $sh)))
+                    $fgGfx.Dispose()
+                }
+                # Downscale to 160x90 thumbnail so changes anywhere in the window/input are caught cheaply
+                $thumb = New-Object System.Drawing.Bitmap(160, 90)
+                $tg = [System.Drawing.Graphics]::FromImage($thumb)
+                $tg.DrawImage($fullBmp, 0, 0, 160, 90)
+                $tg.Dispose()
+                $fullBmp.Dispose()
+                $tms = New-Object System.IO.MemoryStream
+                $thumb.Save($tms, [System.Drawing.Imaging.ImageFormat]::Png)
+                $thumb.Dispose()
+                $b64 = [Convert]::ToBase64String($tms.ToArray())
+                $tms.Dispose()
+                return $b64
+            } catch { return "" }
+        }
+
+        function Test-TypeEffect {
+            if ($hasValuePat -and $null -ne $valuePat) {
+                try {
+                    $valAfter = [string]$valuePat.Current.Value
+                    return ($valAfter -ne $valBefore) -or $valAfter.Contains($Text)
+                } catch { }
+            }
+            if (-not [string]::IsNullOrEmpty($snapBefore)) {
+                $snapAfter = Get-TypeSnapshotHash $captureRect $vs
+                return (-not [string]::IsNullOrEmpty($snapAfter) -and $snapAfter -ne $snapBefore)
+            }
+            return $false
+        }
+
+        $snapBefore = ""
+        if (-not $hasValuePat) {
+            if ($verifyMethod -eq "none") { $verifyMethod = "window-thumb" }
+            $snapBefore = Get-TypeSnapshotHash $captureRect $vs
+        }
+
         Send-TextReliable $Text ([bool]$PressEnter)
         Start-Sleep -Milliseconds 140
-        $effectDetected = $false
-        if (-not [string]::IsNullOrEmpty($snapBefore)) {
-            try {
-                $fgHwnd2 = [MeuxeWin32]::GetForegroundWindow()
-                $r2 = New-Object MeuxeWin32+RECT
-                if ($fgHwnd2 -ne [IntPtr]::Zero -and [MeuxeWin32]::GetWindowRect($fgHwnd2, [ref]$r2)) {
-                    $sw2 = [Math]::Max(32, [Math]::Min(400, $r2.Right - $r2.Left))
-                    $sh2 = [Math]::Max(32, [Math]::Min(300, $r2.Bottom - $r2.Top))
-                    $tb2 = New-Object System.Drawing.Bitmap($sw2, $sh2)
-                    $tg2 = [System.Drawing.Graphics]::FromImage($tb2)
-                    $tg2.CopyFromScreen([Math]::Max(0, $r2.Left), [Math]::Max(0, $r2.Top), 0, 0, (New-Object System.Drawing.Size($sw2, $sh2)))
-                    $tg2.Dispose()
-                    $tms2 = New-Object System.IO.MemoryStream
-                    $tb2.Save($tms2, [System.Drawing.Imaging.ImageFormat]::Png)
-                    $tb2.Dispose()
-                    $snapAfter = [Convert]::ToBase64String($tms2.ToArray())
-                    $tms2.Dispose()
-                    $effectDetected = ($snapAfter -ne $snapBefore)
-                }
-            } catch { }
-        }
-        if (-not $effectDetected -and -not [string]::IsNullOrEmpty($snapBefore)) {
-            # One automatic clipboard fallback retry
+        $effectDetected = Test-TypeEffect
+        $retried = $false
+
+        # 4. Never blind-retry with PressEnter=$true unless ValuePattern PROVED the field was unchanged
+        $canSafeRetry = (-not $effectDetected) -and ($hasValuePat -or (-not [bool]$PressEnter))
+        if ($canSafeRetry -and ($hasValuePat -or -not [string]::IsNullOrEmpty($snapBefore))) {
+            $retried = $true
             Send-TextReliable $Text ([bool]$PressEnter) $true
+            Start-Sleep -Milliseconds 180
+            $effectDetected = Test-TypeEffect
         }
-        [PSCustomObject]@{ target = $Target; typed = $Text; enter = [bool]$PressEnter; verified = $effectDetected } | ConvertTo-Json -Depth 2
+
+        [PSCustomObject]@{
+            target       = $Target
+            typed        = $Text
+            enter        = [bool]$PressEnter
+            verified     = $effectDetected
+            retried      = $retried
+            verifyMethod = $verifyMethod
+        } | ConvertTo-Json -Depth 2
     }
 
     "search-in-app" {
