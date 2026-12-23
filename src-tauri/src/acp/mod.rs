@@ -22,6 +22,7 @@ mod models;
 pub mod moments_engine;
 pub mod native_daemon;
 pub mod native_ocr;
+pub mod native_uia;
 pub mod presence_engine;
 pub mod proactive;
 pub(crate) mod run;
