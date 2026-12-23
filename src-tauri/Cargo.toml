@@ -3,6 +3,7 @@ name = "asuna-desktop"
 version = "2.0.0"
 edition = "2021"
 license = "MIT"
+default-run = "asuna-desktop"
 
 [lib]
 name = "asuna_desktop_lib"
