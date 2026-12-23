@@ -561,8 +561,9 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
         }
       } catch {}
       try {
-        coreModel.setParameterValueById("ParamBrowLY", cur.browY + microBrowY);
-        coreModel.setParameterValueById("ParamBrowRY", cur.browY + microBrowY);
+        const typingBrow = userTypingRef.current ? 0.25 : 0;
+        coreModel.setParameterValueById("ParamBrowLY", cur.browY + microBrowY + typingBrow);
+        coreModel.setParameterValueById("ParamBrowRY", cur.browY + microBrowY + typingBrow);
       } catch {}
       try {
         const tSec = now / 1000;
@@ -1000,30 +1001,13 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
     applyModelLayout();
   }, [applyModelLayout]);
 
-  // Typing awareness
+  // Typing awareness (driven smoothly by the main animation loop via userTypingRef)
   const setTypingReaction = useCallback((isTyping: boolean) => {
     userTypingRef.current = isTyping;
     const model = modelRef.current;
-    if (!model) return;
-
-    if (typingReactionRef.current) {
+    if (model && typingReactionRef.current) {
       model.internalModel.off("beforeModelUpdate", typingReactionRef.current);
       typingReactionRef.current = null;
-    }
-
-    if (isTyping) {
-      const startTime = Date.now();
-      const handler = () => {
-        try {
-          const elapsed = (Date.now() - startTime) / 1000;
-          const coreModel = model.internalModel.coreModel;
-          coreModel.setParameterValueById("ParamAngleZ", Math.sin(elapsed * 2) * 3 + 3.5);
-          coreModel.setParameterValueById("ParamBrowLY", 0.25);
-          coreModel.setParameterValueById("ParamBrowRY", 0.25);
-        } catch {}
-      };
-      typingReactionRef.current = handler;
-      model.internalModel.on("beforeModelUpdate", handler);
     }
   }, []);
 
