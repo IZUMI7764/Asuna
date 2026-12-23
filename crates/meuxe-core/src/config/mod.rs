@@ -117,7 +117,12 @@ impl ConfigManager {
             merged.user.id = crate::character::slugify(&merged.user.name);
         }
 
-        let json = serde_json::to_string_pretty(&merged)?;
+        let mut value = serde_json::to_value(&merged)?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.remove("search");
+            obj.remove("composio");
+        }
+        let json = serde_json::to_string_pretty(&value)?;
         write_atomic_private(&self.config_path, &json)
     }
 

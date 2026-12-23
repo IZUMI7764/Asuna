@@ -572,14 +572,20 @@ fn destructive_action_summary(j: &Value) -> Option<(String, String)> {
         ));
     }
     if command == "file" && action == "delete" && j["permanent"].as_bool() == Some(true) {
+        let display_target = if target.is_empty() {
+            j["path"].as_str().unwrap_or("").trim()
+        } else {
+            target
+        };
         return Some((
             "file:permanent-delete".into(),
-            format!("Confirm permanent deletion of '{target}'"),
+            format!("Confirm permanent deletion of '{display_target}'"),
         ));
     }
     if command == "send-dm" && !is_trusted_contact(query) {
+        let q_key = query.to_ascii_lowercase();
         return Some((
-            "send-dm:unlisted".into(),
+            format!("send-dm:unlisted:{q_key}"),
             format!("Confirm sending DM on '{target}' to unlisted contact '{query}'"),
         ));
     }

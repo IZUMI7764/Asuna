@@ -144,6 +144,11 @@ pub fn start_proactive_monitor(app: AppHandle, data_dir: PathBuf) {
             const CHECKIN_COOLDOWN_SECS: u64 = 20 * 60;
             let mut notified_idle = false;
             let mut active_minutes: u32 = 0;
+            let mut was_long_idle = false;
+            let mut late_tease_sent = false;
+            let mut last_song_title = String::new();
+            let mut song_repeat_count: u32 = 0;
+            let mut last_song_comment_at: u64 = 0;
 
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -159,6 +164,64 @@ pub fn start_proactive_monitor(app: AppHandle, data_dir: PathBuf) {
                 let now = now_secs();
                 let hour = local_hour();
                 let mut h = crate::acp::habits::load_habits(&data_dir);
+
+                if idle >= 45 * 60 {
+                    was_long_idle = true;
+                } else if was_long_idle && idle < 60 {
+                    was_long_idle = false;
+                    let _ = app.emit(
+                        "asuna:proactive",
+                        ProactiveEvent {
+                            kind: "welcome_back".to_string(),
+                            message: "Welcome back! Missed you around here — ready to pick things back up?".to_string(),
+                            expression: "happy".to_string(),
+                            idle_seconds: idle,
+                        },
+                    );
+                    continue;
+                }
+
+                // 4.4 Late-night continuous coding gentle tease (>2.5h, max once per session)
+                if (hour >= 23 || hour < 5) && active_minutes >= 150 && !late_tease_sent && idle < 120 {
+                    late_tease_sent = true;
+                    let _ = app.emit(
+                        "asuna:proactive",
+                        ProactiveEvent {
+                            kind: "late_night_tease".to_string(),
+                            message: "Over two and a half hours straight this late? Grab some water and stretch for a minute, hero.".to_string(),
+                            expression: "smirk".to_string(),
+                            idle_seconds: idle,
+                        },
+                    );
+                    continue;
+                }
+
+                // 4.4 Repeat track comment via native SMTC (45 min cooldown)
+                if idle < 180 && now.saturating_sub(last_song_comment_at) >= 45 * 60 {
+                    if let Ok(np) = crate::acp::context_awareness::context_now_playing() {
+                        if np.active && !np.title.trim().is_empty() {
+                            if np.title == last_song_title {
+                                song_repeat_count = song_repeat_count.saturating_add(1);
+                                if song_repeat_count == 3 {
+                                    last_song_comment_at = now;
+                                    let _ = app.emit(
+                                        "asuna:proactive",
+                                        ProactiveEvent {
+                                            kind: "music_vibe".to_string(),
+                                            message: format!("Still looping \"{}\"? Must be hitting the right vibe right now.", np.title),
+                                            expression: "happy".to_string(),
+                                            idle_seconds: idle,
+                                        },
+                                    );
+                                    continue;
+                                }
+                            } else {
+                                last_song_title = np.title;
+                                song_repeat_count = 1;
+                            }
+                        }
+                    }
+                }
 
                 if idle < 120 {
                     active_minutes = active_minutes.saturating_add(1);

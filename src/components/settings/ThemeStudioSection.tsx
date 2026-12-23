@@ -9,6 +9,13 @@ import {
   saveCustomTheme,
 } from "../../lib/appThemes";
 import type { AmbientEffect, AppThemePreset } from "../../lib/appThemes";
+import {
+  AMBIENT_SOUND_OPTIONS,
+  ambientAudioEngine,
+  loadAmbientSoundSettings,
+  saveAmbientSoundSettings,
+  type AmbientSoundSettings,
+} from "../../lib/ambientAudio";
 import { Button, Field, Input, Notice, SectionTitle, Surface } from "../ui";
 
 const AMBIENT_OPTIONS: Array<{ id: AmbientEffect; label: string }> = [
@@ -28,7 +35,14 @@ export function ThemeStudioSection() {
   const [ink, setInk] = useState("#f3f0ff");
   const [accent, setAccent] = useState("#f472b6");
   const [ambient, setAmbient] = useState<AmbientEffect>("stars");
+  const [sound, setSound] = useState<AmbientSoundSettings>(() => loadAmbientSoundSettings());
   const [notice, setNotice] = useState<string | null>(null);
+
+  const updateSound = (next: AmbientSoundSettings) => {
+    setSound(next);
+    saveAmbientSoundSettings(next);
+    ambientAudioEngine.apply(next);
+  };
 
   const selectTheme = (theme: AppThemePreset) => {
     applyAppTheme(theme);
@@ -188,6 +202,53 @@ export function ThemeStudioSection() {
           >
             Save &amp; apply custom theme
           </Button>
+        </Surface>
+      </div>
+
+      <div>
+        <SectionTitle>Ambient soundscapes</SectionTitle>
+        <Surface tone="raised" elevation="soft" className="space-y-3 p-4">
+          <p className="text-xs text-ink-3">
+            Optional cozy background audio. Automatically ducks softly whenever Asuna speaks or listens.
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {AMBIENT_SOUND_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => updateSound({ ...sound, id: opt.id })}
+                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                  sound.id === opt.id
+                    ? "bg-accent-100 text-accent-700"
+                    : "bg-well text-ink-2 hover:bg-well-2 hover:text-ink"
+                }`}
+              >
+                {opt.icon} {opt.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => updateSound({ ...sound, muted: !sound.muted })}
+              className="rounded-full bg-well px-3 py-1 text-xs font-medium text-ink-2 transition-colors hover:bg-well-2 hover:text-ink"
+            >
+              {sound.muted ? "Unmute" : "Mute"}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={sound.volume}
+              onChange={(e) => updateSound({ ...sound, volume: Number(e.target.value) })}
+              className="h-1.5 flex-1 accent-accent-500"
+              aria-label="Ambient volume"
+            />
+            <span className="w-9 text-right text-xs text-ink-3">
+              {Math.round(sound.volume * 100)}%
+            </span>
+          </div>
         </Surface>
       </div>
     </div>

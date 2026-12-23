@@ -112,6 +112,8 @@ struct TurnNotesRaw {
     #[serde(default)]
     remember: Vec<String>,
     #[serde(default)]
+    forget: Vec<String>,
+    #[serde(default)]
     moment: Option<String>,
     #[serde(default, deserialize_with = "deserialize_mood")]
     mood: Option<MoodNote>,
@@ -169,6 +171,7 @@ pub fn parse_turn_notes(trailer: &str) -> Option<TurnNotes> {
     let raw: TurnNotesRaw = serde_json::from_str(json).ok()?;
     Some(TurnNotes {
         remember: raw.remember,
+        forget: raw.forget,
         moment: raw.moment,
         mood: raw.mood,
         closeness: raw.closeness,
@@ -186,6 +189,7 @@ fn strip_code_fences(text: &str) -> String {
 
 const TURN_NOTE_KEYS: &[&str] = &[
     "remember",
+    "forget",
     "moment",
     "mood",
     "closeness",

@@ -140,6 +140,15 @@ impl CompanionMemory {
                 upsert_fact(&mut facts, trimmed, FactSource::Agent, now);
             }
 
+            // 4.3 Retract mistaken/outdated facts matched by substring
+            for pattern in &notes.forget {
+                let needle = pattern.trim().to_ascii_lowercase();
+                if needle.is_empty() {
+                    continue;
+                }
+                facts.retain(|f| !f.text.to_ascii_lowercase().contains(&needle));
+            }
+
             if let Some(ref note) = notes.mood {
                 mood_changed = apply_mood_note(&mut bond.mood, note, now);
             }
@@ -185,6 +194,9 @@ impl CompanionMemory {
         bond.turns += 1;
         bond.last_talked_at = Some(now);
         bond.updated_at = now;
+
+        // 4.3 Group moments older than 90 days into a single monthly summary moment
+        consolidate_old_moments(&mut moments, now);
 
         self.persist_all(&dir, &bond, &facts, &moments)?;
         self.put_cache(character_id, user_id, &bond, &facts, &moments);
@@ -550,6 +562,41 @@ fn cap_moments_newest_first(moments: &[Moment], cap: usize) -> Vec<Moment> {
     sorted.sort_by(|a, b| b.at.cmp(&a.at));
     sorted.truncate(cap);
     sorted
+}
+
+/// Group moments older than 90 days into a single summary moment per month.
+fn consolidate_old_moments(moments: &mut Vec<Moment>, now: DateTime<Utc>) {
+    use chrono::Datelike;
+    let cutoff = now - chrono::Duration::days(90);
+    let mut recent = Vec::new();
+    let mut by_month: HashMap<(i32, u32), Vec<Moment>> = HashMap::new();
+
+    for m in moments.drain(..) {
+        if m.at < cutoff {
+            by_month.entry((m.at.year(), m.at.month())).or_default().push(m);
+        } else {
+            recent.push(m);
+        }
+    }
+
+    for ((year, month), group) in by_month {
+        if group.len() <= 1 {
+            recent.extend(group);
+            continue;
+        }
+        let latest_at = group.iter().map(|m| m.at).max().unwrap_or(cutoff);
+        let max_weight = group.iter().map(|m| m.weight).fold(0.5_f64, f64::max);
+        let count = group.len();
+        recent.push(Moment {
+            id: format!("summary-{year}-{month:02}"),
+            at: latest_at,
+            summary: format!("Monthly summary ({year}-{month:02}): {count} shared moments together."),
+            feeling: None,
+            weight: max_weight,
+        });
+    }
+
+    *moments = recent;
 }
 
 #[cfg(test)]

@@ -1,5 +1,12 @@
 import { useState } from "react";
 import type { OutfitPreset } from "../../api/tauri";
+import {
+  AMBIENT_SOUND_OPTIONS,
+  ambientAudioEngine,
+  loadAmbientSoundSettings,
+  saveAmbientSoundSettings,
+  type AmbientSoundId,
+} from "../../lib/ambientAudio";
 
 export interface StageModesState {
   sharedSilence: boolean;
@@ -27,6 +34,14 @@ export function VibePopover({
   busyKey: string | null;
 }) {
   const [songStatus, setSongStatus] = useState<"idle" | "playing">("idle");
+  const [sound, setSound] = useState(() => loadAmbientSoundSettings());
+
+  const pickSound = (id: AmbientSoundId) => {
+    const next = { ...sound, id, muted: false };
+    setSound(next);
+    saveAmbientSoundSettings(next);
+    ambientAudioEngine.apply(next);
+  };
 
   const modeChips: Array<{
     key: keyof StageModesState;
@@ -96,6 +111,28 @@ export function VibePopover({
           </div>
         </div>
       )}
+
+      <div>
+        <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+          Ambient
+        </p>
+        <div className="flex flex-wrap gap-1">
+          {AMBIENT_SOUND_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => pickSound(opt.id)}
+              className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                sound.id === opt.id
+                  ? "bg-accent-100 text-accent-700"
+                  : "bg-well text-ink-2 hover:bg-well-2 hover:text-ink"
+              }`}
+            >
+              {opt.icon} {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
 
       <div className="border-t border-line/60 pt-2">
         <button

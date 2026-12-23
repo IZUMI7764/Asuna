@@ -4,6 +4,7 @@ import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { useWindow } from "../hooks/useWindow";
 import { ChatComposer } from "./chat/ChatComposer";
 import { MiniToolPills } from "./MiniToolPill";
+import { deriveThinkingLabel } from "../lib/thinkingStatus";
 import type { ToolCallStatus } from "../types";
 import { hasSeenHint, markHintSeen } from "../lib/firstRunHints";
 import {
@@ -165,6 +166,7 @@ export function MiniWidget({
   const showBottomChrome = bottomDockHover || inputFocused || input.trim().length > 0;
 
   const showThinkingStatus = !caption && (isStreaming || (speechSessionActive && !speaking));
+  const thinkingLabel = deriveThinkingLabel(toolCalls, toolCalls.length > 0);
 
   return (
     <div
@@ -195,7 +197,7 @@ export function MiniWidget({
             pulse
             className="bg-surface-2/95 shadow-soft"
           >
-            {listening ? "Listening" : showThinkingStatus ? "Thinking" : "Speaking"}
+            {listening ? "Listening" : showThinkingStatus ? thinkingLabel : "Speaking"}
           </Pill>
         </div>
       )}

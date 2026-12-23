@@ -14,6 +14,8 @@ import { FreeroamPet } from "./components/FreeroamPet";
 import { StageEmptyState } from "./components/stage/StageEmptyState";
 import { VibePopover, type StageModesState } from "./components/stage/VibePopover";
 import { BondPanel } from "./components/stage/BondPanel";
+import { KeyboardCheatsheet } from "./components/stage/KeyboardCheatsheet";
+import { ambientAudioEngine, loadAmbientSoundSettings } from "./lib/ambientAudio";
 import { WhisperDownloadCard } from "./components/voice/WhisperDownloadCard";
 import { cleanCompanionDisplayText } from "./hooks/useChat";
 import { useCompanionSession } from "./hooks/useCompanionSession";
@@ -180,6 +182,8 @@ function App() {
   const [secondsSinceLastTalk, setSecondsSinceLastTalk] = useState<number | null>(null);
   const [activeAction, setActiveAction] = useState<CompanionActionId>("idle");
   const [stageReaction, setStageReaction] = useState<string | null>(null);
+  const [cheatsheetOpen, setCheatsheetOpen] = useState(false);
+  const [patParticles, setPatParticles] = useState<Array<{ id: number; x: number; y: number; glyph: string }>>([]);
   const stageReactionTimerRef = useRef<number | null>(null);
   const stageTapRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -311,6 +315,36 @@ function App() {
       onStageNotice: handleStageNotice,
       quietAudio: stageModes.sharedSilence || stageModes.watchAlong,
     });
+  useEffect(() => {
+    ambientAudioEngine.setDucked(speaking || listening);
+  }, [speaking, listening]);
+
+  useEffect(() => {
+    const startAmbient = () => ambientAudioEngine.apply(loadAmbientSoundSettings());
+    window.addEventListener("pointerdown", startAmbient, { once: true });
+    const onAmbientChanged = () => ambientAudioEngine.apply(loadAmbientSoundSettings());
+    window.addEventListener("asuna:ambient-changed", onAmbientChanged);
+    return () => {
+      window.removeEventListener("pointerdown", startAmbient);
+      window.removeEventListener("asuna:ambient-changed", onAmbientChanged);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      const inInput = tag === "input" || tag === "textarea";
+      if ((e.ctrlKey && e.key === "/") || (!inInput && !e.ctrlKey && !e.altKey && !e.metaKey && e.key === "?")) {
+        e.preventDefault();
+        setCheatsheetOpen((o) => !o);
+      } else if (e.key === "Escape" && cheatsheetOpen) {
+        setCheatsheetOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [cheatsheetOpen]);
+
   const { miniComposerTrigger, fullChatInputRef } = useGlobalShortcuts({
     isMiniMode, selectedCharId, toggleMini, onMicToggle: handleMicToggle,
   });
@@ -779,6 +813,11 @@ function App() {
           <>
             <div
               className={`absolute inset-0 ${activeAction === "sleep" ? "freeroam-sleep" : ""}`}
+              style={{
+                background:
+                  "radial-gradient(circle at 50% 42%, var(--asuna-mood-glow, transparent) 0%, transparent 62%)",
+                transition: "background 1.2s ease",
+              }}
               onPointerDownCapture={(e) => {
                 stageTapRef.current = { x: e.clientX, y: e.clientY };
               }}
@@ -793,9 +832,33 @@ function App() {
                 setActiveAction("idle");
                 setCurrentExpression(reaction.expression);
                 showStageReaction(reaction.line, 4000);
+                // 4.5 Headpat sparkle/heart particles on head or face tap
+                if (reaction.zone === "head" || reaction.zone === "face") {
+                  const baseId = Date.now();
+                  const px = e.clientX - rect.left;
+                  const py = e.clientY - rect.top;
+                  const spawned = [
+                    { id: baseId, x: px - 14, y: py - 4, glyph: "✨" },
+                    { id: baseId + 1, x: px, y: py - 14, glyph: "💖" },
+                    { id: baseId + 2, x: px + 14, y: py - 6, glyph: "✨" },
+                  ];
+                  setPatParticles((prev) => [...prev, ...spawned]);
+                  window.setTimeout(() => {
+                    setPatParticles((prev) => prev.filter((p) => p.id < baseId));
+                  }, 650);
+                }
               }}
             >
               {!addCharacterOpen ? avatarCanvas : null}
+              {patParticles.map((p) => (
+                <span
+                  key={p.id}
+                  style={{ left: p.x, top: p.y }}
+                  className="asuna-headpat-particle pointer-events-none absolute z-30 text-base"
+                >
+                  {p.glyph}
+                </span>
+              ))}
             </div>
 
             <CharacterSelect
@@ -1051,6 +1114,8 @@ function App() {
         onClose={() => setAddCharacterOpen(false)}
         onCreated={handleCharacterCreated}
       />
+
+      <KeyboardCheatsheet open={cheatsheetOpen} onClose={() => setCheatsheetOpen(false)} />
     </div>
   );
 }

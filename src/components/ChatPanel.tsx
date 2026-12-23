@@ -10,6 +10,7 @@ import { ToolCallBubble } from "./ToolCallBubble";
 import { ChatComposer } from "./chat/ChatComposer";
 import { RichChatContent } from "./chat/RichChatContent";
 import { relativeTime } from "../lib/relativeTime";
+import { deriveThinkingLabel } from "../lib/thinkingStatus";
 import {
   AsciiAccent,
   Button,
@@ -399,12 +400,15 @@ export function ChatPanel({
 
   // ⚡ Bolt: Wrap O(N) array operations on the timeline in useMemo to prevent
   // traversing the entire history on every single streaming text update.
-  const { hasRunningTool, hasAnyTool } = useMemo(() => {
+  const { hasRunningTool, thinkingLabel } = useMemo(() => {
+    const toolCalls = timeline
+      .filter((item): item is Extract<ChatTimelineItem, { kind: "tool" }> => item.kind === "tool")
+      .map((item) => item.call);
+    const anyTool = toolCalls.length > 0;
     return {
-      hasRunningTool: timeline.some(
-        (item) => item.kind === "tool" && item.call.status === "running",
-      ),
-      hasAnyTool: timeline.some((item) => item.kind === "tool"),
+      hasRunningTool: toolCalls.some((call) => call.status === "running"),
+      hasAnyTool: anyTool,
+      thinkingLabel: deriveThinkingLabel(toolCalls, anyTool),
     };
   }, [timeline]);
 
@@ -512,7 +516,7 @@ export function ChatPanel({
               <div className="flex items-center gap-3">
                 <Dots />
                 <span className="text-xs font-medium text-ink-3">
-                  {hasAnyTool ? "Continuing" : "Thinking"}
+                  {thinkingLabel}
                 </span>
               </div>
             </div>

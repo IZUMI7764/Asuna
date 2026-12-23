@@ -166,6 +166,8 @@ pub struct TurnNotes {
     #[serde(default)]
     pub remember: Vec<String>,
     #[serde(default)]
+    pub forget: Vec<String>,
+    #[serde(default)]
     pub moment: Option<String>,
     #[serde(default)]
     pub mood: Option<MoodNote>,
