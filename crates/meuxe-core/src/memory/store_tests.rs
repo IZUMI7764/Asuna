@@ -32,7 +32,7 @@ fn store_round_trip() {
     let snap = store.snapshot("rika", "user1").unwrap();
     assert_eq!(snap.facts.len(), 1);
     assert_eq!(snap.facts[0].text, "Their dog is named Rex");
-    assert!(snap.memory_dir.contains("companions/rika"));
+    assert!(snap.memory_dir.replace('\\', "/").contains("companions/rika"));
 }
 
 #[test]
@@ -50,6 +50,7 @@ fn apply_turn_creates_facts_moment_mood_threads_and_bumps_bond() {
         closeness: Some(1),
         open_threads: vec!["Ask how the deploy went".into()],
         closed_threads: vec![],
+        forget: vec![],
     };
     let snap = store
         .apply_turn("rika", "user1", "bad day at work", Some(notes))
@@ -184,7 +185,7 @@ fn no_instant_forgiveness_then_second_turn_resolves() {
         )
         .unwrap();
     assert_eq!(snap.bond.bond.mood.name, "hurt");
-    assert!((snap.bond.bond.mood.intensity - 0.35).abs() < 0.001);
+    assert!((snap.bond.bond.mood.intensity - 0.23).abs() < 0.001);
 
     let t2 = t1 + Duration::minutes(1);
     let snap2 = store

@@ -1144,7 +1144,6 @@ mod tests {
 
     #[test]
     fn test_directory_cache_invalidates_on_section_edit() {
-        use std::fs::File;
         use std::time::Duration;
 
         let tmp = TempDir::new().unwrap();
@@ -1173,7 +1172,12 @@ mod tests {
         )
         .unwrap();
         let later = SystemTime::now() + Duration::from_secs(5);
-        File::open(&soul_path).unwrap().set_modified(later).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&soul_path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
 
         let after = loader.load_character(&id).unwrap();
         assert!(after

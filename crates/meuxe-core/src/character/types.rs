@@ -95,7 +95,8 @@ mod ipc_types_tests {
         }
         let checked_in = std::fs::read_to_string(path).expect("Run npm run types:generate");
         assert_eq!(
-            checked_in, generated,
+            checked_in.replace("\r\n", "\n"),
+            generated.replace("\r\n", "\n"),
             "IPC types are stale. Run npm run types:generate and rebuild the frontend."
         );
     }

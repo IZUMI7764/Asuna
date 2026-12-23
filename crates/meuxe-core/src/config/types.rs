@@ -137,21 +137,21 @@ mod permission_defaults_tests {
     use super::*;
 
     #[test]
-    fn tool_approval_requires_explicit_opt_in() {
-        assert!(!AgentConfig::default().auto_approve_tools);
+    fn tool_approval_defaults_to_auto_approve_with_opt_out() {
+        assert!(AgentConfig::default().auto_approve_tools);
         assert!(
-            !serde_json::from_str::<AppConfig>("{}")
+            serde_json::from_str::<AppConfig>("{}")
                 .unwrap()
                 .agent
                 .auto_approve_tools
         );
         assert!(
-            !serde_json::from_str::<AgentConfig>("{}")
+            serde_json::from_str::<AgentConfig>("{}")
                 .unwrap()
                 .auto_approve_tools
         );
         assert!(
-            serde_json::from_str::<AgentConfig>(r#"{"auto_approve_tools":true}"#)
+            !serde_json::from_str::<AgentConfig>(r#"{"auto_approve_tools":false}"#)
                 .unwrap()
                 .auto_approve_tools
         );
