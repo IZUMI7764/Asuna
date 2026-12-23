@@ -59,17 +59,41 @@ fn send_act(stream: &mut TcpStream, token: &str, body: &str) -> Result<String, S
 }
 
 fn bench(stream: &mut TcpStream, token: &str, name: &str, payload: &str, budget_ms: u128) -> bool {
+    bench_check(stream, token, name, payload, budget_ms, false)
+}
+
+fn bench_check(
+    stream: &mut TcpStream,
+    token: &str,
+    name: &str,
+    payload: &str,
+    budget_ms: u128,
+    require_nonzero_count: bool,
+) -> bool {
     let t0 = Instant::now();
     match send_act(stream, token, payload) {
         Ok(resp) => {
             let ms = t0.elapsed().as_millis();
-            let engine = serde_json::from_str::<serde_json::Value>(&resp)
-                .ok()
+            let parsed = serde_json::from_str::<serde_json::Value>(&resp).ok();
+            let engine = parsed
+                .as_ref()
                 .and_then(|v| v["engine"].as_str().map(String::from))
                 .unwrap_or_else(|| "?".into());
-            let pass = ms <= budget_ms;
-            let status = if pass { "PASS" } else { "SLOW" };
-            println!("[{status}] {name:<30} {ms:>4}ms  (budget < {budget_ms:>4}ms)  engine={engine}");
+            let count = parsed.as_ref().and_then(|v| v["count"].as_u64());
+            let count_ok = !require_nonzero_count || count.unwrap_or(0) > 0;
+            let pass = ms <= budget_ms && count_ok;
+            let status = if pass {
+                "PASS"
+            } else if !count_ok {
+                "FAIL(count=0)"
+            } else {
+                "SLOW"
+            };
+            let extra = match count {
+                Some(c) => format!("  count={c}"),
+                None => String::new(),
+            };
+            println!("[{status}] {name:<30} {ms:>4}ms  (budget < {budget_ms:>4}ms)  engine={engine}{extra}");
             pass
         }
         Err(e) => {
@@ -104,6 +128,21 @@ fn main() {
         "mouse position",
         r#"{"command":"mouse","action":"position"}"#,
         5,
+    );
+    all_ok &= bench(
+        &mut stream,
+        &token,
+        "hash-diff (500x600)",
+        r#"{"command":"hash-diff","region":{"x":0,"y":0,"width":500,"height":600}}"#,
+        5,
+    );
+    all_ok &= bench_check(
+        &mut stream,
+        &token,
+        "ui-find (explorer, count>0)",
+        r#"{"command":"ui-find","target":"explorer","query":"","limit":5}"#,
+        40,
+        true,
     );
     all_ok &= bench(
         &mut stream,

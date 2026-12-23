@@ -2267,6 +2267,24 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         append_audit_log(&command, action, target, true);
         return Ok(out);
     }
+    if command == "hash-diff" {
+        let crop = crate::acp::native_ocr::parse_region_json(&j["region"]);
+        let sig = crate::acp::wgc_capture::hash_window_region(0, crop);
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let body = match sig {
+            Some(s) => json!({
+                "engine": "native-rust",
+                "ok": true,
+                "hash": s.hash,
+                "meanLuma": (s.mean_luma * 100.0).round() / 100.0
+            }),
+            None => json!({ "engine": "native-rust", "ok": false, "error": "hash_window_region failed" }),
+        };
+        let out = stamp_response(body.to_string(), "native-rust", elapsed_ms);
+        record_telemetry(state, &command, elapsed_ms, false, None).await;
+        append_audit_log(&command, action, target, true);
+        return Ok(out);
+    }
 
     // 4.7b Silent emergency abort BEFORE window moves, snaps, mouse, or keyboard actions
     let is_gui_cmd = matches!(
