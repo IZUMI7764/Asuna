@@ -278,10 +278,10 @@ export function useCompanionSession({
   }, [listening, speaking, speechSessionActive, clearQueue, startListening, stopListening, handleSend]);
 
   const replayVoice = useCallback(
-    (text: string) => {
+    (text: string, expression = "neutral") => {
       unlockAudioPlayback();
       const id = `replay-${Date.now()}`;
-      addSentence(id, { index: 0, text, expression: "neutral" });
+      addSentence(id, { index: 0, text, expression });
       markTextDone(id);
     },
     [addSentence, markTextDone],

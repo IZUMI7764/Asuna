@@ -30,7 +30,7 @@ interface Props {
   onMicToggle: () => void;
   onToolConfirm?: (permissionId: string, approved: boolean) => void;
   onCancel?: () => void;
-  onReplayVoice?: (text: string) => void;
+  onReplayVoice?: (text: string, expression?: string) => void;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
   /** Timeline only: for sidebar layout with external input bar */
   hideInput?: boolean;
@@ -165,7 +165,7 @@ const MessageBubble = memo(function MessageBubble({
   dark?: boolean;
   onCopy?: (text: string) => void;
   onRegenerate?: () => void;
-  onReplayVoice?: (text: string) => void;
+  onReplayVoice?: (text: string, expression?: string) => void;
 }) {
   const isUser = role === "user";
   const [copied, setCopied] = useState(false);
@@ -223,7 +223,7 @@ const MessageBubble = memo(function MessageBubble({
         {!isUser && onReplayVoice && (
           <button
             type="button"
-            onClick={() => onReplayVoice(text)}
+            onClick={() => onReplayVoice(text, expression)}
             title="Replay voice"
             className="rounded px-1 py-0.5 transition-colors hover:bg-well hover:text-ink"
           >
