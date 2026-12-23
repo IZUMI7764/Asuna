@@ -12,10 +12,16 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 
 pub const NATIVE_DAEMON_ADDR: &str = "127.0.0.1:47891";
 pub const NATIVE_DAEMON_VERSION: &str = "2.1.0-native";
+
+struct UiJob {
+    payload: Value,
+    started: std::time::Instant,
+    reply: oneshot::Sender<Option<Result<String, String>>>,
+}
 
 struct DaemonState {
     token: String,
@@ -24,7 +30,7 @@ struct DaemonState {
     events: Mutex<VecDeque<Value>>,
     queue: Mutex<VecDeque<Value>>,
     confirm_tokens: Mutex<HashMap<String, (String, u64)>>,
-    ui_mutex: Mutex<()>,
+    ui_tx: mpsc::Sender<UiJob>,
     shutdown: Notify,
 }
 
@@ -1327,6 +1333,386 @@ fn stamp_response(raw: String, default_engine: &str, elapsed_ms: u64) -> String 
     raw
 }
 
+/// Runs all blocking Win32 / WGC / OCR / UIA commands synchronously on the dedicated STA thread.
+/// Returns `Some(Ok(json))` if handled natively, `Some(Err(e))` on hard error, or `None` to fall back to PS.
+fn run_native_ui_sync(j: &Value, started: std::time::Instant) -> Option<Result<String, String>> {
+    let command = j["command"].as_str().unwrap_or("").to_lowercase();
+    let action = j["action"].as_str().unwrap_or("");
+    let target = j["target"].as_str().unwrap_or("");
+
+    let resolve_hwnd = |explicit: i64, tgt: &str| -> isize {
+        if explicit != 0 {
+            return explicit as isize;
+        }
+        if !tgt.trim().is_empty() {
+            let needle = tgt.trim().to_lowercase();
+            #[cfg(windows)]
+            {
+                return native_list_windows()
+                    .as_array()
+                    .and_then(|arr| {
+                        arr.iter()
+                            .find(|w| window_matches_target(w, &needle))
+                            .and_then(|w| w["hwnd"].as_i64())
+                    })
+                    .unwrap_or(0) as isize;
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = needle;
+            }
+        }
+        0
+    };
+
+    if command == "capture-window" {
+        let explicit_hwnd = j["hwnd"].as_i64().unwrap_or(0);
+        let hwnd = {
+            let h = resolve_hwnd(explicit_hwnd, target);
+            if h != 0 {
+                h
+            } else {
+                #[cfg(windows)]
+                unsafe {
+                    #[link(name = "user32")]
+                    extern "system" {
+                        fn GetForegroundWindow() -> isize;
+                    }
+                    GetForegroundWindow()
+                }
+                #[cfg(not(windows))]
+                { 0 }
+            }
+        };
+        let out_path = j["path"].as_str();
+        return Some(match crate::acp::wgc_capture::capture_window_wgc(hwnd, out_path) {
+            Ok(v) => Ok(stamp_response(
+                v.to_string(),
+                "native-rust",
+                started.elapsed().as_millis() as u64,
+            )),
+            Err(e) => Err(e),
+        });
+    }
+
+    if command == "window" {
+        if let Ok(win_res) = native_window_action(target, action) {
+            return Some(Ok(stamp_response(
+                win_res.to_string(),
+                "native-rust",
+                started.elapsed().as_millis() as u64,
+            )));
+        }
+        return None;
+    }
+
+    if command == "snap" {
+        let position = j["position"].as_str().unwrap_or("");
+        if let Ok(snap_res) = native_snap_window(target, position) {
+            return Some(Ok(stamp_response(
+                snap_res.to_string(),
+                "native-rust",
+                started.elapsed().as_millis() as u64,
+            )));
+        }
+        return None;
+    }
+
+    if command == "mouse" {
+        let x = j["x"].as_i64().unwrap_or(-1);
+        let y = j["y"].as_i64().unwrap_or(-1);
+        let amount = j["amount"].as_i64().unwrap_or(0);
+        let to_x = j["toX"].as_i64().unwrap_or(-1);
+        let to_y = j["toY"].as_i64().unwrap_or(-1);
+        let smooth = j["smooth"].as_bool().unwrap_or(true);
+        #[cfg(windows)]
+        let fg_ok = ensure_foreground_native(target).is_ok();
+        #[cfg(not(windows))]
+        let fg_ok = true;
+        if fg_ok {
+            let sig_hwnd = resolve_hwnd(j["hwnd"].as_i64().unwrap_or(0), target);
+            let track_diff = matches!(
+                action.trim().to_lowercase().as_str(),
+                "click" | "double-click" | "right-click" | "middle-click" | "scroll" | "drag"
+            );
+            let sig_before = if track_diff {
+                crate::acp::wgc_capture::hash_window_region(sig_hwnd, None)
+            } else {
+                None
+            };
+            if let Ok(mut m_res) = native_mouse_action(action, x, y, amount, to_x, to_y, smooth) {
+                if let Some(before) = sig_before {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    if let Some(after) = crate::acp::wgc_capture::hash_window_region(sig_hwnd, None) {
+                        let (changed, diff_pct) = before.diff(&after);
+                        m_res["changed"] = json!(changed);
+                        m_res["diffPct"] = json!(diff_pct);
+                    }
+                }
+                return Some(Ok(stamp_response(
+                    m_res.to_string(),
+                    "native-rust",
+                    started.elapsed().as_millis() as u64,
+                )));
+            }
+        }
+        return None;
+    }
+
+    if command == "hotkey" {
+        let keys = j["keys"].as_str().unwrap_or("");
+        let repeat = j["repeat"].as_u64().unwrap_or(1) as u32;
+        let delay_ms = j["delayMs"].as_u64().unwrap_or(if repeat > 1 { 180 } else { 0 });
+        #[cfg(windows)]
+        let fg_ok = ensure_foreground_native(target).is_ok();
+        #[cfg(not(windows))]
+        let fg_ok = true;
+        if fg_ok {
+            let sig_before = crate::acp::wgc_capture::hash_window_region(0, None);
+            if let Ok(mut hk_res) = native_hotkey(keys, repeat, delay_ms) {
+                if let Some(before) = sig_before {
+                    if let Some(after) = crate::acp::wgc_capture::hash_window_region(0, None) {
+                        let (changed, diff_pct) = before.diff(&after);
+                        hk_res["changed"] = json!(changed);
+                        hk_res["diffPct"] = json!(diff_pct);
+                    }
+                }
+                return Some(Ok(stamp_response(
+                    hk_res.to_string(),
+                    "native-rust",
+                    started.elapsed().as_millis() as u64,
+                )));
+            }
+        }
+        return None;
+    }
+
+    if command == "type" {
+        let text = j["text"].as_str().unwrap_or("");
+        let press_enter = j["pressEnter"].as_bool().unwrap_or(false);
+        let paste_mode = j["pasteMode"].as_bool().unwrap_or(false);
+        let newline_mode = j["newlineMode"].as_str().unwrap_or("enter");
+        #[cfg(windows)]
+        let fg_ok = ensure_foreground_native(target).is_ok();
+        #[cfg(not(windows))]
+        let fg_ok = true;
+        if fg_ok {
+            let sig_before = crate::acp::wgc_capture::hash_window_region(0, None);
+            if let Ok(mut t_res) = native_type(text, press_enter, paste_mode, newline_mode) {
+                if let Some(before) = sig_before {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    if let Some(after) = crate::acp::wgc_capture::hash_window_region(0, None) {
+                        let (changed, diff_pct) = before.diff(&after);
+                        t_res["changed"] = json!(changed);
+                        t_res["diffPct"] = json!(diff_pct);
+                    }
+                }
+                return Some(Ok(stamp_response(
+                    t_res.to_string(),
+                    "native-rust",
+                    started.elapsed().as_millis() as u64,
+                )));
+            }
+        }
+        return None;
+    }
+
+    if matches!(
+        command.as_str(),
+        "screen-read" | "ocr-find" | "ocr-click" | "wait-text" | "ui-find" | "ui-click"
+    ) {
+        let ocr_mode = j["mode"].as_str().unwrap_or("ocr").to_lowercase();
+        let hwnd = resolve_hwnd(j["hwnd"].as_i64().unwrap_or(0), target);
+        let crop = crate::acp::native_ocr::parse_region_json(&j["region"]);
+        let limit = j["limit"].as_u64().unwrap_or(100) as usize;
+        let query = j["query"]
+            .as_str()
+            .or_else(|| j["text"].as_str())
+            .or_else(|| j["contains"].as_str())
+            .unwrap_or("");
+
+        if command == "ui-find" {
+            if let Ok(v) = crate::acp::native_uia::native_ui_find(hwnd, query, limit) {
+                return Some(Ok(stamp_response(
+                    v.to_string(),
+                    "native-rust",
+                    started.elapsed().as_millis() as u64,
+                )));
+            }
+        } else if command == "ui-click" {
+            if !target.trim().is_empty() {
+                #[cfg(windows)]
+                let _ = ensure_foreground_native(target);
+            }
+            let uia_hit = crate::acp::native_uia::native_ui_find(hwnd, query, 20)
+                .ok()
+                .and_then(|v| v["matches"].as_array().and_then(|a| a.first()).cloned());
+            let (hit_opt, hit_method) = if uia_hit.is_some() {
+                (uia_hit, "uia")
+            } else {
+                let ocr_hit = crate::acp::native_ocr::native_ocr_find(hwnd, query, crop)
+                    .ok()
+                    .and_then(|v| v["matches"].as_array().and_then(|a| a.first()).cloned());
+                (ocr_hit, "ocr-fallback")
+            };
+            if let Some(best) = hit_opt {
+                let cx = best["x"].as_i64().unwrap_or(-1);
+                let cy = best["y"].as_i64().unwrap_or(-1);
+                let clicked_text = best["name"]
+                    .as_str()
+                    .or_else(|| best["text"].as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if cx >= 0 && cy >= 0 {
+                    let sig_before = crate::acp::wgc_capture::hash_window_region(hwnd, None);
+                    if native_mouse_action("click", cx, cy, 0, -1, -1, false).is_ok() {
+                        std::thread::sleep(std::time::Duration::from_millis(60));
+                        let (changed, diff_pct) = match (sig_before, crate::acp::wgc_capture::hash_window_region(hwnd, None)) {
+                            (Some(a), Some(b)) => a.diff(&b),
+                            _ => (false, 0.0),
+                        };
+                        return Some(Ok(stamp_response(
+                            json!({
+                                "engine": "native-rust",
+                                "method": hit_method,
+                                "status": "clicked",
+                                "clicked": clicked_text,
+                                "x": cx,
+                                "y": cy,
+                                "changed": changed,
+                                "diffPct": diff_pct,
+                                "verified": changed,
+                            })
+                            .to_string(),
+                            "native-rust",
+                            started.elapsed().as_millis() as u64,
+                        )));
+                    }
+                }
+            } else {
+                return Some(Ok(stamp_response(
+                    json!({
+                        "engine": "native-rust",
+                        "status": "not_found",
+                        "query": query,
+                        "count": 0,
+                        "matches": []
+                    })
+                    .to_string(),
+                    "native-rust",
+                    started.elapsed().as_millis() as u64,
+                )));
+            }
+        } else if command == "screen-read" && ocr_mode == "uia" {
+            if let Ok(v) = crate::acp::native_uia::native_ui_find(hwnd, j["contains"].as_str().unwrap_or(""), limit) {
+                return Some(Ok(stamp_response(
+                    v.to_string(),
+                    "native-rust",
+                    started.elapsed().as_millis() as u64,
+                )));
+            }
+        } else if command == "screen-read" && ocr_mode == "ocr" {
+            let contains = j["contains"].as_str();
+            if let Ok(v) = crate::acp::native_ocr::native_screen_read(hwnd, crop, limit, contains) {
+                return Some(Ok(stamp_response(
+                    v.to_string(),
+                    "native-rust",
+                    started.elapsed().as_millis() as u64,
+                )));
+            }
+        } else if command == "ocr-find" {
+            if let Ok(v) = crate::acp::native_ocr::native_ocr_find(hwnd, query, crop) {
+                return Some(Ok(stamp_response(
+                    v.to_string(),
+                    "native-rust",
+                    started.elapsed().as_millis() as u64,
+                )));
+            }
+        } else if command == "ocr-click" {
+            if !target.trim().is_empty() {
+                #[cfg(windows)]
+                let _ = ensure_foreground_native(target);
+            }
+            if let Ok(found) = crate::acp::native_ocr::native_ocr_find(hwnd, query, crop) {
+                if let Some(best) = found["matches"].as_array().and_then(|a| a.first()) {
+                    let cx = best["x"].as_i64().unwrap_or(-1);
+                    let cy = best["y"].as_i64().unwrap_or(-1);
+                    let clicked_text = best["text"].as_str().unwrap_or("").to_string();
+                    if cx >= 0 && cy >= 0 {
+                        let sig_before = crate::acp::wgc_capture::hash_window_region(hwnd, None);
+                        if native_mouse_action("click", cx, cy, 0, -1, -1, false).is_ok() {
+                            std::thread::sleep(std::time::Duration::from_millis(60));
+                            let (changed, diff_pct) = match (sig_before, crate::acp::wgc_capture::hash_window_region(hwnd, None)) {
+                                (Some(a), Some(b)) => a.diff(&b),
+                                _ => (false, 0.0),
+                            };
+                            return Some(Ok(stamp_response(
+                                json!({
+                                    "engine": "native-rust",
+                                    "status": "clicked",
+                                    "clicked": clicked_text,
+                                    "x": cx,
+                                    "y": cy,
+                                    "changed": changed,
+                                    "diffPct": diff_pct,
+                                    "verified": changed,
+                                })
+                                .to_string(),
+                                "native-rust",
+                                started.elapsed().as_millis() as u64,
+                            )));
+                        }
+                    }
+                } else {
+                    return Some(Ok(stamp_response(
+                        json!({
+                            "engine": "native-rust",
+                            "status": "not_found",
+                            "query": query,
+                            "count": 0,
+                            "matches": []
+                        })
+                        .to_string(),
+                        "native-rust",
+                        started.elapsed().as_millis() as u64,
+                    )));
+                }
+            }
+        } else if command == "wait-text" {
+            let timeout_ms = j["timeoutMs"].as_u64().unwrap_or(5000);
+            if let Ok(v) = crate::acp::native_ocr::native_wait_text(hwnd, query, crop, timeout_ms) {
+                return Some(Ok(stamp_response(
+                    v.to_string(),
+                    "native-rust",
+                    started.elapsed().as_millis() as u64,
+                )));
+            }
+        }
+    }
+
+    None
+}
+
+fn spawn_ui_worker() -> mpsc::Sender<UiJob> {
+    let (tx, mut rx) = mpsc::channel::<UiJob>(64);
+    std::thread::Builder::new()
+        .name("asuna-ui-worker".into())
+        .spawn(move || {
+            enable_per_monitor_dpi_v2();
+            #[cfg(windows)]
+            unsafe {
+                use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+            while let Some(job) = rx.blocking_recv() {
+                let res = run_native_ui_sync(&job.payload, job.started);
+                let _ = job.reply.send(res);
+            }
+        })
+        .expect("spawn asuna-ui-worker thread");
+    tx
+}
+
 async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, String> {
     let started = std::time::Instant::now();
     let command = j["command"].as_str().unwrap_or("").to_lowercase();
@@ -1393,50 +1779,6 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         append_audit_log(&command, action, target, true);
         return Ok(out);
     }
-    // Native Windows Graphics Capture (WGC) frame grabber for DX12 / Vulkan / GPU windows
-    if command == "capture-window" {
-        let explicit_hwnd = j["hwnd"].as_i64().unwrap_or(0) as isize;
-        let hwnd = if explicit_hwnd != 0 {
-            explicit_hwnd
-        } else if !target.trim().is_empty() {
-            let needle = target.trim().to_lowercase();
-            native_list_windows()
-                .as_array()
-                .and_then(|arr| {
-                    arr.iter()
-                        .find(|w| w["title"].as_str().unwrap_or("").to_lowercase().contains(&needle))
-                        .and_then(|w| w["hwnd"].as_i64())
-                })
-                .unwrap_or(0) as isize
-        } else {
-            #[cfg(windows)]
-            unsafe {
-                #[link(name = "user32")]
-                extern "system" {
-                    fn GetForegroundWindow() -> isize;
-                }
-                GetForegroundWindow()
-            }
-            #[cfg(not(windows))]
-            { 0 }
-        };
-        let out_path = j["path"].as_str();
-        let res = crate::acp::wgc_capture::capture_window_wgc(hwnd, out_path);
-        match res {
-            Ok(v) => {
-                append_audit_log(&command, action, target, true);
-                return Ok(stamp_response(
-                    v.to_string(),
-                    "native-rust",
-                    started.elapsed().as_millis() as u64,
-                ));
-            }
-            Err(e) => {
-                append_audit_log(&command, action, target, false);
-                return Err(e);
-            }
-        }
-    }
 
     // 4.7b Silent emergency abort BEFORE window moves, snaps, mouse, or keyboard actions
     let is_gui_cmd = matches!(
@@ -1460,330 +1802,44 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         }
     }
 
-    // Serialize all GUI-mutating actions so clicks/window moves/held modifiers never interleave
-    let _guard = state.ui_mutex.lock().await;
-
-    // 4.6b Native Win32 window, snap, mouse, and hotkey paths (<3ms)
-    if command == "window" {
-        if let Ok(win_res) = native_window_action(target, action) {
-            let out = stamp_response(win_res.to_string(), "native-rust", started.elapsed().as_millis() as u64);
-            append_audit_log(&command, action, target, true);
-            return Ok(out);
-        }
-    }
-    if command == "snap" {
-        let position = j["position"].as_str().unwrap_or("");
-        if let Ok(snap_res) = native_snap_window(target, position) {
-            let out = stamp_response(snap_res.to_string(), "native-rust", started.elapsed().as_millis() as u64);
-            append_audit_log(&command, action, target, true);
-            return Ok(out);
-        }
-    }
-    if command == "mouse" {
-        let x = j["x"].as_i64().unwrap_or(-1);
-        let y = j["y"].as_i64().unwrap_or(-1);
-        let amount = j["amount"].as_i64().unwrap_or(0);
-        let to_x = j["toX"].as_i64().unwrap_or(-1);
-        let to_y = j["toY"].as_i64().unwrap_or(-1);
-        let smooth = j["smooth"].as_bool().unwrap_or(true);
-        #[cfg(windows)]
-        let fg_ok = ensure_foreground_native(target).is_ok();
-        #[cfg(not(windows))]
-        let fg_ok = true;
-        if fg_ok {
-            let sig_hwnd = {
-                let h = j["hwnd"].as_i64().unwrap_or(0) as isize;
-                if h != 0 {
-                    h
-                } else if !target.trim().is_empty() {
-                    let needle = target.trim().to_lowercase();
-                    #[cfg(windows)]
-                    {
-                        native_list_windows()
-                            .as_array()
-                            .and_then(|arr| {
-                                arr.iter()
-                                    .find(|w| window_matches_target(w, &needle))
-                                    .and_then(|w| w["hwnd"].as_i64())
-                            })
-                            .unwrap_or(0) as isize
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        let _ = needle;
-                        0
-                    }
-                } else {
-                    0
-                }
-            };
-            let track_diff = matches!(
-                action.trim().to_lowercase().as_str(),
-                "click" | "double-click" | "right-click" | "middle-click" | "scroll" | "drag"
-            );
-            let sig_before = if track_diff {
-                crate::acp::wgc_capture::hash_window_region(sig_hwnd, None)
-            } else {
-                None
-            };
-            if let Ok(mut m_res) = native_mouse_action(action, x, y, amount, to_x, to_y, smooth) {
-                if let Some(before) = sig_before {
-                    std::thread::sleep(std::time::Duration::from_millis(60));
-                    if let Some(after) = crate::acp::wgc_capture::hash_window_region(sig_hwnd, None) {
-                        let (changed, diff_pct) = before.diff(&after);
-                        m_res["changed"] = json!(changed);
-                        m_res["diffPct"] = json!(diff_pct);
-                    }
-                }
-                let out = stamp_response(m_res.to_string(), "native-rust", started.elapsed().as_millis() as u64);
-                append_audit_log(&command, action, target, true);
-                return Ok(out);
-            }
-        }
-    }
-    if command == "hotkey" {
-        let keys = j["keys"].as_str().unwrap_or("");
-        let repeat = j["repeat"].as_u64().unwrap_or(1) as u32;
-        let delay_ms = j["delayMs"].as_u64().unwrap_or(if repeat > 1 { 180 } else { 0 });
-        #[cfg(windows)]
-        let fg_ok = ensure_foreground_native(target).is_ok();
-        #[cfg(not(windows))]
-        let fg_ok = true;
-        if fg_ok {
-            let sig_before = crate::acp::wgc_capture::hash_window_region(0, None);
-            if let Ok(mut hk_res) = native_hotkey(keys, repeat, delay_ms) {
-                if let Some(before) = sig_before {
-                    if let Some(after) = crate::acp::wgc_capture::hash_window_region(0, None) {
-                        let (changed, diff_pct) = before.diff(&after);
-                        hk_res["changed"] = json!(changed);
-                        hk_res["diffPct"] = json!(diff_pct);
-                    }
-                }
-                let out = stamp_response(hk_res.to_string(), "native-rust", started.elapsed().as_millis() as u64);
-                append_audit_log(&command, action, target, true);
-                return Ok(out);
-            }
-        }
-    }
-    if command == "type" {
-        let text = j["text"].as_str().unwrap_or("");
-        let press_enter = j["pressEnter"].as_bool().unwrap_or(false);
-        let paste_mode = j["pasteMode"].as_bool().unwrap_or(false);
-        let newline_mode = j["newlineMode"].as_str().unwrap_or("enter");
-        #[cfg(windows)]
-        let fg_ok = ensure_foreground_native(target).is_ok();
-        #[cfg(not(windows))]
-        let fg_ok = true;
-        if fg_ok {
-            let sig_before = crate::acp::wgc_capture::hash_window_region(0, None);
-            if let Ok(mut t_res) = native_type(text, press_enter, paste_mode, newline_mode) {
-                if let Some(before) = sig_before {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                    if let Some(after) = crate::acp::wgc_capture::hash_window_region(0, None) {
-                        let (changed, diff_pct) = before.diff(&after);
-                        t_res["changed"] = json!(changed);
-                        t_res["diffPct"] = json!(diff_pct);
-                    }
-                }
-                let out = stamp_response(t_res.to_string(), "native-rust", started.elapsed().as_millis() as u64);
-                append_audit_log(&command, action, target, true);
-                return Ok(out);
-            }
-        }
-    }
-
-    // 3.3 + 4.1 Native UIA & WinRT OCR commands (zero PowerShell spawn)
-    if matches!(
+    // 5.1 Dispatch blocking Win32/WGC/OCR/UIA work onto the single dedicated STA worker thread
+    let is_native_ui_cmd = matches!(
         command.as_str(),
-        "screen-read" | "ocr-find" | "ocr-click" | "wait-text" | "ui-find" | "ui-click"
-    ) {
-        let ocr_mode = j["mode"].as_str().unwrap_or("ocr").to_lowercase();
-        let explicit_hwnd = j["hwnd"].as_i64().unwrap_or(0) as isize;
-        let hwnd = if explicit_hwnd != 0 {
-            explicit_hwnd
-        } else if !target.trim().is_empty() {
-            let needle = target.trim().to_lowercase();
-            #[cfg(windows)]
-            {
-                native_list_windows()
-                    .as_array()
-                    .and_then(|arr| {
-                        arr.iter()
-                            .find(|w| window_matches_target(w, &needle))
-                            .and_then(|w| w["hwnd"].as_i64())
-                    })
-                    .unwrap_or(0) as isize
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = needle;
-                0
-            }
-        } else {
-            0
-        };
-        let crop = crate::acp::native_ocr::parse_region_json(&j["region"]);
-        let limit = j["limit"].as_u64().unwrap_or(100) as usize;
-        let query = j["query"]
-            .as_str()
-            .or_else(|| j["text"].as_str())
-            .or_else(|| j["contains"].as_str())
-            .unwrap_or("");
-
-        if command == "ui-find" {
-            if let Ok(v) = crate::acp::native_uia::native_ui_find(hwnd, query, limit) {
-                let out = stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64);
-                append_audit_log(&command, action, target, true);
-                return Ok(out);
-            }
-        } else if command == "ui-click" {
-            if !target.trim().is_empty() {
-                #[cfg(windows)]
-                let _ = ensure_foreground_native(target);
-            }
-            let uia_hit = crate::acp::native_uia::native_ui_find(hwnd, query, 20)
-                .ok()
-                .and_then(|v| v["matches"].as_array().and_then(|a| a.first()).cloned());
-            let (hit_opt, hit_method) = if uia_hit.is_some() {
-                (uia_hit, "uia")
-            } else {
-                // Automatic OCR fallback in the same call when UIA doesn't find the element
-                let ocr_hit = crate::acp::native_ocr::native_ocr_find(hwnd, query, crop)
-                    .ok()
-                    .and_then(|v| v["matches"].as_array().and_then(|a| a.first()).cloned());
-                (ocr_hit, "ocr-fallback")
-            };
-            if let Some(best) = hit_opt {
-                let cx = best["x"].as_i64().unwrap_or(-1);
-                let cy = best["y"].as_i64().unwrap_or(-1);
-                let clicked_text = best["name"]
-                    .as_str()
-                    .or_else(|| best["text"].as_str())
-                    .unwrap_or("")
-                    .to_string();
-                if cx >= 0 && cy >= 0 {
-                    let sig_before = crate::acp::wgc_capture::hash_window_region(hwnd, None);
-                    if native_mouse_action("click", cx, cy, 0, -1, -1, false).is_ok() {
-                        std::thread::sleep(std::time::Duration::from_millis(60));
-                        let (changed, diff_pct) = match (sig_before, crate::acp::wgc_capture::hash_window_region(hwnd, None)) {
-                            (Some(a), Some(b)) => a.diff(&b),
-                            _ => (false, 0.0),
-                        };
-                        let out = stamp_response(
-                            json!({
-                                "engine": "native-rust",
-                                "method": hit_method,
-                                "status": "clicked",
-                                "clicked": clicked_text,
-                                "x": cx,
-                                "y": cy,
-                                "changed": changed,
-                                "diffPct": diff_pct,
-                                "verified": changed,
-                            })
-                            .to_string(),
-                            "native-rust",
-                            started.elapsed().as_millis() as u64,
-                        );
-                        append_audit_log(&command, action, target, true);
-                        return Ok(out);
+        "capture-window"
+            | "window"
+            | "snap"
+            | "mouse"
+            | "hotkey"
+            | "type"
+            | "screen-read"
+            | "ocr-find"
+            | "ocr-click"
+            | "wait-text"
+            | "ui-find"
+            | "ui-click"
+    );
+    if is_native_ui_cmd {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if state
+            .ui_tx
+            .send(UiJob {
+                payload: j.clone(),
+                started,
+                reply: reply_tx,
+            })
+            .await
+            .is_ok()
+        {
+            if let Ok(Some(native_res)) = reply_rx.await {
+                match &native_res {
+                    Ok(s) => {
+                        let ok = !s.contains("\"status\":\"not_found\"")
+                            && !s.contains("\"found\":false");
+                        append_audit_log(&command, action, target, ok);
                     }
+                    Err(_) => append_audit_log(&command, action, target, false),
                 }
-            } else {
-                let out = stamp_response(
-                    json!({
-                        "engine": "native-rust",
-                        "status": "not_found",
-                        "query": query,
-                        "count": 0,
-                        "matches": []
-                    })
-                    .to_string(),
-                    "native-rust",
-                    started.elapsed().as_millis() as u64,
-                );
-                append_audit_log(&command, action, target, false);
-                return Ok(out);
-            }
-        } else if command == "screen-read" && ocr_mode == "uia" {
-            if let Ok(v) = crate::acp::native_uia::native_ui_find(hwnd, j["contains"].as_str().unwrap_or(""), limit) {
-                let out = stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64);
-                append_audit_log(&command, action, target, true);
-                return Ok(out);
-            }
-        } else if command == "screen-read" && ocr_mode == "ocr" {
-            let contains = j["contains"].as_str();
-            if let Ok(v) = crate::acp::native_ocr::native_screen_read(hwnd, crop, limit, contains) {
-                let out = stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64);
-                append_audit_log(&command, action, target, true);
-                return Ok(out);
-            }
-        } else if command == "ocr-find" {
-            if let Ok(v) = crate::acp::native_ocr::native_ocr_find(hwnd, query, crop) {
-                let out = stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64);
-                append_audit_log(&command, action, target, true);
-                return Ok(out);
-            }
-        } else if command == "ocr-click" {
-            if !target.trim().is_empty() {
-                #[cfg(windows)]
-                let _ = ensure_foreground_native(target);
-            }
-            if let Ok(found) = crate::acp::native_ocr::native_ocr_find(hwnd, query, crop) {
-                if let Some(best) = found["matches"].as_array().and_then(|a| a.first()) {
-                    let cx = best["x"].as_i64().unwrap_or(-1);
-                    let cy = best["y"].as_i64().unwrap_or(-1);
-                    let clicked_text = best["text"].as_str().unwrap_or("").to_string();
-                    if cx >= 0 && cy >= 0 {
-                        let sig_before = crate::acp::wgc_capture::hash_window_region(hwnd, None);
-                        if native_mouse_action("click", cx, cy, 0, -1, -1, false).is_ok() {
-                            std::thread::sleep(std::time::Duration::from_millis(60));
-                            let (changed, diff_pct) = match (sig_before, crate::acp::wgc_capture::hash_window_region(hwnd, None)) {
-                                (Some(a), Some(b)) => a.diff(&b),
-                                _ => (false, 0.0),
-                            };
-                            let out = stamp_response(
-                                json!({
-                                    "engine": "native-rust",
-                                    "status": "clicked",
-                                    "clicked": clicked_text,
-                                    "x": cx,
-                                    "y": cy,
-                                    "changed": changed,
-                                    "diffPct": diff_pct,
-                                    "verified": changed,
-                                })
-                                .to_string(),
-                                "native-rust",
-                                started.elapsed().as_millis() as u64,
-                            );
-                            append_audit_log(&command, action, target, true);
-                            return Ok(out);
-                        }
-                    }
-                } else {
-                    let out = stamp_response(
-                        json!({
-                            "engine": "native-rust",
-                            "status": "not_found",
-                            "query": query,
-                            "count": 0,
-                            "matches": []
-                        })
-                        .to_string(),
-                        "native-rust",
-                        started.elapsed().as_millis() as u64,
-                    );
-                    append_audit_log(&command, action, target, false);
-                    return Ok(out);
-                }
-            }
-        } else if command == "wait-text" {
-            let timeout_ms = j["timeoutMs"].as_u64().unwrap_or(5000);
-            if let Ok(v) = crate::acp::native_ocr::native_wait_text(hwnd, query, crop, timeout_ms) {
-                let out = stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64);
-                append_audit_log(&command, action, target, v["found"].as_bool().unwrap_or(false));
-                return Ok(out);
+                return native_res;
             }
         }
     }
@@ -1835,203 +1891,213 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
     res.map(|s| stamp_response(s, "ps-fallback", started.elapsed().as_millis() as u64))
 }
 
-async fn write_response(stream: &mut TcpStream, status: u16, reason: &str, body: &str) {
+async fn write_response(stream: &mut TcpStream, status: u16, reason: &str, body: &str, keep_alive: bool) {
+    let conn = if keep_alive { "keep-alive" } else { "close" };
     let resp = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: {conn}\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes()).await;
 }
 
 async fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
-    let mut buf = vec![0u8; 65536];
-    let mut total = 0usize;
-    let header_end = loop {
-        let Ok(n) = stream.read(&mut buf[total..]).await else {
-            return;
-        };
-        if n == 0 {
-            return;
-        }
-        total += n;
-        if let Some(pos) = buf[..total].windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-        if total >= buf.len() {
-            write_response(&mut stream, 413, "Payload Too Large", r#"{"error":"Headers too large"}"#).await;
-            return;
-        }
-    };
+    let _ = stream.set_nodelay(true);
+    let mut leftover: Vec<u8> = Vec::new();
 
-    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let mut lines = head.lines();
-    let req_line = lines.next().unwrap_or("");
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next().unwrap_or("").to_uppercase();
-    let path = parts.next().unwrap_or("/").split('?').next().unwrap_or("/").to_lowercase();
-
-    let mut host_hdr = String::new();
-    let mut origin_hdr = String::new();
-    let mut token_hdr = String::new();
-    let mut content_len: usize = 0;
-
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let kl = k.trim().to_lowercase();
-            let vt = v.trim();
-            match kl.as_str() {
-                "host" => host_hdr = vt.to_string(),
-                "origin" => origin_hdr = vt.to_string(),
-                "x-asuna-token" => token_hdr = vt.to_string(),
-                "content-length" => content_len = vt.parse().unwrap_or(0),
-                _ => {}
+    loop {
+        let mut buf = leftover;
+        leftover = Vec::new();
+        let header_end = loop {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
             }
-        }
-    }
-
-    // Security guard: Host check + block browser Origin headers
-    let host_ok = host_hdr.is_empty() || host_hdr == "127.0.0.1:47891" || host_hdr == "localhost:47891";
-    if !host_ok || !origin_hdr.is_empty() {
-        write_response(&mut stream, 403, "Forbidden", r#"{"error":"Forbidden origin or host"}"#).await;
-        return;
-    }
-
-    // Read full request body
-    let body_start = header_end + 4;
-    let mut body_bytes = buf[body_start..total].to_vec();
-    while body_bytes.len() < content_len && body_bytes.len() < 1024 * 1024 {
-        let mut tmp = [0u8; 8192];
-        let Ok(n) = stream.read(&mut tmp).await else {
-            break;
-        };
-        if n == 0 {
-            break;
-        }
-        body_bytes.extend_from_slice(&tmp[..n]);
-    }
-    let body = String::from_utf8_lossy(&body_bytes).into_owned();
-
-    if method == "GET" && path == "/version" {
-        let out = json!({ "version": NATIVE_DAEMON_VERSION, "daemon": "asuna-win-control", "engine": "native-rust" }).to_string();
-        write_response(&mut stream, 200, "OK", &out).await;
-        return;
-    }
-    if path == "/status" || (method == "GET" && path == "/") {
-        let (pending, completed, history) = {
-            let q = state.queue.lock().await;
-            let p = q.iter().filter(|e| e["status"] == "running" || e["status"] == "pending").count();
-            let c = q.iter().filter(|e| e["status"] == "completed").count();
-            (p, c, q.len())
-        };
-        let events_len = state.events.lock().await.len();
-        let out = json!({
-            "status": "ok",
-            "daemon": "asuna-win-control",
-            "engine": "native-rust",
-            "version": NATIVE_DAEMON_VERSION,
-            "queueLength": pending,
-            "pendingCount": pending,
-            "completedCount": completed,
-            "historyCount": history,
-            "idleSeconds": native_idle_seconds(),
-            "events": events_len
-        })
-        .to_string();
-        write_response(&mut stream, 200, "OK", &out).await;
-        return;
-    }
-    if method == "GET" && path == "/events" {
-        let list: Vec<Value> = state.events.lock().await.iter().cloned().collect();
-        write_response(&mut stream, 200, "OK", &Value::Array(list).to_string()).await;
-        return;
-    }
-    if method == "GET" && path == "/queue" {
-        let list: Vec<Value> = state.queue.lock().await.iter().cloned().collect();
-        write_response(&mut stream, 200, "OK", &Value::Array(list).to_string()).await;
-        return;
-    }
-    if method == "POST" {
-        if token_hdr != state.token {
-            write_response(&mut stream, 401, "Unauthorized", r#"{"error":"Unauthorized: missing or invalid X-Asuna-Token"}"#).await;
-            return;
-        }
-        if path == "/shutdown" {
-            record_event(&state, "daemon", "shutdown requested").await;
-            write_response(&mut stream, 200, "OK", r#"{"status":"shutting_down"}"#).await;
-            state.shutdown.notify_waiters();
-            return;
-        }
-        if path == "/events" {
-            if let Ok(ev) = serde_json::from_str::<Value>(&body) {
-                record_event(&state, ev["type"].as_str().unwrap_or("event"), ev["message"].as_str().unwrap_or("")).await;
+            if buf.len() >= 65536 {
+                write_response(&mut stream, 413, "Payload Too Large", r#"{"error":"Headers too large"}"#, false).await;
+                return;
             }
-            write_response(&mut stream, 200, "OK", r#"{"status":"recorded"}"#).await;
-            return;
-        }
-        if path == "/queue" {
-            let Ok(j) = serde_json::from_str::<Value>(&body) else {
-                write_response(&mut stream, 400, "Bad Request", r#"{"error":"Invalid JSON"}"#).await;
+            let mut tmp = [0u8; 4096];
+            let read_res = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                stream.read(&mut tmp),
+            )
+            .await;
+            let Ok(Ok(n)) = read_res else {
                 return;
             };
-            let task_id = format!("{:x}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() & 0xFFFF_FFFF);
-            let mut entry = json!({
-                "id": task_id,
-                "status": "running",
-                "createdAt": now_iso_approx(),
-                "payload": j,
-                "result": "",
-                "error": ""
-            });
-            match execute_payload(&state, &j).await {
-                Ok(res) => {
-                    entry["status"] = json!("completed");
-                    entry["result"] = json!(res);
-                    record_event(&state, "task_completed", &format!("task {task_id} finished")).await;
-                }
-                Err(e) => {
-                    entry["status"] = json!("failed");
-                    entry["error"] = json!(e);
-                    record_event(&state, "task_failed", &format!("task {task_id} failed: {e}")).await;
+            if n == 0 {
+                return;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        };
+
+        let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+        let mut lines = head.lines();
+        let req_line = lines.next().unwrap_or("");
+        let mut parts = req_line.split_whitespace();
+        let method = parts.next().unwrap_or("").to_uppercase();
+        let path = parts.next().unwrap_or("/").split('?').next().unwrap_or("/").to_lowercase();
+
+        let mut host_hdr = String::new();
+        let mut origin_hdr = String::new();
+        let mut token_hdr = String::new();
+        let mut content_len: usize = 0;
+        let mut keep_alive = true;
+
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                let kl = k.trim().to_lowercase();
+                let vt = v.trim();
+                match kl.as_str() {
+                    "host" => host_hdr = vt.to_string(),
+                    "origin" => origin_hdr = vt.to_string(),
+                    "x-asuna-token" => token_hdr = vt.to_string(),
+                    "content-length" => content_len = vt.parse().unwrap_or(0),
+                    "connection" => {
+                        if vt.eq_ignore_ascii_case("close") {
+                            keep_alive = false;
+                        }
+                    }
+                    _ => {}
                 }
             }
-            {
-                let mut q = state.queue.lock().await;
-                q.push_back(entry.clone());
-                while q.len() > 50 {
-                    q.pop_front();
-                }
-            }
-            write_response(&mut stream, 200, "OK", &entry.to_string()).await;
+        }
+
+        // Security guard: Host check + block browser Origin headers
+        let host_ok = host_hdr.is_empty() || host_hdr == "127.0.0.1:47891" || host_hdr == "localhost:47891";
+        if !host_ok || !origin_hdr.is_empty() {
+            write_response(&mut stream, 403, "Forbidden", r#"{"error":"Forbidden origin or host"}"#, false).await;
             return;
         }
-        if path == "/act" || path == "/" {
-            if body.trim().is_empty() {
-                write_response(&mut stream, 200, "OK", r#"{"status":"ok","daemon":"asuna-win-control","engine":"native-rust"}"#).await;
-                return;
-            }
-            let Ok(j) = serde_json::from_str::<Value>(&body) else {
-                write_response(&mut stream, 400, "Bad Request", r#"{"error":"Invalid JSON"}"#).await;
+
+        // Read full request body, preserving pipelined bytes in `leftover`
+        let body_start = header_end + 4;
+        let mut body_bytes = buf[body_start..].to_vec();
+        while body_bytes.len() < content_len && body_bytes.len() < 1024 * 1024 {
+            let mut tmp = [0u8; 8192];
+            let Ok(n) = stream.read(&mut tmp).await else {
                 return;
             };
-            match execute_payload(&state, &j).await {
-                Ok(res) => {
-                    record_event(&state, "act", &format!("command={}", j["command"].as_str().unwrap_or(""))).await;
-                    write_response(&mut stream, 200, "OK", &res).await;
-                }
-                Err(e) if e.starts_with("__CONFIRM_409__:") => {
-                    let payload_body = e.trim_start_matches("__CONFIRM_409__:");
-                    write_response(&mut stream, 409, "Conflict", payload_body).await;
-                }
-                Err(e) => {
-                    record_event(&state, "error", &e).await;
-                    write_response(&mut stream, 500, "Internal Server Error", &json!({ "error": e }).to_string()).await;
-                }
+            if n == 0 {
+                return;
             }
+            body_bytes.extend_from_slice(&tmp[..n]);
+        }
+        if body_bytes.len() > content_len {
+            leftover = body_bytes.split_off(content_len);
+        }
+        let body = String::from_utf8_lossy(&body_bytes).into_owned();
+
+        if method == "GET" && path == "/version" {
+            let out = json!({ "version": NATIVE_DAEMON_VERSION, "daemon": "asuna-win-control", "engine": "native-rust" }).to_string();
+            write_response(&mut stream, 200, "OK", &out, keep_alive).await;
+        } else if path == "/status" || (method == "GET" && path == "/") {
+            let (pending, completed, history) = {
+                let q = state.queue.lock().await;
+                let p = q.iter().filter(|e| e["status"] == "running" || e["status"] == "pending").count();
+                let c = q.iter().filter(|e| e["status"] == "completed").count();
+                (p, c, q.len())
+            };
+            let events_len = state.events.lock().await.len();
+            let out = json!({
+                "status": "ok",
+                "daemon": "asuna-win-control",
+                "engine": "native-rust",
+                "version": NATIVE_DAEMON_VERSION,
+                "queueLength": pending,
+                "pendingCount": pending,
+                "completedCount": completed,
+                "historyCount": history,
+                "idleSeconds": native_idle_seconds(),
+                "events": events_len
+            })
+            .to_string();
+            write_response(&mut stream, 200, "OK", &out, keep_alive).await;
+        } else if method == "GET" && path == "/events" {
+            let list: Vec<Value> = state.events.lock().await.iter().cloned().collect();
+            write_response(&mut stream, 200, "OK", &Value::Array(list).to_string(), keep_alive).await;
+        } else if method == "GET" && path == "/queue" {
+            let list: Vec<Value> = state.queue.lock().await.iter().cloned().collect();
+            write_response(&mut stream, 200, "OK", &Value::Array(list).to_string(), keep_alive).await;
+        } else if method == "POST" {
+            if token_hdr != state.token {
+                write_response(&mut stream, 401, "Unauthorized", r#"{"error":"Unauthorized: missing or invalid X-Asuna-Token"}"#, keep_alive).await;
+            } else if path == "/shutdown" {
+                record_event(&state, "daemon", "shutdown requested").await;
+                write_response(&mut stream, 200, "OK", r#"{"status":"shutting_down"}"#, false).await;
+                state.shutdown.notify_waiters();
+                return;
+            } else if path == "/events" {
+                if let Ok(ev) = serde_json::from_str::<Value>(&body) {
+                    record_event(&state, ev["type"].as_str().unwrap_or("event"), ev["message"].as_str().unwrap_or("")).await;
+                }
+                write_response(&mut stream, 200, "OK", r#"{"status":"recorded"}"#, keep_alive).await;
+            } else if path == "/queue" {
+                let Ok(j) = serde_json::from_str::<Value>(&body) else {
+                    write_response(&mut stream, 400, "Bad Request", r#"{"error":"Invalid JSON"}"#, keep_alive).await;
+                    if !keep_alive { return; }
+                    continue;
+                };
+                let task_id = format!("{:x}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() & 0xFFFF_FFFF);
+                let mut entry = json!({
+                    "id": task_id,
+                    "status": "running",
+                    "createdAt": now_iso_approx(),
+                    "payload": j,
+                    "result": "",
+                    "error": ""
+                });
+                match execute_payload(&state, &j).await {
+                    Ok(res) => {
+                        entry["status"] = json!("completed");
+                        entry["result"] = json!(res);
+                        record_event(&state, "task_completed", &format!("task {task_id} finished")).await;
+                    }
+                    Err(e) => {
+                        entry["status"] = json!("failed");
+                        entry["error"] = json!(e);
+                        record_event(&state, "task_failed", &format!("task {task_id} failed: {e}")).await;
+                    }
+                }
+                {
+                    let mut q = state.queue.lock().await;
+                    q.push_back(entry.clone());
+                    while q.len() > 50 {
+                        q.pop_front();
+                    }
+                }
+                write_response(&mut stream, 200, "OK", &entry.to_string(), keep_alive).await;
+            } else if path == "/act" || path == "/" {
+                if body.trim().is_empty() {
+                    write_response(&mut stream, 200, "OK", r#"{"status":"ok","daemon":"asuna-win-control","engine":"native-rust"}"#, keep_alive).await;
+                } else if let Ok(j) = serde_json::from_str::<Value>(&body) {
+                    match execute_payload(&state, &j).await {
+                        Ok(res) => {
+                            record_event(&state, "act", &format!("command={}", j["command"].as_str().unwrap_or(""))).await;
+                            write_response(&mut stream, 200, "OK", &res, keep_alive).await;
+                        }
+                        Err(e) if e.starts_with("__CONFIRM_409__:") => {
+                            let payload_body = e.trim_start_matches("__CONFIRM_409__:");
+                            write_response(&mut stream, 409, "Conflict", payload_body, keep_alive).await;
+                        }
+                        Err(e) => {
+                            record_event(&state, "error", &e).await;
+                            write_response(&mut stream, 500, "Internal Server Error", &json!({ "error": e }).to_string(), keep_alive).await;
+                        }
+                    }
+                } else {
+                    write_response(&mut stream, 400, "Bad Request", r#"{"error":"Invalid JSON"}"#, keep_alive).await;
+                }
+            } else {
+                write_response(&mut stream, 404, "Not Found", r#"{"error":"Not found"}"#, keep_alive).await;
+            }
+        } else {
+            write_response(&mut stream, 404, "Not Found", r#"{"error":"Not found"}"#, keep_alive).await;
+        }
+
+        if !keep_alive {
             return;
         }
     }
-
-    write_response(&mut stream, 404, "Not Found", r#"{"error":"Not found"}"#).await;
 }
 
 /// 2.2b Start the native async Rust daemon on `127.0.0.1:47891`.
@@ -2074,7 +2140,7 @@ pub fn ensure_native_daemon_started(companion_home: &Path, script_path: &Path) {
             events: Mutex::new(VecDeque::new()),
             queue: Mutex::new(VecDeque::new()),
             confirm_tokens: Mutex::new(HashMap::new()),
-            ui_mutex: Mutex::new(()),
+            ui_tx: spawn_ui_worker(),
             shutdown: Notify::new(),
         });
         record_event(&state, "daemon", &format!("started v{NATIVE_DAEMON_VERSION}")).await;
