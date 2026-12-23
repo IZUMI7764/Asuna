@@ -249,55 +249,45 @@ pub struct NowPlayingInfo {
 pub fn context_now_playing() -> Result<NowPlayingInfo, String> {
     #[cfg(windows)]
     {
-        // 1. Query Windows SMTC (GlobalSystemMediaTransportControlsSessionManager) first, fall back to window titles
-        let script = r#"
-try {
-    Add-Type -AssemblyName System.Runtime.WindowsRuntime
-    [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime] | Out-Null
-    $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 })[0]
-    function Await-Op($op, [Type]$t) {
-        $task = $asTask.MakeGenericMethod($t).Invoke($null, @($op))
-        $task.Wait()
-        $task.Result
-    }
-    $mgr = Await-Op ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
-    $sess = $mgr.GetCurrentSession()
-    if ($null -ne $sess) {
-        $props = Await-Op ($sess.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
-        $src = [string]$sess.SourceAppUserModelId
-        $title = [string]$props.Title
-        $artist = [string]$props.Artist
-        if (-not [string]::IsNullOrWhiteSpace($title)) {
-            $display = if (-not [string]::IsNullOrWhiteSpace($artist)) { "$artist - $title" } else { $title }
-            "$src|||$display"
-            exit 0
+        use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+        let inactive = || NowPlayingInfo {
+            active: false,
+            source: String::new(),
+            title: String::new(),
+        };
+        let Ok(op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync() else {
+            return Ok(inactive());
+        };
+        let Ok(mgr) = op.get() else {
+            return Ok(inactive());
+        };
+        let Ok(sess) = mgr.GetCurrentSession() else {
+            return Ok(inactive());
+        };
+        let Ok(props_op) = sess.TryGetMediaPropertiesAsync() else {
+            return Ok(inactive());
+        };
+        let Ok(props) = props_op.get() else {
+            return Ok(inactive());
+        };
+        let source = sess
+            .SourceAppUserModelId()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let title = props.Title().map(|s| s.to_string()).unwrap_or_default();
+        let artist = props.Artist().map(|s| s.to_string()).unwrap_or_default();
+        if title.trim().is_empty() {
+            return Ok(inactive());
         }
-    }
-} catch { }
-$hits = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } | Where-Object {
-    $_.ProcessName -match 'spotify|vlc|wmplayer' -or $_.MainWindowTitle -match 'YouTube Music|Spotify| - YouTube'
-} | Select-Object -First 1
-if ($hits) { "$($hits.ProcessName)|||$($hits.MainWindowTitle)" }
-"#;
-        let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", script])
-            .output()
-            .map_err(|e| e.to_string())?;
-        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if text.is_empty() {
-            return Ok(NowPlayingInfo {
-                active: false,
-                source: String::new(),
-                title: String::new(),
-            });
-        }
-        let mut parts = text.splitn(2, "|||");
-        let source = parts.next().unwrap_or("").to_string();
-        let title = parts.next().unwrap_or("").to_string();
+        let display = if artist.trim().is_empty() {
+            title
+        } else {
+            format!("{artist} - {title}")
+        };
         return Ok(NowPlayingInfo {
             active: true,
             source,
-            title,
+            title: display,
         });
     }
     #[cfg(not(windows))]
