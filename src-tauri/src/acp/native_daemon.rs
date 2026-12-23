@@ -23,6 +23,14 @@ struct UiJob {
     reply: oneshot::Sender<Option<Result<String, String>>>,
 }
 
+#[derive(Default)]
+struct DaemonTelemetry {
+    native_hits: u64,
+    fallback_hits: u64,
+    last_fallback_reason: Option<String>,
+    cmd_stats: HashMap<String, (u64, u64)>, // command -> (count, total_ms)
+}
+
 struct DaemonState {
     token: String,
     script_path: PathBuf,
@@ -30,8 +38,30 @@ struct DaemonState {
     events: Mutex<VecDeque<Value>>,
     queue: Mutex<VecDeque<Value>>,
     confirm_tokens: Mutex<HashMap<String, (String, u64)>>,
+    telemetry: Mutex<DaemonTelemetry>,
     ui_tx: mpsc::Sender<UiJob>,
     shutdown: Notify,
+}
+
+async fn record_telemetry(
+    state: &DaemonState,
+    command: &str,
+    elapsed_ms: u64,
+    is_fallback: bool,
+    fallback_reason: Option<&str>,
+) {
+    let mut t = state.telemetry.lock().await;
+    if is_fallback {
+        t.fallback_hits += 1;
+        if let Some(reason) = fallback_reason {
+            t.last_fallback_reason = Some(format!("{command}: {reason}"));
+        }
+    } else {
+        t.native_hits += 1;
+    }
+    let entry = t.cmd_stats.entry(command.to_string()).or_insert((0, 0));
+    entry.0 += 1;
+    entry.1 += elapsed_ms;
 }
 
 fn generate_os_random_bytes(buf: &mut [u8]) {
@@ -1425,11 +1455,20 @@ fn run_native_ui_sync(j: &Value, started: std::time::Instant) -> Option<Result<S
         let to_x = j["toX"].as_i64().unwrap_or(-1);
         let to_y = j["toY"].as_i64().unwrap_or(-1);
         let smooth = j["smooth"].as_bool().unwrap_or(true);
+        let strict_target = j["strictTarget"].as_bool() == Some(true);
         #[cfg(windows)]
-        let fg_ok = ensure_foreground_native(target).is_ok();
+        let fg_check = ensure_foreground_native(target);
         #[cfg(not(windows))]
-        let fg_ok = true;
-        if fg_ok {
+        let fg_check: Result<bool, String> = Ok(false);
+        if strict_target && !target.trim().is_empty() {
+            if let Err(e) = &fg_check {
+                return Some(Err(format!("strictTarget aborted mouse: {e}")));
+            }
+            if !fg_check.as_ref().copied().unwrap_or(false) && ensure_foreground_native(target).is_err() {
+                return Some(Err(format!("strictTarget aborted mouse: foreground changed from '{target}'")));
+            }
+        }
+        if fg_check.is_ok() {
             let sig_hwnd = resolve_hwnd(j["hwnd"].as_i64().unwrap_or(0), target);
             let track_diff = matches!(
                 action.trim().to_lowercase().as_str(),
@@ -1463,11 +1502,17 @@ fn run_native_ui_sync(j: &Value, started: std::time::Instant) -> Option<Result<S
         let keys = j["keys"].as_str().unwrap_or("");
         let repeat = j["repeat"].as_u64().unwrap_or(1) as u32;
         let delay_ms = j["delayMs"].as_u64().unwrap_or(if repeat > 1 { 180 } else { 0 });
+        let strict_target = j["strictTarget"].as_bool() == Some(true);
         #[cfg(windows)]
-        let fg_ok = ensure_foreground_native(target).is_ok();
+        let fg_check = ensure_foreground_native(target);
         #[cfg(not(windows))]
-        let fg_ok = true;
-        if fg_ok {
+        let fg_check: Result<bool, String> = Ok(false);
+        if strict_target && !target.trim().is_empty() {
+            if let Err(e) = &fg_check {
+                return Some(Err(format!("strictTarget aborted hotkey: {e}")));
+            }
+        }
+        if fg_check.is_ok() {
             let sig_before = crate::acp::wgc_capture::hash_window_region(0, None);
             if let Ok(mut hk_res) = native_hotkey(keys, repeat, delay_ms) {
                 if let Some(before) = sig_before {
@@ -1492,11 +1537,17 @@ fn run_native_ui_sync(j: &Value, started: std::time::Instant) -> Option<Result<S
         let press_enter = j["pressEnter"].as_bool().unwrap_or(false);
         let paste_mode = j["pasteMode"].as_bool().unwrap_or(false);
         let newline_mode = j["newlineMode"].as_str().unwrap_or("enter");
+        let strict_target = j["strictTarget"].as_bool() == Some(true);
         #[cfg(windows)]
-        let fg_ok = ensure_foreground_native(target).is_ok();
+        let fg_check = ensure_foreground_native(target);
         #[cfg(not(windows))]
-        let fg_ok = true;
-        if fg_ok {
+        let fg_check: Result<bool, String> = Ok(false);
+        if strict_target && !target.trim().is_empty() {
+            if let Err(e) = &fg_check {
+                return Some(Err(format!("strictTarget aborted type: {e}")));
+            }
+        }
+        if fg_check.is_ok() {
             let sig_before = crate::acp::wgc_capture::hash_window_region(0, None);
             if let Ok(mut t_res) = native_type(text, press_enter, paste_mode, newline_mode) {
                 if let Some(before) = sig_before {
@@ -2160,20 +2211,24 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
 
     // Fast lock-free read-only Win32 paths (<2ms)
     if command == "idle-info" {
+        let elapsed_ms = started.elapsed().as_millis() as u64;
         let out = stamp_response(
             json!({ "idleSeconds": native_idle_seconds(), "engine": "native-rust" }).to_string(),
             "native-rust",
-            started.elapsed().as_millis() as u64,
+            elapsed_ms,
         );
+        record_telemetry(state, &command, elapsed_ms, false, None).await;
         append_audit_log(&command, action, target, true);
         return Ok(out);
     }
     if command == "list-windows" {
+        let elapsed_ms = started.elapsed().as_millis() as u64;
         let out = stamp_response(
             json!({ "windows": native_list_windows(), "engine": "native-rust" }).to_string(),
             "native-rust",
-            started.elapsed().as_millis() as u64,
+            elapsed_ms,
         );
+        record_telemetry(state, &command, elapsed_ms, false, None).await;
         append_audit_log(&command, action, target, true);
         return Ok(out);
     }
@@ -2194,7 +2249,9 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
     // Keep mouse position read lock-free (<1ms)
     if command == "mouse" && target.trim().is_empty() && action.eq_ignore_ascii_case("position") {
         if let Ok(m_res) = native_mouse_action(action, -1, -1, 0, -1, -1, false) {
-            let out = stamp_response(m_res.to_string(), "native-rust", started.elapsed().as_millis() as u64);
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let out = stamp_response(m_res.to_string(), "native-rust", elapsed_ms);
+            record_telemetry(state, &command, elapsed_ms, false, None).await;
             append_audit_log(&command, action, target, true);
             return Ok(out);
         }
@@ -2231,6 +2288,8 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
             .is_ok()
         {
             if let Ok(Some(native_res)) = reply_rx.await {
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                record_telemetry(state, &command, elapsed_ms, false, None).await;
                 match &native_res {
                     Ok(s) => {
                         let ok = !s.contains("\"status\":\"not_found\"")
@@ -2374,12 +2433,18 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
     }
 
     let res = run_ps_fallback(state, j).await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
     let ok = match &res {
         Ok(s) => !s.contains("\"error\""),
         Err(_) => false,
     };
+    let fb_reason = match &res {
+        Ok(_) => "native path unavailable or declined",
+        Err(e) => e.as_str(),
+    };
+    record_telemetry(state, &command, elapsed_ms, true, Some(fb_reason)).await;
     append_audit_log(&command, action, target, ok);
-    res.map(|s| stamp_response(s, "ps-fallback", started.elapsed().as_millis() as u64))
+    res.map(|s| stamp_response(s, "ps-fallback", elapsed_ms))
 }
 
 async fn write_response(stream: &mut TcpStream, status: u16, reason: &str, body: &str, keep_alive: bool) {
@@ -2489,6 +2554,22 @@ async fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                 (p, c, q.len())
             };
             let events_len = state.events.lock().await.len();
+            let (native_hits, fallback_hits, last_fb, avg_ms) = {
+                let t = state.telemetry.lock().await;
+                let mut map = serde_json::Map::new();
+                for (k, (cnt, total)) in &t.cmd_stats {
+                    if *cnt > 0 {
+                        let avg = (*total as f64 / *cnt as f64 * 100.0).round() / 100.0;
+                        map.insert(k.clone(), json!(avg));
+                    }
+                }
+                (
+                    t.native_hits,
+                    t.fallback_hits,
+                    t.last_fallback_reason.clone(),
+                    Value::Object(map),
+                )
+            };
             let out = json!({
                 "status": "ok",
                 "daemon": "asuna-win-control",
@@ -2499,7 +2580,11 @@ async fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                 "completedCount": completed,
                 "historyCount": history,
                 "idleSeconds": native_idle_seconds(),
-                "events": events_len
+                "events": events_len,
+                "nativeHits": native_hits,
+                "fallbackHits": fallback_hits,
+                "lastFallbackReason": last_fb,
+                "avgMsByCommand": avg_ms
             })
             .to_string();
             write_response(&mut stream, 200, "OK", &out, keep_alive).await;
@@ -2631,6 +2716,7 @@ pub fn ensure_native_daemon_started(companion_home: &Path, script_path: &Path) {
             events: Mutex::new(VecDeque::new()),
             queue: Mutex::new(VecDeque::new()),
             confirm_tokens: Mutex::new(HashMap::new()),
+            telemetry: Mutex::new(DaemonTelemetry::default()),
             ui_tx: spawn_ui_worker(),
             shutdown: Notify::new(),
         });

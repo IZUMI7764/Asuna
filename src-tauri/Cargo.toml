@@ -12,6 +12,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 name = "asuna-act"
 path = "src/bin/asuna_act.rs"
 
+[[bin]]
+name = "asuna-bench"
+path = "src/bin/asuna_bench.rs"
+
 [build-dependencies]
 tauri-build = { version = "2.6", features = [] }
 
