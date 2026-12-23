@@ -516,11 +516,13 @@ fn parse_single_fast_action(raw: &str) -> Option<FastAction> {
                     let count = n.clamp(1, 20);
                     return Some(FastAction::PsCommand {
                         args: vec![
-                            "mouse".into(),
-                            "-Action".into(),
-                            "scroll".into(),
-                            "-Amount".into(),
-                            (-600 * count as i32).to_string(),
+                            "hotkey".into(),
+                            "-Keys".into(),
+                            "{DOWN}".into(),
+                            "-Repeat".into(),
+                            count.to_string(),
+                            "-DelayMs".into(),
+                            "180".into(),
                         ],
                         reply: format!("Scrolled through {count} reels."),
                     });
@@ -646,6 +648,33 @@ fn parse_single_fast_action(raw: &str) -> Option<FastAction> {
                             format!("Done! {verb} {target}.")
                         },
                     });
+                }
+            }
+        }
+
+        if let Some(rest) = lower.strip_prefix("snap ") {
+            let orig_rest = cleaned["snap ".len()..].trim();
+            let parts: Vec<&str> = orig_rest.split_whitespace().collect();
+            if parts.len() >= 2 {
+                let last_lower = parts.last().unwrap().to_lowercase();
+                if matches!(
+                    last_lower.as_str(),
+                    "left" | "right" | "top" | "bottom" | "center" | "fullscreen"
+                ) {
+                    let target = parts[..parts.len() - 1].join(" ");
+                    let _ = rest;
+                    if !target.is_empty() && parts.len() <= 5 {
+                        return Some(FastAction::PsCommand {
+                            args: vec![
+                                "snap".into(),
+                                "-Target".into(),
+                                target.clone(),
+                                "-Position".into(),
+                                last_lower.clone(),
+                            ],
+                            reply: format!("Snapped {target} to {last_lower}."),
+                        });
+                    }
                 }
             }
         }
@@ -870,7 +899,7 @@ fn args_to_daemon_payload(args: &[String]) -> Option<serde_json::Value> {
                 i += 2;
                 continue;
             }
-            "-Amount" | "-X" | "-Y" | "-ToX" | "-ToY" | "-Limit" => {
+            "-Amount" | "-X" | "-Y" | "-ToX" | "-ToY" | "-Limit" | "-Repeat" | "-DelayMs" => {
                 if let Some(val) = args.get(i + 1) {
                     if let Ok(n) = val.parse::<i64>() {
                         let field = match key {
@@ -880,6 +909,8 @@ fn args_to_daemon_payload(args: &[String]) -> Option<serde_json::Value> {
                             "-ToX" => "toX",
                             "-ToY" => "toY",
                             "-Limit" => "limit",
+                            "-Repeat" => "repeat",
+                            "-DelayMs" => "delayMs",
                             _ => unreachable!(),
                         };
                         map.insert(field.into(), serde_json::Value::Number(n.into()));
@@ -900,6 +931,12 @@ async fn execute_ps_command(companion_home: &Path, args: &[String]) -> Result<()
     if let Some(payload) = args_to_daemon_payload(args) {
         if let Ok(body) = crate::acp::daemon_client::call_daemon_act(&payload).await {
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&body) {
+                if parsed["needsConfirmation"].as_bool() == Some(true) {
+                    let summary = parsed["summary"]
+                        .as_str()
+                        .unwrap_or("This action needs confirmation before running.");
+                    return Err(format!("Please confirm first: {summary}"));
+                }
                 if let Some(err) = parsed["error"].as_str().filter(|s| !s.trim().is_empty()) {
                     return Err(err.to_string());
                 }
