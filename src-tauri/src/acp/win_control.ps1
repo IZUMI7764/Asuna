@@ -2004,9 +2004,15 @@ switch ($Command) {
                 if ($emojiHit.Count -eq 0) { $emojiHit = @(Find-OcrElements $winTarget $emoji 1) }
                 if ($emojiHit.Count -gt 0) {
                     [void](Invoke-MouseAction "click" $emojiHit[0].x $emojiHit[0].y -1 -1 0)
+                } elseif ($reactionName -match 'heart|love|❤️|❤') {
+                    [void](Invoke-MouseAction "double-click" $bubbleX $bubbleY -1 -1 0)
+                } else {
+                    throw "Reaction emoji '$reactionName' not found in picker (enable CDP 9222 for reliable emoji reactions)."
                 }
-            } else {
+            } elseif ($reactionName -match 'heart|love|❤️|❤') {
                 [void](Invoke-MouseAction "double-click" $bubbleX $bubbleY -1 -1 0)
+            } else {
+                throw "Reaction picker not found for '$reactionName' (enable CDP 9222 for reliable emoji reactions)."
             }
         }
         [PSCustomObject]@{ status = "reacted"; platform = $appTarget; reaction = $reactionName; x = $bubbleX; y = $bubbleY } | ConvertTo-Json -Depth 2
@@ -2030,11 +2036,20 @@ switch ($Command) {
         $winH = $rect.Bottom - $rect.Top
 
         $ocr = @(Find-OcrElements $winTarget "" 60 $proc | Sort-Object y, x)
+        # Dynamic sidebar split X from OCR landmarks (Search / Chats / Messages) instead of fixed 0.28/0.30
+        $landmarks = @($ocr | Where-Object {
+            $_.name -match '^(Search|Chats|Messages)$' -and $_.x -lt ($rect.Left + $winW * 0.45) -and $_.y -lt ($rect.Top + 260)
+        })
+        $splitX = if ($landmarks.Count -gt 0) {
+            [int](($landmarks | Measure-Object -Property right -Maximum).Maximum + 28)
+        } else {
+            [int]($rect.Left + $winW * 0.28)
+        }
         $chatLines = @($ocr | Where-Object {
-            $_.x -gt ($rect.Left + $winW * 0.28) -and $_.y -gt ($rect.Top + 110) -and $_.y -lt ($rect.Bottom - 85)
+            $_.x -gt $splitX -and $_.y -gt ($rect.Top + 110) -and $_.y -lt ($rect.Bottom - 85)
         } | ForEach-Object { $_.name })
         $sidebarLines = @($ocr | Where-Object {
-            $_.x -le ($rect.Left + $winW * 0.30) -and $_.y -gt ($rect.Top + 100)
+            $_.x -le $splitX -and $_.y -gt ($rect.Top + 100)
         } | ForEach-Object { $_.name })
 
         [PSCustomObject]@{
