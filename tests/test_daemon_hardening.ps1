@@ -138,21 +138,39 @@ Check "Concurrent GET /status responds under 500ms" {
 
 # 10. Optional live GUI tests (-IncludeGui): Notepad H/F/E Alt-keytip regression + multiline/emoji clipboard restore
 if ($IncludeGui) {
+    function Start-FreshNotepadTarget {
+        $existingPids = @(Get-Process -Name "Notepad" -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+        $stub = Start-Process notepad.exe -PassThru
+        $realProc = $null
+        for ($i = 0; $i -lt 20; $i++) {
+            Start-Sleep -Milliseconds 150
+            $candidates = @(Get-Process -Name "Notepad" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })
+            $newProc = $candidates | Where-Object { $existingPids -notcontains $_.Id } | Select-Object -First 1
+            if ($newProc) { $realProc = $newProc; break }
+            if ($stub -and -not $stub.HasExited -and $stub.MainWindowHandle -ne [IntPtr]::Zero) {
+                $realProc = $stub
+                break
+            }
+        }
+        return $realProc
+    }
+
     Check "Notepad typing starting with H/F/E does not trigger Alt keytips" {
-        $np = Start-Process notepad.exe -PassThru
-        $npTarget = "pid:$($np.Id)"
+        $np = Start-FreshNotepadTarget
+        if (-not $np) { throw "Could not locate newly launched Notepad window (close existing Store Notepad if single-instance mode intercepts launch)" }
+        $npTarget = "hwnd:$([int64]$np.MainWindowHandle)"
         try {
-            Start-Sleep -Milliseconds 650
+            Start-Sleep -Milliseconds 350
             $sample = "Hey Izumii! First, Every line works."
             $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath type -Target $npTarget -Text $sample
+            if ($LASTEXITCODE -ne 0) { throw "type command exited with code $LASTEXITCODE" }
             Start-Sleep -Milliseconds 250
             $readJson = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath screen-read -Target $npTarget -Limit 20
+            if ($LASTEXITCODE -ne 0) { throw "screen-read command exited with code $LASTEXITCODE" }
             if (-not ($readJson -match "Hey|Izumii")) { throw "Expected typed text in Notepad OCR output" }
         } finally {
-            # Clear text cleanly so Windows 11 Notepad doesn't retain unsaved tab state
             try {
-                $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath hotkey -Target $npTarget -Keys "^a"
-                $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath hotkey -Target $npTarget -Keys "{BACKSPACE}"
+                $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath hotkey -Target $npTarget -Keys "^a {BACKSPACE}"
             } catch { }
             Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
         }
@@ -174,23 +192,23 @@ if ($IncludeGui) {
             }
         } catch { }
 
-        $np = Start-Process notepad.exe -PassThru
-        $npTarget = "pid:$($np.Id)"
+        $np = Start-FreshNotepadTarget
+        if (-not $np) { throw "Could not locate newly launched Notepad window (close existing Store Notepad if single-instance mode intercepts launch)" }
+        $npTarget = "hwnd:$([int64]$np.MainWindowHandle)"
         try {
             Set-Clipboard -Value "ASUNA_CLIP_SENTINEL_123"
-            Start-Sleep -Milliseconds 650
+            Start-Sleep -Milliseconds 350
             $multi = "Line one`nLine two 😀"
             $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath type -Target $npTarget -Text $multi
+            if ($LASTEXITCODE -ne 0) { throw "type command exited with code $LASTEXITCODE" }
             Start-Sleep -Milliseconds 400
             $after = Get-Clipboard -Raw
             if ($after -notmatch "ASUNA_CLIP_SENTINEL_123") { throw "Clipboard was not restored (got: $after)" }
         } finally {
             try {
-                $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath hotkey -Target $npTarget -Keys "^a"
-                $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath hotkey -Target $npTarget -Keys "{BACKSPACE}"
+                $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath hotkey -Target $npTarget -Keys "^a {BACKSPACE}"
             } catch { }
             Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
-            # Restore original pre-existing clipboard contents
             if ($hadOrig) {
                 try {
                     $restored = New-Object System.Windows.Forms.DataObject
