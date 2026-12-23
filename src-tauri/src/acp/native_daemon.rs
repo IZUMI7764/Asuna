@@ -2244,6 +2244,54 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         }
     }
 
+    // 8.1–8.5 Native system commands (ShellExecuteW open, SMTC/VK media, std::fs/SHFileOperationW file, search, capture-screen)
+    if command == "open" {
+        if let Ok(v) = crate::acp::native_system::native_open(target) {
+            let out = stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64);
+            append_audit_log(&command, action, target, true);
+            return Ok(out);
+        }
+    } else if command == "media" {
+        let amount = j["amount"].as_i64().unwrap_or(1);
+        if let Ok(v) = crate::acp::native_system::native_media(action, amount) {
+            let out = stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64);
+            append_audit_log(&command, action, target, true);
+            return Ok(out);
+        }
+    } else if command == "file" {
+        let path = j["path"].as_str().filter(|s| !s.is_empty()).unwrap_or(target);
+        let dest = j["to"]
+            .as_str()
+            .or_else(|| j["dest"].as_str())
+            .or_else(|| j["destination"].as_str())
+            .or_else(|| j["query"].as_str())
+            .unwrap_or("");
+        let permanent = j["permanent"].as_bool() == Some(true);
+        if let Ok(v) = crate::acp::native_system::native_file_op(action, path, dest, permanent) {
+            let out = stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64);
+            append_audit_log(&command, action, target, true);
+            return Ok(out);
+        }
+    } else if command == "search" {
+        let query = j["query"].as_str().or_else(|| j["text"].as_str()).unwrap_or(target);
+        let root = j["path"].as_str().filter(|s| !s.trim().is_empty());
+        let limit = j["limit"].as_u64().unwrap_or(40) as usize;
+        if let Ok(v) = crate::acp::native_system::native_search_files(query, root, limit) {
+            let out = stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64);
+            append_audit_log(&command, action, target, true);
+            return Ok(out);
+        }
+    } else if command == "capture-screen" {
+        let explicit_hwnd = j["hwnd"].as_i64().unwrap_or(0) as isize;
+        let crop = crate::acp::native_ocr::parse_region_json(&j["region"]);
+        let out_path = j["path"].as_str();
+        if let Ok(v) = crate::acp::native_system::native_capture_screen(explicit_hwnd, crop, out_path) {
+            let out = stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64);
+            append_audit_log(&command, action, target, true);
+            return Ok(out);
+        }
+    }
+
     // 7.1 + 7.2 Expanded CDP commands (cached WebSocket sessions, loopback-only)
     if command == "ensure-cdp-browser" {
         let url = j["url"].as_str().or_else(|| j["query"].as_str());
