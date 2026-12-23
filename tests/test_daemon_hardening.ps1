@@ -1,5 +1,5 @@
-# Hardening & security test suite for Asuna win_control.ps1 daemon (4.8)
-param([switch]$VerboseOutput)
+﻿# Hardening & security test suite for Asuna win_control.ps1 daemon (4.8)
+param([switch]$VerboseOutput, [switch]$IncludeGui)
 
 $ErrorActionPreference = "Stop"
 $scriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) "src-tauri\src\acp\win_control.ps1"
@@ -134,6 +134,37 @@ Check "Concurrent GET /status responds under 500ms" {
     $sw.Stop()
     if ($st.status -ne "ok") { throw "Status not ok" }
     if ($sw.ElapsedMilliseconds -gt 500) { throw "Status too slow: $($sw.ElapsedMilliseconds)ms" }
+}
+
+# 10. Optional live GUI tests (-IncludeGui): Notepad H/F/E Alt-keytip regression + multiline/emoji clipboard restore
+if ($IncludeGui) {
+    Check "Notepad typing starting with H/F/E does not trigger Alt keytips" {
+        $np = Start-Process notepad.exe -PassThru
+        try {
+            Start-Sleep -Milliseconds 600
+            $sample = "Hey Izumii! First, Every line works."
+            $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath type -Target "notepad" -Text $sample
+            Start-Sleep -Milliseconds 250
+            $readJson = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath screen-read -Target "notepad" -Limit 20
+            if (-not ($readJson -match "Hey|Izumii")) { throw "Expected typed text in Notepad OCR output" }
+        } finally {
+            Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Check "Multiline + emoji clipboard round-trip preserves previous clipboard" {
+        Set-Clipboard -Value "ASUNA_CLIP_SENTINEL_123"
+        $np = Start-Process notepad.exe -PassThru
+        try {
+            Start-Sleep -Milliseconds 600
+            $multi = "Line one`nLine two 😀"
+            $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath type -Target "notepad" -Text $multi
+            Start-Sleep -Milliseconds 400
+            $after = Get-Clipboard -Raw
+            if ($after -notmatch "ASUNA_CLIP_SENTINEL_123") { throw "Clipboard was not restored (got: $after)" }
+        } finally {
+            Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 if ($null -ne $startedProc) {

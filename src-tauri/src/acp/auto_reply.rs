@@ -269,10 +269,9 @@ async fn run_auto_reply_loop(app: AppHandle, companion_home: PathBuf) {
                     if !chat_lines.is_empty() && chat_lines != last_sig && cooldown_ok {
                         let mut actions_done = Vec::new();
                         if cfg.mode == "react" || cfg.mode == "both" {
-                            let react_args: Vec<&str> = if contact_filter.is_empty() {
-                                vec!["react-dm", "-Target", &cfg.platform, "-Text", &cfg.reaction]
-                            } else {
-                                vec![
+                            // Never blindly react when contact_filter is empty / recipient unverified
+                            if !contact_filter.is_empty() {
+                                let react_args = vec![
                                     "react-dm",
                                     "-Target",
                                     &cfg.platform,
@@ -280,10 +279,12 @@ async fn run_auto_reply_loop(app: AppHandle, companion_home: PathBuf) {
                                     contact_filter,
                                     "-Text",
                                     &cfg.reaction,
-                                ]
-                            };
-                            if run_win_control(&companion_home, &react_args).await.is_ok() {
-                                actions_done.push(format!("reacted {}", cfg.reaction));
+                                ];
+                                if run_win_control(&companion_home, &react_args).await.is_ok() {
+                                    actions_done.push(format!("reacted {}", cfg.reaction));
+                                }
+                            } else {
+                                actions_done.push("skipped reaction (set contact filter to verify recipient)".to_string());
                             }
                         }
 

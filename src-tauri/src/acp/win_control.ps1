@@ -104,13 +104,26 @@ public static class MeuxeWin32 {
     public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
     [DllImport("user32.dll")]
-    public static extern bool SetCursorPos(int X, int Y);
-
-    [DllImport("user32.dll")]
     public static extern bool GetCursorPos(out POINT lpPoint);
 
     [DllImport("user32.dll")]
-    public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
+    public static extern short GetAsyncKeyState(int vKey);
+
+    // 6. Mid-loop silent emergency abort: Ctrl+Alt+Shift+Esc or cursor at (0,0)
+    public static string CheckEmergencyAbort() {
+        try {
+            bool hotkey = (GetAsyncKeyState(0x11) & 0x8000) != 0 &&
+                          (GetAsyncKeyState(0x12) & 0x8000) != 0 &&
+                          (GetAsyncKeyState(0x10) & 0x8000) != 0 &&
+                          (GetAsyncKeyState(0x1B) & 0x8000) != 0;
+            if (hotkey) return "panic hotkey Ctrl+Alt+Shift+Esc held";
+            POINT pt;
+            if (GetCursorPos(out pt) && pt.X <= 1 && pt.Y <= 1) {
+                return "cursor in fail-safe corner (0, 0)";
+            }
+        } catch { }
+        return null;
+    }
 
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
     public static extern int SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni);
@@ -387,7 +400,7 @@ public static class MeuxeWin32 {
 "@
 
 $cacheDir = Join-Path $env:LOCALAPPDATA "Asuna"
-$win32Dll = Join-Path $cacheDir "MeuxeWin32_v10.dll"
+$win32Dll = Join-Path $cacheDir "MeuxeWin32_v11.dll"
 if (-not ("MeuxeWin32" -as [type])) {
     try {
         if (Test-Path $win32Dll -ErrorAction SilentlyContinue) {
@@ -2104,6 +2117,10 @@ switch ($Command) {
         $steps = $StepsJson | ConvertFrom-Json
         $log = @()
         foreach ($step in $steps) {
+            $abortReason = [MeuxeWin32]::CheckEmergencyAbort()
+            if (-not [string]::IsNullOrEmpty($abortReason)) {
+                throw "Automation aborted mid-loop: $abortReason"
+            }
             $op = [string]$step.op
             switch ($op.ToLowerInvariant()) {
                 "wait"       { $ms = if ($null -ne $step.ms) { [int]$step.ms } else { 300 }; Start-Sleep -Milliseconds $ms }
@@ -2411,7 +2428,7 @@ switch ($Command) {
         if ([string]::IsNullOrWhiteSpace($Query)) {
             throw "Query is required."
         }
-        $browser = if ([string]::IsNullOrWhiteSpace($Target)) { "brave" } else { $Target.Trim() }
+        $browser = if ([string]::IsNullOrWhiteSpace($Target)) { Get-DefaultBrowserName } else { $Target.Trim() }
         $proc = Focus-TargetWindow $browser
         Start-Sleep -Milliseconds 120
         [MeuxeWin32]::SendKeyVk(0x54, $true, $false, $false) # Ctrl+T
@@ -2531,7 +2548,7 @@ switch ($Command) {
                 try { [void][MeuxeWin32]::SetMasterVolumePercent(65); $launched += "volume 65%" } catch { }
             }
             'focus|study' {
-                foreach ($a in @("notepad", "brave")) {
+                foreach ($a in @("notepad", $defaultBrowser)) {
                     try { [void](Focus-TargetWindow $a); $launched += $a } catch { }
                 }
                 try { [void][MeuxeWin32]::SetMasterVolumePercent(25); $launched += "volume 25%" } catch { }
@@ -2556,6 +2573,11 @@ switch ($Command) {
         $results = @()
         $idx = 0
         foreach ($step in $steps) {
+            $abortReason = [MeuxeWin32]::CheckEmergencyAbort()
+            if (-not [string]::IsNullOrEmpty($abortReason)) {
+                $results += [PSCustomObject]@{ step = ($idx + 1); command = [string]$step.command; ok = $false; output = ""; error = "Automation aborted mid-loop: $abortReason" }
+                break
+            }
             $idx++
             $cmdName = [string]$step.command
             $stepOk = $false
