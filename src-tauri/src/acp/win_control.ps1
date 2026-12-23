@@ -1799,11 +1799,13 @@ switch ($Command) {
     "capture-screen" {
         $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
         $left = $vs.Left; $top = $vs.Top; $width = $vs.Width; $height = $vs.Height
+        $targetHwnd = [IntPtr]::Zero
         if (-not [string]::IsNullOrWhiteSpace($Target) -and $Target -ne "overlay" -and $Target -ne "screen") {
             $proc = Focus-TargetWindow $Target
+            $targetHwnd = $proc.MainWindowHandle
             Start-Sleep -Milliseconds 120
             $rect = New-Object MeuxeWin32+RECT
-            if ([MeuxeWin32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)) {
+            if ([MeuxeWin32]::GetWindowRect($targetHwnd, [ref]$rect)) {
                 $rLeft = [Math]::Max($vs.Left, $rect.Left)
                 $rTop = [Math]::Max($vs.Top, $rect.Top)
                 $rRight = [Math]::Min($vs.Right, $rect.Right)
@@ -1817,10 +1819,79 @@ switch ($Command) {
         $bmp = New-Object System.Drawing.Bitmap $width, $height
         $gfx = [System.Drawing.Graphics]::FromImage($bmp)
         $gfx.CopyFromScreen($left, $top, 0, 0, (New-Object System.Drawing.Size($width, $height)))
-        $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
+        $captureMethod = "gdi"
+
+        # Helper to sample a 16x16 grid and check whether frame is essentially solid black
+        function Test-BitmapBlack($ImageBmp) {
+            try {
+                $sum = 0.0; $count = 0
+                $iw = $ImageBmp.Width; $ih = $ImageBmp.Height
+                if ($iw -lt 16 -or $ih -lt 16) { return $false }
+                for ($ix = 0; $ix -lt 16; $ix++) {
+                    $px = [int](($ix + 0.5) * $iw / 16.0)
+                    for ($iy = 0; $iy -lt 16; $iy++) {
+                        $py = [int](($iy + 0.5) * $ih / 16.0)
+                        $c = $ImageBmp.GetPixel($px, $py)
+                        $sum += ($c.R + $c.G + $c.B)
+                        $count++
+                    }
+                }
+                return ($count -gt 0 -and ($sum / $count) -lt 4.0)
+            } catch { return $false }
+        }
+
+        $savedViaWgc = $false
+        if ($targetHwnd -ne [IntPtr]::Zero -and (Test-BitmapBlack $bmp)) {
+            # Tier 2: PrintWindow(PW_RENDERFULLCONTENT)
+            $hdc = $gfx.GetHdc()
+            try {
+                [void][MeuxeWin32]::PrintWindow($targetHwnd, $hdc, 2)
+                $captureMethod = "printwindow"
+            } finally {
+                $gfx.ReleaseHdc($hdc)
+            }
+
+            # Tier 3: Native Rust Windows Graphics Capture (WGC) via daemon if still black
+            if (Test-BitmapBlack $bmp) {
+                $tempBmp = Join-Path $env:TEMP ("asuna_wgc_" + [Guid]::NewGuid().ToString("N") + ".bmp")
+                try {
+                    $tokenPath = Join-Path $env:LOCALAPPDATA "Asuna\daemon.token"
+                    if (Test-Path $tokenPath) {
+                        $tok = (Get-Content $tokenPath -Raw).Trim()
+                        $body = @{
+                            command = "capture-window"
+                            hwnd    = [int64]$targetHwnd
+                            path    = $tempBmp
+                        } | ConvertTo-Json -Compress
+                        $null = Invoke-RestMethod -Uri "http://127.0.0.1:47891/act" -Method Post -Headers @{ "X-Asuna-Token" = $tok } -ContentType "application/json" -Body $body -TimeoutSec 3
+                        if (Test-Path $tempBmp) {
+                            if ($outPath.ToLowerInvariant().EndsWith(".png")) {
+                                $wgcImg = [System.Drawing.Image]::FromFile($tempBmp)
+                                try {
+                                    $wgcImg.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
+                                } finally {
+                                    $wgcImg.Dispose()
+                                }
+                                Remove-Item -Path $tempBmp -Force -ErrorAction SilentlyContinue
+                            } else {
+                                Move-Item -Path $tempBmp -Destination $outPath -Force
+                            }
+                            $captureMethod = "wgc"
+                            $savedViaWgc = $true
+                        }
+                    }
+                } catch {
+                    if (Test-Path $tempBmp) { Remove-Item -Path $tempBmp -Force -ErrorAction SilentlyContinue }
+                }
+            }
+        }
+
+        if (-not $savedViaWgc) {
+            $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
+        }
         $gfx.Dispose()
         $bmp.Dispose()
-        [PSCustomObject]@{ path = $outPath; left = $left; top = $top; width = $width; height = $height } | ConvertTo-Json -Depth 2
+        [PSCustomObject]@{ path = $outPath; left = $left; top = $top; width = $width; height = $height; method = $captureMethod } | ConvertTo-Json -Depth 2
     }
 
     "ocr-find" {
