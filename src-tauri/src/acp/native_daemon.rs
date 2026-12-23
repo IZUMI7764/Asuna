@@ -346,7 +346,7 @@ async fn record_event(state: &DaemonState, ev_type: &str, message: &str) {
 }
 
 #[cfg(windows)]
-fn cursor_in_failsafe_corner() -> bool {
+fn emergency_abort_triggered() -> Option<&'static str> {
     #[repr(C)]
     struct Point {
         x: i32,
@@ -355,19 +355,33 @@ fn cursor_in_failsafe_corner() -> bool {
     #[link(name = "user32")]
     extern "system" {
         fn GetCursorPos(pt: *mut Point) -> i32;
+        fn GetAsyncKeyState(vkey: i32) -> i16;
     }
-    let mut pt = Point { x: 100, y: 100 };
     unsafe {
-        if GetCursorPos(&mut pt) != 0 {
-            return pt.x <= 1 && pt.y <= 1;
+        // 4.7b Global silent panic hotkey: Ctrl + Alt + Shift + Esc
+        const VK_CONTROL: i32 = 0x11;
+        const VK_MENU: i32 = 0x12;
+        const VK_SHIFT: i32 = 0x10;
+        const VK_ESCAPE: i32 = 0x1B;
+        let hotkey_down = (GetAsyncKeyState(VK_CONTROL) as u16 & 0x8000) != 0
+            && (GetAsyncKeyState(VK_MENU) as u16 & 0x8000) != 0
+            && (GetAsyncKeyState(VK_SHIFT) as u16 & 0x8000) != 0
+            && (GetAsyncKeyState(VK_ESCAPE) as u16 & 0x8000) != 0;
+        if hotkey_down {
+            return Some("panic hotkey Ctrl+Alt+Shift+Esc held");
+        }
+        // Fail-safe corner (0, 0)
+        let mut pt = Point { x: 100, y: 100 };
+        if GetCursorPos(&mut pt) != 0 && pt.x <= 1 && pt.y <= 1 {
+            return Some("cursor in fail-safe corner (0, 0)");
         }
     }
-    false
+    None
 }
 
 #[cfg(not(windows))]
-fn cursor_in_failsafe_corner() -> bool {
-    false
+fn emergency_abort_triggered() -> Option<&'static str> {
+    None
 }
 
 #[cfg(windows)]
@@ -438,15 +452,17 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         }
     }
 
-    // 4.7b Emergency fail-safe corner (0,0) halts GUI automation immediately
+    // 4.7b Silent emergency abort (Ctrl+Alt+Shift+Esc or cursor fail-safe corner (0,0))
     let is_gui_cmd = matches!(
         command.as_str(),
         "mouse" | "type" | "hotkey" | "automate" | "skydive" | "ui-click" | "ocr-click" | "send-dm" | "react-dm"
     );
-    if is_gui_cmd && cursor_in_failsafe_corner() {
-        record_event(state, "failsafe_abort", &format!("aborted {command}: cursor at (0,0)")).await;
-        append_audit_log(&command, action, target, false);
-        return Err("Automation aborted: cursor is in fail-safe corner (0, 0).".into());
+    if is_gui_cmd {
+        if let Some(reason) = emergency_abort_triggered() {
+            record_event(state, "failsafe_abort", &format!("aborted {command}: {reason}")).await;
+            append_audit_log(&command, action, target, false);
+            return Err(format!("Automation aborted: {reason}."));
+        }
     }
 
     // Serialize GUI-mutating actions so mouse/keyboard never collide while /status stays instant

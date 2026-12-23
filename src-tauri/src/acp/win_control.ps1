@@ -1099,7 +1099,91 @@ function Find-ElementWithRetry([string]$WindowTarget, [string]$SearchQuery, [boo
     return @()
 }
 
+function Test-WgcSupported {
+    # 4.4b Probe WinRT Windows.Graphics.Capture support safely without throwing
+    try {
+        [Windows.Graphics.Capture.GraphicsCaptureSession, Windows.Graphics.Capture, ContentType=WindowsRuntime] | Out-Null
+        return [bool][Windows.Graphics.Capture.GraphicsCaptureSession]::IsSupported()
+    } catch {
+        return $false
+    }
+}
+
+function Try-InvokeUiaPattern([string]$WindowTarget, [string]$SearchQuery, [string]$ValueToSet = "") {
+    # 4.2 UI Automation Patterns first (works even when window is resized, scaled, or partly covered)
+    if ([string]::IsNullOrWhiteSpace($SearchQuery)) { return $null }
+    try {
+        $proc = if (-not [string]::IsNullOrWhiteSpace($WindowTarget)) {
+            (Find-MatchingProcesses $WindowTarget)[0]
+        } else {
+            $fg = [MeuxeWin32]::GetForegroundWindow()
+            $fp = [uint32]0
+            [void][MeuxeWin32]::GetWindowThreadProcessId($fg, [ref]$fp)
+            if ($fp -gt 0) { Get-Process -Id $fp -ErrorAction SilentlyContinue } else { $null }
+        }
+        if ($null -eq $proc -or $proc.MainWindowHandle -eq [IntPtr]::Zero) { return $null }
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+        if ($null -eq $root) { return $null }
+        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+        $queue = New-Object System.Collections.Generic.Queue[System.Windows.Automation.AutomationElement]
+        $queue.Enqueue($root)
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $visited = 0
+        $targetEl = $null
+        while ($queue.Count -gt 0 -and $visited -lt 350 -and $sw.ElapsedMilliseconds -lt 1200) {
+            $curr = $queue.Dequeue()
+            $visited++
+            try {
+                $child = $walker.GetFirstChild($curr)
+                while ($null -ne $child -and $sw.ElapsedMilliseconds -lt 1200) {
+                    $queue.Enqueue($child)
+                    try {
+                        $nm = $child.Current.Name
+                        if (-not $child.Current.IsOffscreen -and -not [string]::IsNullOrWhiteSpace($nm) -and $nm -like "*$SearchQuery*") {
+                            $targetEl = $child
+                            if ($nm -ieq $SearchQuery) { break }
+                        }
+                    } catch { }
+                    $child = $walker.GetNextSibling($child)
+                }
+                if ($null -ne $targetEl -and $targetEl.Current.Name -ieq $SearchQuery) { break }
+            } catch { }
+        }
+        if ($null -eq $targetEl) { return $null }
+        $pat = $null
+        if (-not [string]::IsNullOrEmpty($ValueToSet)) {
+            if ($targetEl.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pat)) {
+                $pat.SetValue($ValueToSet)
+                return [PSCustomObject]@{ clicked = $targetEl.Current.Name; type = "UIA-ValuePattern"; verified = $true; status = "ok" }
+            }
+        }
+        if ($targetEl.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {
+            $pat.Invoke()
+            return [PSCustomObject]@{ clicked = $targetEl.Current.Name; type = "UIA-InvokePattern"; verified = $true; status = "ok" }
+        }
+        if ($targetEl.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pat)) {
+            $pat.Toggle()
+            return [PSCustomObject]@{ clicked = $targetEl.Current.Name; type = "UIA-TogglePattern"; verified = $true; status = "ok" }
+        }
+        if ($targetEl.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) {
+            $pat.Select()
+            return [PSCustomObject]@{ clicked = $targetEl.Current.Name; type = "UIA-SelectionItemPattern"; verified = $true; status = "ok" }
+        }
+        if ($targetEl.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pat)) {
+            $st = $pat.Current.ExpandCollapseState
+            if ($st -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) { $pat.Expand() } else { $pat.Collapse() }
+            return [PSCustomObject]@{ clicked = $targetEl.Current.Name; type = "UIA-ExpandCollapsePattern"; verified = $true; status = "ok" }
+        }
+    } catch { }
+    return $null
+}
+
 function Invoke-VerifiedClick([string]$WindowTarget, [string]$SearchQuery, [bool]$OcrOnly = $false) {
+    # 4.2 Try direct UI Automation patterns first before moving the mouse cursor
+    if (-not $OcrOnly) {
+        $uiaRes = Try-InvokeUiaPattern $WindowTarget $SearchQuery
+        if ($null -ne $uiaRes) { return $uiaRes }
+    }
     $items = @(Find-ElementWithRetry $WindowTarget $SearchQuery $OcrOnly)
     if ($items.Count -eq 0) {
         throw "No UI or OCR element matched '$SearchQuery' after retries."
@@ -1377,21 +1461,51 @@ switch ($Command) {
         $results = @()
         foreach ($proc in $procs) {
             $hwnd = $proc.MainWindowHandle
+            $verified = $false
             switch ($Action.ToLowerInvariant()) {
-                "minimize" { [void][MeuxeWin32]::ShowWindow($hwnd, 6) }
-                "maximize" { [void][MeuxeWin32]::ShowWindow($hwnd, 3) }
-                "restore"  { [void][MeuxeWin32]::ShowWindow($hwnd, 9) }
+                "minimize" {
+                    [void][MeuxeWin32]::ShowWindow($hwnd, 6)
+                    Start-Sleep -Milliseconds 120
+                    $verified = [MeuxeWin32]::IsIconic($hwnd)
+                    if (-not $verified) {
+                        [void][MeuxeWin32]::ShowWindow($hwnd, 6)
+                        Start-Sleep -Milliseconds 120
+                        $verified = [MeuxeWin32]::IsIconic($hwnd)
+                    }
+                }
+                "maximize" {
+                    [void][MeuxeWin32]::ShowWindow($hwnd, 3)
+                    Start-Sleep -Milliseconds 120
+                    $verified = -not [MeuxeWin32]::IsIconic($hwnd)
+                }
+                "restore"  {
+                    [void][MeuxeWin32]::ShowWindow($hwnd, 9)
+                    Start-Sleep -Milliseconds 120
+                    $verified = -not [MeuxeWin32]::IsIconic($hwnd)
+                }
                 "focus"    {
                     Force-ForegroundWindow $hwnd
+                    Start-Sleep -Milliseconds 100
+                    $verified = ([MeuxeWin32]::GetForegroundWindow() -eq $hwnd)
+                    if (-not $verified) {
+                        Force-ForegroundWindow $hwnd
+                        Start-Sleep -Milliseconds 100
+                        $verified = ([MeuxeWin32]::GetForegroundWindow() -eq $hwnd)
+                    }
                 }
-                "close"    { [void]$proc.CloseMainWindow() }
+                "close"    {
+                    [void]$proc.CloseMainWindow()
+                    Start-Sleep -Milliseconds 200
+                    $verified = (-not [MeuxeWin32]::IsWindow($hwnd))
+                }
                 default    { throw "Unknown action '$Action'. Use minimize, maximize, restore, focus, or close." }
             }
             $results += [PSCustomObject]@{
-                pid     = $proc.Id
-                process = $proc.ProcessName
-                title   = $proc.MainWindowTitle
-                action  = $Action.ToLowerInvariant()
+                pid      = $proc.Id
+                process  = $proc.ProcessName
+                title    = $proc.MainWindowTitle
+                action   = $Action.ToLowerInvariant()
+                verified = $verified
             }
         }
         $results | ConvertTo-Json -Depth 3
@@ -1426,12 +1540,29 @@ switch ($Command) {
 
         [void][MeuxeWin32]::SetWindowPos($hwnd, [IntPtr]::Zero, $x, $y, $w, $h, 0x0040)
         [void][MeuxeWin32]::SetForegroundWindow($hwnd)
+        # 4.1 Verify snapped window bounds and retry once if window didn't move
+        Start-Sleep -Milliseconds 120
+        $chkRect = New-Object MeuxeWin32+RECT
+        $snapVerified = $false
+        if ([MeuxeWin32]::GetWindowRect($hwnd, [ref]$chkRect)) {
+            $dx = [Math]::Abs($chkRect.Left - $x)
+            $dy = [Math]::Abs($chkRect.Top - $y)
+            $snapVerified = ($dx -le 40 -and $dy -le 40)
+        }
+        if (-not $snapVerified) {
+            [void][MeuxeWin32]::SetWindowPos($hwnd, [IntPtr]::Zero, $x, $y, $w, $h, 0x0040)
+            Start-Sleep -Milliseconds 120
+            if ([MeuxeWin32]::GetWindowRect($hwnd, [ref]$chkRect)) {
+                $snapVerified = ([Math]::Abs($chkRect.Left - $x) -le 40 -and [Math]::Abs($chkRect.Top - $y) -le 40)
+            }
+        }
         [PSCustomObject]@{
             pid      = $proc.Id
             process  = $proc.ProcessName
             title    = $proc.MainWindowTitle
             position = $Position.ToLowerInvariant()
             bounds   = @{ x = $x; y = $y; width = $w; height = $h }
+            verified = $snapVerified
         } | ConvertTo-Json -Depth 3
     }
 
