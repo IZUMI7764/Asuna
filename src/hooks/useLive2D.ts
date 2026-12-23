@@ -17,6 +17,12 @@ import {
 } from "../lib/live2dCatalog";
 import { LIVE2D_GESTURES } from "../lib/live2dGestures";
 import {
+  clampParamToCatalog,
+  computeClipEnvelope,
+  motion3JsonToLive2DClip,
+  type Motion3Json,
+} from "../lib/live2dClipEngine";
+import {
   createBlinkScheduler,
   createLipSyncDriver,
   speakingHeadSway,
@@ -322,6 +328,9 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
   // Layer 7 & 8: parameter & part opacity overrides
   const overridesRef = useRef<Map<string, ParamOverride>>(new Map());
   const partOverridesRef = useRef<Map<string, ParamOverride>>(new Map());
+  // FIX-5: track custom blob URLs (revoked on reload/unmount) and decoded clips
+  const customBlobUrlsRef = useRef<string[]>([]);
+  const customClipsRef = useRef<Map<string, Live2DClip>>(new Map());
 
   // Tap tempo state (1.5)
   const tapTempoRef = useRef<{ zone: string; count: number; lastMs: number }>({
@@ -387,6 +396,13 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
   const disposeLive2DResources = useCallback(() => {
     loadGenerationRef.current += 1;
     lipSyncActiveRef.current = false;
+    for (const url of customBlobUrlsRef.current) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {}
+    }
+    customBlobUrlsRef.current = [];
+    customClipsRef.current.clear();
     const model = modelRef.current;
     if (model) {
       if (unifiedHandlerRef.current) {
@@ -847,7 +863,7 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
           }
         }
 
-        // ── Layer 3: Active procedural/custom keyframe clip ──
+        // ── Layer 3: Active procedural/custom keyframe clip (smooth fade + safe clamp) ──
         const clipState = clipPlayerRef.current;
         if (clipState) {
           const elapsedSec = ((now - clipState.startMs) / 1000) * clipState.speed;
@@ -856,13 +872,16 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
             clipPlayerRef.current = null;
           } else {
             const sampleT = clipState.loop ? elapsedSec % dur : elapsedSec;
+            const env = computeClipEnvelope(elapsedSec, dur, 0.15, 0.2, clipState.loop);
             for (const curve of clipState.clip.curves) {
-              const v = sampleClipCurve(curve, sampleT);
+              const raw = sampleClipCurve(curve, sampleT);
+              const v = clampParamToCatalog(catalogRef.current, curve.paramId, raw);
               try {
                 if (curve.mode === "override") {
-                  coreModel.setParameterValueById(curve.paramId, v);
+                  const curVal = Number(coreModel.getParameterValueById(curve.paramId) ?? 0);
+                  coreModel.setParameterValueById(curve.paramId, lerp(curVal, v, env));
                 } else {
-                  coreModel.addParameterValueById(curve.paramId, v);
+                  coreModel.addParameterValueById(curve.paramId, v * env);
                 }
               } catch {}
             }
@@ -926,7 +945,10 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
   const playGesture = useCallback(
     (name: string) => {
       const lower = name.toLowerCase();
-      const clip = LIVE2D_GESTURES[lower] ?? BUILTIN_GESTURES[lower];
+      const clip =
+        LIVE2D_GESTURES[lower] ??
+        customClipsRef.current.get(lower) ??
+        BUILTIN_GESTURES[lower];
       if (clip) {
         playClip(clip, { loop: false, speed: 1 });
       }
@@ -1094,12 +1116,51 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
     const model = modelRef.current;
     if (!model) return;
     try {
+      // Store decoded clip directly so playback never depends on fetching a blob: URL
+      customClipsRef.current.set(
+        name.toLowerCase(),
+        motion3JsonToLive2DClip(name, motion3Json as Motion3Json, "additive"),
+      );
+
       const blob = new Blob([JSON.stringify(motion3Json)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
+      customBlobUrlsRef.current.push(url);
+
       const defs = model.internalModel.motionManager?.definitions;
       if (defs) {
         if (!Array.isArray(defs[group])) defs[group] = [];
-        defs[group].push({ File: url, Name: name });
+        const existingIdx = defs[group].findIndex((d: any) => d?.Name === name);
+        if (existingIdx >= 0) {
+          const oldUrl = defs[group][existingIdx]?.File;
+          if (typeof oldUrl === "string" && oldUrl.startsWith("blob:")) {
+            try { URL.revokeObjectURL(oldUrl); } catch {}
+            customBlobUrlsRef.current = customBlobUrlsRef.current.filter((u) => u !== oldUrl);
+          }
+          defs[group][existingIdx] = { File: url, Name: name };
+        } else {
+          defs[group].push({ File: url, Name: name });
+        }
+        if (catalogRef.current) {
+          catalogRef.current.motionGroups[group] = defs[group].length;
+          const existingCatIdx = catalogRef.current.motions.findIndex(
+            (m) => m.group === group && m.label === name,
+          );
+          if (existingCatIdx >= 0) {
+            catalogRef.current.motions[existingCatIdx] = {
+              group,
+              index: existingCatIdx,
+              file: url,
+              label: name,
+            };
+          } else {
+            catalogRef.current.motions.push({
+              group,
+              index: defs[group].length - 1,
+              file: url,
+              label: name,
+            });
+          }
+        }
       }
     } catch {}
   }, []);
@@ -1110,9 +1171,33 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
     try {
       const blob = new Blob([JSON.stringify(exp3Json)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
+      customBlobUrlsRef.current.push(url);
+
       const exprMgr = model.internalModel.motionManager?.expressionManager;
       if (Array.isArray(exprMgr?.definitions)) {
-        exprMgr.definitions.push({ Name: name, File: url });
+        const existingIdx = exprMgr.definitions.findIndex((d: any) => d?.Name === name);
+        if (existingIdx >= 0) {
+          const oldUrl = exprMgr.definitions[existingIdx]?.File;
+          if (typeof oldUrl === "string" && oldUrl.startsWith("blob:")) {
+            try { URL.revokeObjectURL(oldUrl); } catch {}
+            customBlobUrlsRef.current = customBlobUrlsRef.current.filter((u) => u !== oldUrl);
+          }
+          exprMgr.definitions[existingIdx] = { Name: name, File: url };
+        } else {
+          exprMgr.definitions.push({ Name: name, File: url });
+        }
+      }
+      if (catalogRef.current) {
+        const exists = catalogRef.current.expressions.some(
+          (e) => e.name.toLowerCase() === name.toLowerCase(),
+        );
+        if (!exists) {
+          catalogRef.current.expressions.push({
+            name,
+            file: url,
+            normalized: normalizeExpressionStem(name),
+          });
+        }
       }
     } catch {}
   }, []);
@@ -1138,6 +1223,13 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
 
       if (modelRef.current) {
         const oldModel = modelRef.current;
+        for (const url of customBlobUrlsRef.current) {
+          try {
+            URL.revokeObjectURL(url);
+          } catch {}
+        }
+        customBlobUrlsRef.current = [];
+        customClipsRef.current.clear();
         if (unifiedHandlerRef.current) {
           oldModel.internalModel.off("beforeModelUpdate", unifiedHandlerRef.current);
           unifiedHandlerRef.current = null;
