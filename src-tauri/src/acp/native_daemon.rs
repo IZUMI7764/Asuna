@@ -2244,6 +2244,49 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         }
     }
 
+    // 7.1 + 7.2 Expanded CDP commands (cached WebSocket sessions, loopback-only)
+    if command == "ensure-cdp-browser" {
+        let url = j["url"].as_str().or_else(|| j["query"].as_str());
+        let res = crate::acp::cdp_browser::ensure_cdp_browser(url).await;
+        append_audit_log(&command, action, target, res.is_ok());
+        return res.map(|v| stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64));
+    } else if command == "cdp-url" {
+        let res = crate::acp::cdp_browser::cdp_get_url(target).await;
+        append_audit_log(&command, action, target, res.is_ok());
+        return res.map(|v| stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64));
+    } else if command == "cdp-navigate" {
+        let url = j["url"].as_str().or_else(|| j["query"].as_str()).unwrap_or("");
+        let res = crate::acp::cdp_browser::cdp_navigate(target, url).await;
+        append_audit_log(&command, action, target, res.is_ok());
+        return res.map(|v| stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64));
+    } else if command == "cdp-scroll" {
+        let amount = j["amount"].as_i64().unwrap_or(600);
+        let repeat = j["repeat"].as_u64().unwrap_or(1) as u32;
+        let delay_ms = j["delayMs"].as_u64().unwrap_or(if repeat > 1 { 180 } else { 0 });
+        let use_keys = j["useKeys"].as_bool().unwrap_or(false);
+        let res = crate::acp::cdp_browser::cdp_scroll(target, amount, repeat, delay_ms, use_keys).await;
+        append_audit_log(&command, action, target, res.is_ok());
+        return res.map(|v| stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64));
+    } else if command == "cdp-read-dom" {
+        let limit = j["limit"].as_u64().unwrap_or(80) as usize;
+        let res = crate::acp::cdp_browser::cdp_read_dom(target, limit).await;
+        append_audit_log(&command, action, target, res.is_ok());
+        return res.map(|v| stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64));
+    } else if command == "cdp-click" {
+        let selector = j["selector"].as_str().unwrap_or("");
+        let text = j["text"].as_str().or_else(|| j["query"].as_str()).unwrap_or("");
+        let res = crate::acp::cdp_browser::cdp_click(target, selector, text).await;
+        append_audit_log(&command, action, target, res.is_ok());
+        return res.map(|v| stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64));
+    } else if command == "cdp-type" {
+        let selector = j["selector"].as_str().unwrap_or("");
+        let text = j["text"].as_str().unwrap_or("");
+        let press_enter = j["pressEnter"].as_bool().unwrap_or(false);
+        let res = crate::acp::cdp_browser::cdp_type(target, selector, text, press_enter).await;
+        append_audit_log(&command, action, target, res.is_ok());
+        return res.map(|v| stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64));
+    }
+
     // 2.8 / 4.5b CDP-first DOM automation for DMs (send-dm, check-dm, react-dm)
     if command == "send-dm" {
         let query = j["query"].as_str().unwrap_or("");

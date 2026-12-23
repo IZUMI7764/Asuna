@@ -6,12 +6,25 @@
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::Mutex;
 
 pub const CDP_PORT: u16 = 9222;
 pub const CDP_BASE: &str = "http://127.0.0.1:9222";
+
+struct CachedWs {
+    stream: TcpStream,
+    next_id: u64,
+}
+
+fn ws_pool() -> &'static Mutex<HashMap<String, CachedWs>> {
+    static POOL: OnceLock<Mutex<HashMap<String, CachedWs>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CdpTab {
@@ -80,10 +93,10 @@ fn parse_ws_host_path(ws_url: &str) -> Result<(String, String), String> {
     Ok((host_port.to_string(), path.to_string()))
 }
 
-fn build_ws_client_frame(payload: &[u8]) -> Vec<u8> {
+fn build_ws_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
     let mask = [0x37u8, 0xFA, 0x21, 0x3D];
     let mut frame = Vec::with_capacity(payload.len() + 14);
-    frame.push(0x81); // FIN + text frame
+    frame.push(0x80 | (opcode & 0x0F));
     let len = payload.len();
     if len <= 125 {
         frame.push(0x80 | (len as u8));
@@ -101,12 +114,17 @@ fn build_ws_client_frame(payload: &[u8]) -> Vec<u8> {
     frame
 }
 
-async fn read_ws_text_frame(stream: &mut TcpStream) -> Result<String, String> {
+fn build_ws_client_frame(payload: &[u8]) -> Vec<u8> {
+    build_ws_frame(0x01, payload)
+}
+
+async fn read_ws_frame(stream: &mut TcpStream) -> Result<(u8, Vec<u8>), String> {
     let mut hdr = [0u8; 2];
     stream
         .read_exact(&mut hdr)
         .await
         .map_err(|e| e.to_string())?;
+    let opcode = hdr[0] & 0x0F;
     let masked = (hdr[1] & 0x80) != 0;
     let mut len = (hdr[1] & 0x7F) as u64;
     if len == 126 {
@@ -144,19 +162,25 @@ async fn read_ws_text_frame(stream: &mut TcpStream) -> Result<String, String> {
             *b ^= m[i % 4];
         }
     }
-    String::from_utf8(buf).map_err(|e| e.to_string())
+    Ok((opcode, buf))
 }
 
-/// Evaluate a JavaScript expression inside a CDP target tab and return its JSON result.
-pub async fn cdp_eval_on_tab(ws_url: &str, expression: &str) -> Result<serde_json::Value, String> {
+async fn connect_ws(ws_url: &str) -> Result<TcpStream, String> {
     let (host_port, path) = parse_ws_host_path(ws_url)?;
     let mut stream = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(&host_port))
         .await
         .map_err(|_| "CDP connect timeout".to_string())?
         .map_err(|e| e.to_string())?;
+    let _ = stream.set_nodelay(true);
 
     let mut hasher = Sha256::new();
-    hasher.update(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos().to_le_bytes());
+    hasher.update(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+            .to_le_bytes(),
+    );
     let ws_key = base64::engine::general_purpose::STANDARD.encode(&hasher.finalize()[..16]);
 
     let req = format!(
@@ -167,7 +191,6 @@ pub async fn cdp_eval_on_tab(ws_url: &str, expression: &str) -> Result<serde_jso
         .await
         .map_err(|e| e.to_string())?;
 
-    // Read HTTP 101 response headers
     let mut resp_buf = vec![0u8; 4096];
     let mut filled = 0usize;
     loop {
@@ -190,33 +213,379 @@ pub async fn cdp_eval_on_tab(ws_url: &str, expression: &str) -> Result<serde_jso
             return Err("CDP handshake headers too large".into());
         }
     }
+    Ok(stream)
+}
 
-    let msg = serde_json::json!({
-        "id": 1,
-        "method": "Runtime.evaluate",
-        "params": {
-            "expression": expression,
-            "returnByValue": true,
-            "awaitPromise": true
+/// 7.1 Send any CDP command over a cached WebSocket session (auto-reconnects once on drop).
+pub async fn cdp_send_cmd(
+    ws_url: &str,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let mut pool = ws_pool().lock().await;
+    for attempt in 0..2 {
+        if !pool.contains_key(ws_url) {
+            let stream = connect_ws(ws_url).await?;
+            pool.insert(ws_url.to_string(), CachedWs { stream, next_id: 1 });
         }
-    });
-    let frame = build_ws_client_frame(msg.to_string().as_bytes());
-    stream
-        .write_all(&frame)
-        .await
-        .map_err(|e| e.to_string())?;
+        let entry = pool.get_mut(ws_url).unwrap();
+        let req_id = entry.next_id;
+        entry.next_id = entry.next_id.wrapping_add(1).max(1);
+        let msg = serde_json::json!({
+            "id": req_id,
+            "method": method,
+            "params": params,
+        });
+        let frame = build_ws_client_frame(msg.to_string().as_bytes());
+        let io_res: Result<serde_json::Value, String> = async {
+            entry
+                .stream
+                .write_all(&frame)
+                .await
+                .map_err(|e| e.to_string())?;
+            for _ in 0..24 {
+                let (opcode, data) =
+                    tokio::time::timeout(Duration::from_secs(6), read_ws_frame(&mut entry.stream))
+                        .await
+                        .map_err(|_| "CDP command timeout".to_string())??;
+                if opcode == 0x09 {
+                    // Ping -> Pong heartbeat reply
+                    let pong = build_ws_frame(0x0A, &data);
+                    let _ = entry.stream.write_all(&pong).await;
+                    continue;
+                }
+                if opcode == 0x08 {
+                    return Err("CDP WebSocket closed".into());
+                }
+                if opcode == 0x01 {
+                    if let Ok(text) = String::from_utf8(data) {
+                        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) {
+                            if parsed["id"].as_u64() == Some(req_id) {
+                                if let Some(err) = parsed.get("error") {
+                                    return Err(err["message"].as_str().unwrap_or("CDP error").to_string());
+                                }
+                                return Ok(parsed["result"].clone());
+                            }
+                        }
+                    }
+                }
+            }
+            Err("No matching CDP response received".into())
+        }
+        .await;
 
-    for _ in 0..8 {
-        let text = tokio::time::timeout(Duration::from_secs(6), read_ws_text_frame(&mut stream))
-            .await
-            .map_err(|_| "CDP eval timeout".to_string())??;
-        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) {
-            if parsed["id"].as_u64() == Some(1) {
-                return Ok(parsed["result"]["result"]["value"].clone());
+        match io_res {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                pool.remove(ws_url);
+                if attempt == 1 {
+                    return Err(e);
+                }
             }
         }
     }
-    Err("No matching CDP response received".into())
+    Err("CDP send failed".into())
+}
+
+/// Evaluate a JavaScript expression inside a CDP target tab and return its JSON result.
+pub async fn cdp_eval_on_tab(ws_url: &str, expression: &str) -> Result<serde_json::Value, String> {
+    let res = cdp_send_cmd(
+        ws_url,
+        "Runtime.evaluate",
+        serde_json::json!({
+            "expression": expression,
+            "returnByValue": true,
+            "awaitPromise": true
+        }),
+    )
+    .await?;
+    Ok(res["result"]["value"].clone())
+}
+
+async fn resolve_page_tab(target: &str) -> Result<(CdpTab, String), String> {
+    if !cdp_available().await {
+        return Err("CDP port 9222 not active".into());
+    }
+    let tabs = cdp_list_tabs().await?;
+    let needle = target.trim().to_lowercase();
+    let tab = if !needle.is_empty() {
+        let domain = platform_url(&needle).map(|(d, _)| d).unwrap_or(needle.as_str());
+        tabs.into_iter().find(|t| {
+            t.tab_type.as_deref() == Some("page")
+                && t.ws_url.is_some()
+                && (t.url.to_lowercase().contains(domain) || t.title.to_lowercase().contains(&needle))
+        })
+    } else {
+        tabs.into_iter()
+            .find(|t| t.tab_type.as_deref() == Some("page") && t.ws_url.is_some())
+    }
+    .ok_or_else(|| format!("No matching CDP page tab found for '{target}'"))?;
+    let ws = tab.ws_url.clone().unwrap();
+    Ok((tab, ws))
+}
+
+/// 7.2 `cdp-url`: Return active tab URL & title in ~3ms (no OCR of address bar).
+pub async fn cdp_get_url(target: &str) -> Result<serde_json::Value, String> {
+    let (tab, _) = resolve_page_tab(target).await?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "engine": "native-rust",
+        "method": "cdp",
+        "tabId": tab.id,
+        "title": tab.title,
+        "url": tab.url
+    }))
+}
+
+/// 7.2 `cdp-navigate`: Navigate active tab directly via `Page.navigate`.
+pub async fn cdp_navigate(target: &str, url: &str) -> Result<serde_json::Value, String> {
+    if url.trim().is_empty() {
+        return Err("url is required for cdp-navigate".into());
+    }
+    let (tab, ws) = resolve_page_tab(target).await?;
+    let res = cdp_send_cmd(&ws, "Page.navigate", serde_json::json!({ "url": url })).await?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "engine": "native-rust",
+        "method": "cdp",
+        "tabId": tab.id,
+        "url": url,
+        "frameId": res["frameId"]
+    }))
+}
+
+/// 7.2 `cdp-scroll`: Scroll via `window.scrollBy` or `Input.dispatchKeyEvent(ArrowDown/Up)`.
+pub async fn cdp_scroll(
+    target: &str,
+    amount: i64,
+    repeat: u32,
+    delay_ms: u64,
+    use_keys: bool,
+) -> Result<serde_json::Value, String> {
+    let (_, ws) = resolve_page_tab(target).await?;
+    let repeats = repeat.clamp(1, 50);
+    let dy = if amount == 0 { 600 } else { amount };
+    for i in 0..repeats {
+        if use_keys {
+            let (key, code, vk) = if dy >= 0 {
+                ("ArrowDown", "ArrowDown", 40)
+            } else {
+                ("ArrowUp", "ArrowUp", 38)
+            };
+            let _ = cdp_send_cmd(
+                &ws,
+                "Input.dispatchKeyEvent",
+                serde_json::json!({
+                    "type": "keyDown",
+                    "key": key,
+                    "code": code,
+                    "windowsVirtualKeyCode": vk,
+                }),
+            )
+            .await?;
+            let _ = cdp_send_cmd(
+                &ws,
+                "Input.dispatchKeyEvent",
+                serde_json::json!({
+                    "type": "keyUp",
+                    "key": key,
+                    "code": code,
+                    "windowsVirtualKeyCode": vk,
+                }),
+            )
+            .await?;
+        } else {
+            let expr = format!("window.scrollBy(0, {dy}); ({{x: window.scrollX, y: window.scrollY}})");
+            let _ = cdp_eval_on_tab(&ws, &expr).await?;
+        }
+        if i + 1 < repeats && delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+    }
+    Ok(serde_json::json!({
+        "ok": true,
+        "engine": "native-rust",
+        "method": "cdp",
+        "amount": dy,
+        "repeat": repeats,
+        "useKeys": use_keys
+    }))
+}
+
+/// 7.2 `cdp-read-dom`: Return clean visible text and interactive elements with bounding rects.
+pub async fn cdp_read_dom(target: &str, limit: usize) -> Result<serde_json::Value, String> {
+    let (tab, ws) = resolve_page_tab(target).await?;
+    let cap = if limit == 0 { 80 } else { limit.min(250) };
+    let js = format!(
+        r#"(() => {{
+  const els = Array.from(document.querySelectorAll('a, button, input, textarea, select, [role="button"], [role="link"], [contenteditable="true"]'));
+  const items = [];
+  for (const el of els) {{
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2 || r.bottom < 0 || r.top > window.innerHeight) continue;
+    const text = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.value || '').trim().slice(0, 120);
+    if (!text) continue;
+    items.push({{
+      tag: el.tagName.toLowerCase(),
+      role: el.getAttribute('role') || '',
+      text,
+      x: Math.round(r.left + r.width / 2),
+      y: Math.round(r.top + r.height / 2),
+      width: Math.round(r.width),
+      height: Math.round(r.height)
+    }});
+    if (items.length >= {cap}) break;
+  }}
+  const snippet = (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim().slice(0, 2000);
+  return {{ ok: true, title: document.title, url: location.href, count: items.length, elements: items, textSnippet: snippet }};
+}})()"#
+    );
+    let mut val = cdp_eval_on_tab(&ws, &js).await?;
+    val["engine"] = serde_json::json!("native-rust");
+    val["method"] = serde_json::json!("cdp-dom");
+    val["tabId"] = serde_json::json!(tab.id);
+    Ok(val)
+}
+
+/// 7.2 `cdp-click`: Click element by CSS selector or visible text via DOM rect + CDP mouse events.
+pub async fn cdp_click(
+    target: &str,
+    selector: &str,
+    text: &str,
+) -> Result<serde_json::Value, String> {
+    if selector.trim().is_empty() && text.trim().is_empty() {
+        return Err("selector or text is required for cdp-click".into());
+    }
+    let (_, ws) = resolve_page_tab(target).await?;
+    let sel_json = serde_json::to_string(selector.trim()).map_err(|e| e.to_string())?;
+    let txt_json = serde_json::to_string(&text.trim().to_lowercase()).map_err(|e| e.to_string())?;
+    let js = format!(
+        r#"(() => {{
+  const sel = {sel_json};
+  const txt = {txt_json};
+  let el = null;
+  if (sel) el = document.querySelector(sel);
+  if (!el && txt) {{
+    const all = Array.from(document.querySelectorAll('a, button, [role="button"], [role="link"], input[type="submit"], span, div'));
+    el = all.find(n => {{
+      const r = n.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) return false;
+      const t = (n.innerText || n.getAttribute('aria-label') || '').trim().toLowerCase();
+      return t === txt;
+    }}) || all.find(n => {{
+      const r = n.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) return false;
+      const t = (n.innerText || n.getAttribute('aria-label') || '').trim().toLowerCase();
+      return t.includes(txt);
+    }});
+  }}
+  if (!el) return {{ ok: false, error: 'Element not found in DOM' }};
+  el.scrollIntoView({{ block: 'center', inline: 'center' }});
+  const r = el.getBoundingClientRect();
+  return {{
+    ok: true,
+    x: r.left + r.width / 2,
+    y: r.top + r.height / 2,
+    text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 80)
+  }};
+}})()"#
+    );
+    let rect = cdp_eval_on_tab(&ws, &js).await?;
+    if rect["ok"].as_bool() != Some(true) {
+        return Err(rect["error"].as_str().unwrap_or("cdp-click target not found").to_string());
+    }
+    let cx = rect["x"].as_f64().unwrap_or(0.0);
+    let cy = rect["y"].as_f64().unwrap_or(0.0);
+    let _ = cdp_send_cmd(
+        &ws,
+        "Input.dispatchMouseEvent",
+        serde_json::json!({ "type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1 }),
+    )
+    .await?;
+    let _ = cdp_send_cmd(
+        &ws,
+        "Input.dispatchMouseEvent",
+        serde_json::json!({ "type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1 }),
+    )
+    .await?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "engine": "native-rust",
+        "method": "cdp-mouse",
+        "clicked": rect["text"],
+        "x": cx.round(),
+        "y": cy.round()
+    }))
+}
+
+/// 7.2 `cdp-type`: Focus optional selector + `Input.insertText` + optional Enter.
+pub async fn cdp_type(
+    target: &str,
+    selector: &str,
+    text: &str,
+    press_enter: bool,
+) -> Result<serde_json::Value, String> {
+    let (_, ws) = resolve_page_tab(target).await?;
+    if !selector.trim().is_empty() {
+        let sel_json = serde_json::to_string(selector.trim()).map_err(|e| e.to_string())?;
+        let focus_js = format!(
+            r#"(() => {{ const el = document.querySelector({sel_json}); if (!el) return false; el.focus(); return true; }})()"#
+        );
+        let ok = cdp_eval_on_tab(&ws, &focus_js).await?;
+        if ok.as_bool() != Some(true) {
+            return Err(format!("Selector '{selector}' not found in DOM"));
+        }
+    }
+    if !text.is_empty() {
+        let _ = cdp_send_cmd(&ws, "Input.insertText", serde_json::json!({ "text": text })).await?;
+    }
+    if press_enter {
+        let _ = cdp_send_cmd(
+            &ws,
+            "Input.dispatchKeyEvent",
+            serde_json::json!({ "type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13 }),
+        )
+        .await?;
+        let _ = cdp_send_cmd(
+            &ws,
+            "Input.dispatchKeyEvent",
+            serde_json::json!({ "type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13 }),
+        )
+        .await?;
+    }
+    Ok(serde_json::json!({
+        "ok": true,
+        "engine": "native-rust",
+        "method": "cdp-input",
+        "typedLen": text.chars().count(),
+        "enter": press_enter
+    }))
+}
+
+/// 7.1 Ensure a loopback-only CDP browser is running on port 9222.
+pub async fn ensure_cdp_browser(url: Option<&str>) -> Result<serde_json::Value, String> {
+    if cdp_available().await {
+        return Ok(serde_json::json!({ "ok": true, "status": "already_running", "port": CDP_PORT }));
+    }
+    #[cfg(windows)]
+    {
+        let start_url = url
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("https://www.instagram.com/direct/inbox/");
+        launch_browser_with_cdp(start_url)?;
+        for _ in 0..16 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if cdp_available().await {
+                return Ok(serde_json::json!({ "ok": true, "status": "launched", "port": CDP_PORT, "url": start_url }));
+            }
+        }
+        Err("Launched browser but CDP port 9222 did not come online in time".into())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+        Err("CDP browser launch is only supported on Windows".into())
+    }
 }
 
 /// Attempt to send a DM directly via CDP DOM automation.
@@ -413,6 +782,7 @@ pub fn launch_browser_with_cdp(url: &str) -> Result<(), String> {
         if std::path::Path::new(bin).exists() {
             std::process::Command::new(bin)
                 .args([
+                    "--remote-debugging-address=127.0.0.1",
                     &format!("--remote-debugging-port={CDP_PORT}"),
                     &user_data_arg,
                     url,
