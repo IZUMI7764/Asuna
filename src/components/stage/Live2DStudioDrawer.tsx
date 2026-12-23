@@ -1,0 +1,830 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  live2dDeleteCustomAsset,
+  live2dGetOverrides,
+  live2dListCustomAssets,
+  live2dSaveCustomExpression,
+  live2dSaveCustomMotion,
+  live2dSaveOverrides,
+  type CustomAssetEntry,
+} from "../../api/tauri";
+import type {
+  ChoreographyMode,
+  Live2DCatalog,
+  Live2DController,
+  Live2DParamCategory,
+} from "../../lib/live2dCatalog";
+import { LIVE2D_GESTURES } from "../../lib/live2dGestures";
+import { motion3JsonToLive2DClip, type Motion3Json } from "../../lib/live2dClipEngine";
+import { buildExp3Json, buildMotion3Json, type SimpleKeyframe } from "../../lib/motion3Builder";
+import { CloseIcon, IconButton } from "../ui";
+
+type StudioTab = "motions" | "expressions" | "params" | "creator" | "hits";
+
+const HIT_BINDINGS_STORAGE_KEY = "asuna.live2d.hit_bindings.v1";
+
+const FRIENDLY_EXPRESSIONS = [
+  "happy",
+  "blush",
+  "smirk",
+  "sad",
+  "angry",
+  "surprised",
+  "sleepy",
+  "thinking",
+  "excited",
+  "embarrassed",
+  "neutral",
+];
+
+const PARAM_CATEGORIES: Array<{ id: Live2DParamCategory | "all" | "parts"; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "eyes", label: "Eyes" },
+  { id: "brows", label: "Brows" },
+  { id: "mouth", label: "Mouth" },
+  { id: "head", label: "Head" },
+  { id: "body", label: "Body" },
+  { id: "arms", label: "Arms" },
+  { id: "physics", label: "Physics" },
+  { id: "prop", label: "Props" },
+  { id: "parts", label: "Parts" },
+];
+
+export function Live2DStudioDrawer({
+  open,
+  onClose,
+  controller,
+  catalog,
+  choreographyMode,
+  onChoreographyModeChange,
+  debugHudEnabled,
+  onToggleDebugHud,
+}: {
+  open: boolean;
+  onClose: () => void;
+  controller: Live2DController | null;
+  catalog: Live2DCatalog | null;
+  choreographyMode: ChoreographyMode;
+  onChoreographyModeChange: (mode: ChoreographyMode) => void;
+  debugHudEnabled: boolean;
+  onToggleDebugHud: () => void;
+}) {
+  const [tab, setTab] = useState<StudioTab>("motions");
+  const [customMotions, setCustomMotions] = useState<CustomAssetEntry[]>([]);
+  const [customExprs, setCustomExprs] = useState<CustomAssetEntry[]>([]);
+  const [pinnedProps, setPinnedProps] = useState<Record<string, boolean>>({});
+  const [paramValues, setParamValues] = useState<Record<string, number>>({});
+  const [partValues, setPartValues] = useState<Record<string, number>>({});
+  const [paramSearch, setParamSearch] = useState("");
+  const [paramCategory, setParamCategory] = useState<Live2DParamCategory | "all" | "parts">("all");
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  // Motion controls
+  const [loopClip, setLoopClip] = useState(false);
+  const [clipSpeed, setClipSpeed] = useState(1);
+
+  // Creator state
+  const [clipName, setClipName] = useState("custom_wave");
+  const [clipDuration, setClipDuration] = useState(1.8);
+  const [clipLoop, setClipLoop] = useState(false);
+  const [creatorParam, setCreatorParam] = useState("ParamAngleZ");
+  const [creatorKeys, setCreatorKeys] = useState<SimpleKeyframe[]>([
+    { time: 0, value: 0, easing: "smooth" },
+    { time: 0.6, value: 8, easing: "smooth" },
+    { time: 1.2, value: -8, easing: "smooth" },
+    { time: 1.8, value: 0, easing: "smooth" },
+  ]);
+  const [importJsonText, setImportJsonText] = useState("");
+
+  // Hit area bindings
+  const [hitBindings, setHitBindings] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem(HIT_BINDINGS_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const studioId = catalog?.modelName || catalog?.modelId || "";
+
+  const flash = (msg: string) => {
+    setStatusMsg(msg);
+    window.setTimeout(() => setStatusMsg(null), 2000);
+  };
+
+  useEffect(() => {
+    if (!open || !studioId) return;
+    live2dListCustomAssets(studioId)
+      .then((res) => {
+        setCustomMotions(res.motions || []);
+        setCustomExprs(res.expressions || []);
+      })
+      .catch(() => {});
+    live2dGetOverrides(studioId)
+      .then((ov) => {
+        if (!ov) return;
+        if (ov.pinnedProps && typeof ov.pinnedProps === "object") {
+          setPinnedProps(ov.pinnedProps as Record<string, boolean>);
+        }
+      })
+      .catch(() => {});
+  }, [open, studioId]);
+
+  const filteredParams = useMemo(() => {
+    if (!catalog || paramCategory === "parts") return [];
+    const q = paramSearch.trim().toLowerCase();
+    return catalog.parameters.filter((p) => {
+      if (paramCategory !== "all" && p.category !== paramCategory) return false;
+      if (q && !p.id.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [catalog, paramCategory, paramSearch]);
+
+  const filteredParts = useMemo(() => {
+    if (!catalog || paramCategory !== "parts") return [];
+    const q = paramSearch.trim().toLowerCase();
+    return catalog.parts.filter((p) => !q || p.id.toLowerCase().includes(q));
+  }, [catalog, paramCategory, paramSearch]);
+
+  if (!open) return null;
+
+  const persistOverrides = async (nextProps: Record<string, boolean>, nextMode = choreographyMode) => {
+    if (!studioId) return;
+    await live2dSaveOverrides(studioId, {
+      pinnedProps: nextProps,
+      choreographyMode: nextMode,
+    });
+  };
+
+  const handleToggleProp = (paramId: string, next: boolean) => {
+    controller?.toggleProp(paramId, next, 180);
+    const updated = { ...pinnedProps, [paramId]: next };
+    setPinnedProps(updated);
+    void persistOverrides(updated).catch(() => {});
+  };
+
+  const handleSaveExpressionRecipe = async () => {
+    if (!studioId) return;
+    const name = window.prompt("Name this custom expression:", "custom_expr");
+    if (!name?.trim()) return;
+    const params = Object.entries(paramValues).map(([id, value]) => ({
+      id,
+      value,
+      blend: "Overwrite" as const,
+    }));
+    if (params.length === 0) {
+      flash("Move at least one slider first.");
+      return;
+    }
+    const json = buildExp3Json(params);
+    try {
+      await live2dSaveCustomExpression(studioId, name.trim(), json);
+      controller?.registerCustomExpression(name.trim(), json);
+      const res = await live2dListCustomAssets(studioId);
+      setCustomExprs(res.expressions || []);
+      flash(`Saved expression "${name.trim()}"`);
+    } catch (err) {
+      flash(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const buildCurrentMotion = () =>
+    buildMotion3Json({
+      duration: clipDuration,
+      loop: clipLoop,
+      tracks: [{ target: "Parameter", id: creatorParam, keys: creatorKeys }],
+    });
+
+  const handlePreviewMotion = () => {
+    const json = buildCurrentMotion();
+    controller?.playClip(motion3JsonToLive2DClip(clipName, json, "additive"), {
+      loop: clipLoop,
+      speed: clipSpeed,
+    });
+  };
+
+  const handleSaveMotion = async () => {
+    if (!studioId) return;
+    const json = buildCurrentMotion();
+    try {
+      await live2dSaveCustomMotion(studioId, clipName.trim() || "custom_motion", json);
+      controller?.registerCustomMotion("Custom", clipName.trim() || "custom_motion", json);
+      const res = await live2dListCustomAssets(studioId);
+      setCustomMotions(res.motions || []);
+      flash(`Saved "${clipName.trim()}"`);
+    } catch (err) {
+      flash(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDeleteMotion = async (name: string) => {
+    if (!studioId) return;
+    await live2dDeleteCustomAsset(studioId, "motion", name);
+    const res = await live2dListCustomAssets(studioId);
+    setCustomMotions(res.motions || []);
+    flash(`Deleted "${name}"`);
+  };
+
+  const handleHitBindingChange = (area: string, action: string) => {
+    const next = { ...hitBindings, [area]: action };
+    if (!action) delete next[area];
+    setHitBindings(next);
+    try {
+      localStorage.setItem(HIT_BINDINGS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const tabs: Array<{ id: StudioTab; label: string }> = [
+    { id: "motions", label: "Motions" },
+    { id: "expressions", label: "Expr" },
+    { id: "params", label: "Props" },
+    { id: "creator", label: "Creator" },
+    { id: "hits", label: "Hits" },
+  ];
+
+  return (
+    <aside className="squircle flex w-[410px] shrink-0 flex-col overflow-hidden rounded-panel bg-surface shadow-soft animate-rise-in">
+      <div className="flex items-center justify-between gap-2 px-4 pt-4 pb-2">
+        <div>
+          <p className="text-sm font-semibold text-ink">Live2D Studio</p>
+          <p className="text-[11px] text-ink-3">{catalog?.modelName || "No Live2D model loaded"}</p>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onToggleDebugHud}
+            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+              debugHudEnabled ? "bg-accent-100 text-accent-700" : "bg-well text-ink-3 hover:text-ink"
+            }`}
+          >
+            HUD
+          </button>
+          <IconButton label="Close Studio" size="sm" onClick={onClose}>
+            <CloseIcon className="h-4 w-4" />
+          </IconButton>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-1 px-4 pb-2">
+        {(["auto", "subtle", "manual"] as ChoreographyMode[]).map((m) => (
+          <button
+            key={m}
+            type="button"
+            onClick={() => {
+              onChoreographyModeChange(m);
+              void persistOverrides(pinnedProps, m).catch(() => {});
+            }}
+            className={`flex-1 rounded-full px-2 py-1 text-[11px] font-medium capitalize transition-colors ${
+              choreographyMode === m
+                ? "bg-accent-100 text-accent-700"
+                : "bg-well text-ink-3 hover:text-ink"
+            }`}
+          >
+            {m}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex gap-1 border-b border-line/60 px-4 pb-2">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setTab(t.id)}
+            className={`rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+              tab === t.id ? "bg-ink text-white" : "bg-well text-ink-2 hover:bg-well-2"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {statusMsg && (
+        <div className="mx-4 mt-2 rounded-lg bg-accent-100 px-3 py-1.5 text-xs text-accent-700">
+          {statusMsg}
+        </div>
+      )}
+
+      <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3 scrollbar-thin">
+        {!catalog ? (
+          <p className="py-10 text-center text-xs text-ink-3">
+            Load a Live2D model on the stage to inspect and animate it here.
+          </p>
+        ) : tab === "motions" ? (
+          <>
+            <div className="flex items-center gap-2 rounded-card bg-surface-2 p-2.5 text-xs shadow-soft">
+              <button
+                type="button"
+                onClick={() => {
+                  controller?.stopMotion();
+                  controller?.stopClip();
+                }}
+                className="rounded-full bg-well px-2.5 py-1 font-medium text-ink hover:bg-well-2"
+              >
+                Stop
+              </button>
+              <label className="flex items-center gap-1 text-ink-2">
+                <input
+                  type="checkbox"
+                  checked={loopClip}
+                  onChange={(e) => setLoopClip(e.target.checked)}
+                  className="accent-accent-500"
+                />
+                Loop
+              </label>
+              <div className="ml-auto flex items-center gap-1.5">
+                <span className="text-[11px] text-ink-3">{clipSpeed.toFixed(1)}x</span>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={1.8}
+                  step={0.1}
+                  value={clipSpeed}
+                  onChange={(e) => setClipSpeed(Number(e.target.value))}
+                  className="h-1.5 w-20 accent-accent-500"
+                />
+              </div>
+            </div>
+
+            <div>
+              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+                Built-in Gestures ({Object.keys(LIVE2D_GESTURES).length})
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {Object.keys(LIVE2D_GESTURES).map((name) => (
+                  <button
+                    key={name}
+                    type="button"
+                    onClick={() => {
+                      controller?.playClip(LIVE2D_GESTURES[name], { loop: loopClip, speed: clipSpeed });
+                    }}
+                    className="rounded-full bg-well px-2.5 py-1 text-xs font-medium text-ink-2 transition-colors hover:bg-accent-100 hover:text-accent-700"
+                  >
+                    {name.replace(/_/g, " ")}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+                Model Motion Groups
+              </p>
+              {Object.keys(catalog.motionGroups).length === 0 ? (
+                <p className="text-xs text-ink-3">No embedded motion groups.</p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {Object.entries(catalog.motionGroups).map(([group, count]) => (
+                    <button
+                      key={group}
+                      type="button"
+                      onClick={() => controller?.playMotion(group, undefined, 3)}
+                      className="rounded-full bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink shadow-soft hover:bg-peach-100"
+                    >
+                      {group} ({count})
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+                Custom Motions ({customMotions.length})
+              </p>
+              {customMotions.length === 0 ? (
+                <p className="text-xs text-ink-3">Use the Creator tab or ask Asuna to invent one!</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {customMotions.map((m) => (
+                    <div
+                      key={m.name}
+                      className="flex items-center justify-between rounded-lg bg-surface-2 px-3 py-1.5 text-xs shadow-soft"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          controller?.playClip(
+                            motion3JsonToLive2DClip(m.name, m.json as unknown as Motion3Json, "additive"),
+                            { loop: loopClip, speed: clipSpeed },
+                          )
+                        }
+                        className="font-medium text-ink hover:text-accent-700"
+                      >
+                        ▶ {m.name}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteMotion(m.name)}
+                        className="text-[11px] text-clay-700 hover:underline"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        ) : tab === "expressions" ? (
+          <>
+            <div>
+              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+                Model Expressions ({catalog.expressions.length})
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => controller?.clearExpression()}
+                  className="rounded-full bg-well px-2.5 py-1 text-xs font-medium text-ink-2 hover:bg-well-2"
+                >
+                  Clear
+                </button>
+                {catalog.expressions.map((ex) => (
+                  <button
+                    key={ex.name}
+                    type="button"
+                    onClick={() => controller?.setExpression(ex.name)}
+                    className="rounded-full bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink shadow-soft hover:bg-accent-100 hover:text-accent-700"
+                  >
+                    {ex.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+                Friendly Emotions
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {FRIENDLY_EXPRESSIONS.map((e) => (
+                  <button
+                    key={e}
+                    type="button"
+                    onClick={() => controller?.setExpression(e)}
+                    className="rounded-full bg-well px-2.5 py-1 text-xs font-medium text-ink-2 hover:bg-peach-100 hover:text-peach-500"
+                  >
+                    {e}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {customExprs.length > 0 && (
+              <div>
+                <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+                  Saved Custom Expressions
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {customExprs.map((ex) => (
+                    <button
+                      key={ex.name}
+                      type="button"
+                      onClick={() => controller?.setExpression(ex.name)}
+                      className="rounded-full bg-sage-100 px-2.5 py-1 text-xs font-medium text-sage-700"
+                    >
+                      {ex.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void handleSaveExpressionRecipe()}
+              className="w-full rounded-full bg-accent-500 px-3 py-2 text-xs font-semibold text-white transition hover:bg-accent-600"
+            >
+              Save current sliders as .exp3.json
+            </button>
+          </>
+        ) : tab === "params" ? (
+          <>
+            {catalog.detectedProps.length > 0 && (
+              <div>
+                <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+                  Detected Props
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {catalog.detectedProps.slice(0, 12).map((p) => {
+                    const on = Boolean(pinnedProps[p.id]);
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => handleToggleProp(p.id, !on)}
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                          on ? "bg-accent-100 text-accent-700" : "bg-well text-ink-2 hover:bg-well-2"
+                        }`}
+                      >
+                        {p.id}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <input
+              type="search"
+              value={paramSearch}
+              onChange={(e) => setParamSearch(e.target.value)}
+              placeholder="Search parameters…"
+              className="w-full rounded-full bg-well px-3 py-1.5 text-xs text-ink outline-none placeholder:text-ink-3"
+            />
+            <div className="flex flex-wrap gap-1">
+              {PARAM_CATEGORIES.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setParamCategory(c.id)}
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                    paramCategory === c.id ? "bg-accent-100 text-accent-700" : "bg-well text-ink-3"
+                  }`}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+
+            {paramCategory === "parts" ? (
+              <div className="space-y-2">
+                {filteredParts.slice(0, 50).map((part) => {
+                  const val = partValues[part.id] ?? part.opacity;
+                  return (
+                    <div key={part.id} className="rounded-lg bg-surface-2 px-3 py-2 text-xs shadow-soft">
+                      <div className="mb-1 flex justify-between">
+                        <span className="truncate font-mono text-[11px] text-ink">{part.id}</span>
+                        <span className="text-ink-3">{val.toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={val}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setPartValues((prev) => ({ ...prev, [part.id]: v }));
+                          controller?.setPartOpacity(part.id, v, 0);
+                        }}
+                        className="h-1.5 w-full accent-accent-500"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {filteredParams.slice(0, 60).map((p) => {
+                  const val = paramValues[p.id] ?? p.value;
+                  return (
+                    <div key={p.id} className="rounded-lg bg-surface-2 px-3 py-2 text-xs shadow-soft">
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <span className="truncate font-mono text-[11px] text-ink">{p.id}</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] text-ink-3">{val.toFixed(2)}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setParamValues((prev) => ({ ...prev, [p.id]: p.defaultValue }));
+                              controller?.setParameter(p.id, p.defaultValue, 120);
+                            }}
+                            className="rounded bg-well px-1.5 py-0.5 text-[10px] text-ink-3 hover:text-ink"
+                          >
+                            Reset
+                          </button>
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={p.min}
+                        max={p.max}
+                        step={(p.max - p.min) / 100 || 0.01}
+                        value={val}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setParamValues((prev) => ({ ...prev, [p.id]: v }));
+                          controller?.setParameter(p.id, v, 0);
+                        }}
+                        className="h-1.5 w-full accent-accent-500"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        ) : tab === "creator" ? (
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span className="text-[11px] text-ink-3">Clip Name</span>
+                <input
+                  value={clipName}
+                  onChange={(e) => setClipName(e.target.value)}
+                  className="w-full rounded-field bg-well px-2.5 py-1.5 text-ink outline-none"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-ink-3">Duration (s)</span>
+                <input
+                  type="number"
+                  min={0.5}
+                  max={12}
+                  step={0.1}
+                  value={clipDuration}
+                  onChange={(e) => setClipDuration(Number(e.target.value))}
+                  className="w-full rounded-field bg-well px-2.5 py-1.5 text-ink outline-none"
+                />
+              </label>
+            </div>
+            <label className="block space-y-1">
+              <span className="text-[11px] text-ink-3">Parameter</span>
+              <select
+                value={creatorParam}
+                onChange={(e) => setCreatorParam(e.target.value)}
+                className="w-full rounded-field bg-well px-2.5 py-1.5 text-ink outline-none"
+              >
+                {catalog.parameters.slice(0, 80).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.id} ({p.min}..{p.max})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-1.5 text-ink-2">
+              <input
+                type="checkbox"
+                checked={clipLoop}
+                onChange={(e) => setClipLoop(e.target.checked)}
+                className="accent-accent-500"
+              />
+              Loop preview
+            </label>
+
+            <div className="space-y-1.5 rounded-card bg-surface-2 p-2.5 shadow-soft">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-ink-3">Keyframes</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCreatorKeys((prev) => [
+                      ...prev,
+                      { time: Math.min(clipDuration, prev.length * 0.4), value: 0, easing: "smooth" },
+                    ])
+                  }
+                  className="rounded bg-well px-2 py-0.5 text-[10px] font-medium text-ink"
+                >
+                  + Key
+                </button>
+              </div>
+              {creatorKeys.map((k, idx) => (
+                <div key={idx} className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    step={0.1}
+                    value={k.time}
+                    onChange={(e) =>
+                      setCreatorKeys((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, time: Number(e.target.value) } : item)),
+                      )
+                    }
+                    className="w-14 rounded bg-well px-1.5 py-0.5 text-ink"
+                  />
+                  <input
+                    type="number"
+                    step={0.5}
+                    value={k.value}
+                    onChange={(e) =>
+                      setCreatorKeys((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, value: Number(e.target.value) } : item)),
+                      )
+                    }
+                    className="w-16 rounded bg-well px-1.5 py-0.5 text-ink"
+                  />
+                  <select
+                    value={k.easing ?? "smooth"}
+                    onChange={(e) =>
+                      setCreatorKeys((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, easing: e.target.value as SimpleKeyframe["easing"] } : item,
+                        ),
+                      )
+                    }
+                    className="flex-1 rounded bg-well px-1 py-0.5 text-ink"
+                  >
+                    <option value="smooth">smooth</option>
+                    <option value="linear">linear</option>
+                    <option value="stepped">stepped</option>
+                  </select>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handlePreviewMotion}
+                className="flex-1 rounded-full bg-well py-1.5 font-medium text-ink hover:bg-well-2"
+              >
+                Preview
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSaveMotion()}
+                className="flex-1 rounded-full bg-accent-500 py-1.5 font-semibold text-white hover:bg-accent-600"
+              >
+                Save .motion3
+              </button>
+            </div>
+            <div className="space-y-1.5 pt-1">
+              <textarea
+                rows={3}
+                value={importJsonText}
+                onChange={(e) => setImportJsonText(e.target.value)}
+                placeholder="Paste motion3 JSON to import & preview…"
+                className="w-full rounded-field bg-well p-2 font-mono text-[10px] text-ink outline-none"
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(JSON.stringify(buildCurrentMotion(), null, 2));
+                    flash("Copied motion3 JSON");
+                  }}
+                  className="flex-1 rounded-full bg-well py-1 text-[11px] font-medium text-ink-2 hover:bg-well-2"
+                >
+                  Copy JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      const parsed = JSON.parse(importJsonText) as Motion3Json;
+                      controller?.playClip(motion3JsonToLive2DClip("imported", parsed, "additive"), {
+                        loop: clipLoop,
+                        speed: clipSpeed,
+                      });
+                      flash("Playing imported JSON");
+                    } catch {
+                      flash("Invalid JSON");
+                    }
+                  }}
+                  className="flex-1 rounded-full bg-well py-1 text-[11px] font-medium text-ink-2 hover:bg-well-2"
+                >
+                  Import &amp; Play
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {(catalog.hitAreas.length > 0 ? catalog.hitAreas : ["Head", "Face", "Hand", "Body"]).map(
+              (area) => (
+                <div
+                  key={area}
+                  className="flex items-center justify-between gap-2 rounded-card bg-surface-2 px-3 py-2 text-xs shadow-soft"
+                >
+                  <span className="font-medium text-ink">{area}</span>
+                  <select
+                    value={hitBindings[area] ?? ""}
+                    onChange={(e) => handleHitBindingChange(area, e.target.value)}
+                    className="rounded-field bg-well px-2 py-1 text-[11px] text-ink outline-none"
+                  >
+                    <option value="">Auto</option>
+                    {Object.keys(LIVE2D_GESTURES).map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ),
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="border-t border-line/60 px-4 py-3">
+        <button
+          type="button"
+          onClick={() => {
+            controller?.resetRig();
+            setParamValues({});
+            setPartValues({});
+            flash("Rig reset to defaults");
+          }}
+          className="w-full rounded-full bg-clay-100 py-2 text-xs font-semibold text-clay-700 transition hover:bg-clay-50"
+        >
+          Reset Rig (Panic Button)
+        </button>
+      </div>
+    </aside>
+  );
+}

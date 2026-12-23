@@ -2,10 +2,12 @@ import { useState, useEffect, memo } from "react";
 import {
   getExpressions,
   listModels,
+  live2dGetCatalog,
   getModelExpressions,
   getSupportedExpressions,
   saveExpressions,
 } from "../api/tauri";
+import type { Live2DCatalog } from "../lib/live2dCatalog";
 import {
   Button,
   Hint,
@@ -50,6 +52,7 @@ export const ModelSettings = memo(function ModelSettings({
   const [globalExpressions, setGlobalExpressions] = useState<string[]>([]);
   const [modelExpressions, setModelExpressions] = useState<string[]>([]);
   const [animations, setAnimations] = useState<AnimationInfo[]>([]);
+  const [live2dCatalog, setLive2dCatalog] = useState<Live2DCatalog | null>(null);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -65,7 +68,18 @@ export const ModelSettings = memo(function ModelSettings({
     setActivePreview(null);
 
     listModels().then((models) => {
-      if (!cancelled) setAnimations(models.find((model) => model.id === modelId && model.type === "vrm")?.animations ?? []);
+      if (cancelled) return;
+      const found = models.find((model) => model.id === modelId);
+      setAnimations(found?.type === "vrm" ? (found.animations ?? []) : []);
+      if (found?.type === "live2d") {
+        void live2dGetCatalog(found.id)
+          .then((cat) => {
+            if (!cancelled && cat) setLive2dCatalog(cat as unknown as Live2DCatalog);
+          })
+          .catch(() => {});
+      } else {
+        setLive2dCatalog(null);
+      }
     }).catch((err) => {
       if (!cancelled) setSaveError(`Could not load animation choices: ${String(err)}`);
     });
@@ -134,6 +148,18 @@ export const ModelSettings = memo(function ModelSettings({
       <p className="text-xs text-ink-3">
         Model: <span className="font-mono text-ink-2">{modelId || "none"}</span>
       </p>
+
+      {live2dCatalog && (
+        <div className="rounded-card bg-surface-2 p-3 text-xs shadow-soft space-y-1">
+          <p className="font-semibold text-ink">Live2D Inventory ({live2dCatalog.modelName})</p>
+          <p className="text-ink-3">
+            Expressions: {live2dCatalog.expressions.length} · Motion groups:{" "}
+            {Object.keys(live2dCatalog.motionGroups).join(", ") || "none"} · Props:{" "}
+            {live2dCatalog.detectedProps.length} · Hit areas:{" "}
+            {live2dCatalog.hitAreas.join(", ") || "none"}
+          </p>
+        </div>
+      )}
 
       {groups.map((group) => (
         <div key={group.label}>

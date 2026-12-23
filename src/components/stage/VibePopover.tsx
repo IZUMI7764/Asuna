@@ -7,6 +7,7 @@ import {
   saveAmbientSoundSettings,
   type AmbientSoundId,
 } from "../../lib/ambientAudio";
+import type { ChoreographyMode, Live2DCatalog, Live2DController } from "../../lib/live2dCatalog";
 
 export interface StageModesState {
   sharedSilence: boolean;
@@ -24,6 +25,11 @@ export function VibePopover({
   onSelectOutfit,
   onPlaySongOfDay,
   busyKey,
+  live2dController,
+  live2dCatalog,
+  choreographyMode = "auto",
+  onChoreographyModeChange,
+  onOpenStudio,
 }: {
   modes: StageModesState;
   outfits: OutfitPreset[];
@@ -32,6 +38,11 @@ export function VibePopover({
   onSelectOutfit: (outfitId: string) => void;
   onPlaySongOfDay: () => void;
   busyKey: string | null;
+  live2dController?: Live2DController | null;
+  live2dCatalog?: Live2DCatalog | null;
+  choreographyMode?: ChoreographyMode;
+  onChoreographyModeChange?: (mode: ChoreographyMode) => void;
+  onOpenStudio?: () => void;
 }) {
   const [songStatus, setSongStatus] = useState<"idle" | "playing">("idle");
   const [sound, setSound] = useState(() => loadAmbientSoundSettings());
@@ -133,6 +144,81 @@ export function VibePopover({
           ))}
         </div>
       </div>
+
+      {live2dController && (
+        <div className="space-y-2 border-t border-line/60 pt-2">
+          <div className="flex items-center justify-between">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+              Body &amp; Props
+            </p>
+            {onOpenStudio && (
+              <button
+                type="button"
+                onClick={onOpenStudio}
+                className="text-[11px] font-semibold text-accent-700 hover:underline"
+              >
+                Open Studio…
+              </button>
+            )}
+          </div>
+          {onChoreographyModeChange && (
+            <div className="flex gap-1">
+              {(["auto", "subtle", "manual"] as ChoreographyMode[]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => onChoreographyModeChange(m)}
+                  className={`flex-1 rounded-full py-0.5 text-[10px] font-medium capitalize ${
+                    choreographyMode === m
+                      ? "bg-accent-100 text-accent-700"
+                      : "bg-well text-ink-3 hover:text-ink"
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-1">
+            {[
+              { label: "Wave", gesture: "wave" },
+              { label: "Nod", gesture: "nod" },
+              { label: "Pat", gesture: "headpat_melt" },
+              { label: "Shy", gesture: "shy_lookaway" },
+            ].map((g) => (
+              <button
+                key={g.gesture}
+                type="button"
+                onClick={() => live2dController.playGesture(g.gesture)}
+                className="rounded-full bg-well px-2 py-0.5 text-[10px] font-medium text-ink-2 hover:bg-well-2 hover:text-ink"
+              >
+                {g.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => live2dController.resetRig()}
+              className="rounded-full bg-clay-100 px-2 py-0.5 text-[10px] font-medium text-clay-700"
+            >
+              Reset
+            </button>
+          </div>
+          {live2dCatalog && live2dCatalog.detectedProps.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {live2dCatalog.detectedProps.slice(0, 6).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => live2dController.toggleProp(p.id, true, 180)}
+                  className="rounded-full bg-surface px-2 py-0.5 text-[10px] text-ink-3 hover:bg-accent-100 hover:text-accent-700"
+                >
+                  {p.id}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="border-t border-line/60 pt-2">
         <button

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense, memo } from "react";
 import { listen } from "@tauri-apps/api/event";
-import type { Live2DController } from "./lib/live2dCatalog";
+import type { ChoreographyMode, Live2DCatalog, Live2DController } from "./lib/live2dCatalog";
 import { motion3JsonToLive2DClip, type Motion3Json } from "./lib/live2dClipEngine";
 import { ChatPanel } from "./components/ChatPanel";
 import { HistoryDrawer } from "./components/chat/HistoryDrawer";
@@ -18,6 +18,7 @@ import { StageEmptyState } from "./components/stage/StageEmptyState";
 import { VibePopover, type StageModesState } from "./components/stage/VibePopover";
 import { BondPanel } from "./components/stage/BondPanel";
 import { KeyboardCheatsheet } from "./components/stage/KeyboardCheatsheet";
+import { Live2DStudioDrawer } from "./components/stage/Live2DStudioDrawer";
 import { ambientAudioEngine, loadAmbientSoundSettings } from "./lib/ambientAudio";
 import { WhisperDownloadCard } from "./components/voice/WhisperDownloadCard";
 import { cleanCompanionDisplayText } from "./hooks/useChat";
@@ -89,6 +90,7 @@ type AvatarStageProps = {
     onBackgroundChange: (bg: string) => void;
     onFramingChange: (framing: "full" | "half") => void;
     onControllerReady?: (ctrl: Live2DController | null) => void;
+    onCatalogReady?: (catalog: Live2DCatalog | null) => void;
     getAudioLevels: () => { volume: number; mouthOpen: number; mouthForm: number };
   };
   animations?: import("./types").AnimationInfo[];
@@ -187,9 +189,20 @@ function App() {
   const [activeAction, setActiveAction] = useState<CompanionActionId>("idle");
   const [stageReaction, setStageReaction] = useState<string | null>(null);
   const [cheatsheetOpen, setCheatsheetOpen] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [debugHudEnabled, setDebugHudEnabled] = useState(false);
+  const [live2dCatalog, setLive2dCatalog] = useState<Live2DCatalog | null>(null);
+  const [choreographyMode, setChoreographyMode] = useState<ChoreographyMode>("auto");
   const live2dCtrlRef = useRef<Live2DController | null>(null);
   const handleLive2DControllerReady = useCallback((ctrl: Live2DController | null) => {
     live2dCtrlRef.current = ctrl;
+  }, []);
+  const handleLive2DCatalogReady = useCallback((cat: Live2DCatalog | null) => {
+    setLive2dCatalog(cat);
+  }, []);
+  const handleChoreographyModeChange = useCallback((mode: ChoreographyMode) => {
+    setChoreographyMode(mode);
+    live2dCtrlRef.current?.setChoreographyMode(mode);
   }, []);
 
   // 2.5 Wire live backend `asuna:body-reaction` gestures & expressions
@@ -711,6 +724,7 @@ function App() {
       onBackgroundChange: setBackground,
       onFramingChange: handleFramingChange,
       onControllerReady: handleLive2DControllerReady,
+      onCatalogReady: handleLive2DCatalogReady,
       getAudioLevels,
     }),
     [modelPath, currentExpression, speaking, userTyping, listening, isStreaming, isMiniMode, background, zoom, framing, viewResetTick, getAudioLevels, handleFramingChange]
@@ -1003,6 +1017,14 @@ function App() {
                     setVibeMenuOpen(false);
                   }}
                   busyKey={vibeBusyKey}
+                  live2dController={modelType === "live2d" ? live2dCtrlRef.current : null}
+                  live2dCatalog={live2dCatalog}
+                  choreographyMode={choreographyMode}
+                  onChoreographyModeChange={handleChoreographyModeChange}
+                  onOpenStudio={() => {
+                    setVibeMenuOpen(false);
+                    setStudioOpen(true);
+                  }}
                 />
               )}
 
@@ -1186,6 +1208,23 @@ function App() {
         onClose={() => setAddCharacterOpen(false)}
         onCreated={handleCharacterCreated}
       />
+
+      <Live2DStudioDrawer
+        open={studioOpen}
+        onClose={() => setStudioOpen(false)}
+        controller={live2dCtrlRef.current}
+        catalog={live2dCatalog}
+        choreographyMode={choreographyMode}
+        onChoreographyModeChange={handleChoreographyModeChange}
+        debugHudEnabled={debugHudEnabled}
+        onToggleDebugHud={() => setDebugHudEnabled((d) => !d)}
+      />
+
+      {debugHudEnabled && (
+        <div className="pointer-events-none fixed right-4 top-4 z-40 rounded-full bg-surface-2/90 px-3 py-1 font-mono text-[10px] text-ink shadow-soft">
+          expr: {currentExpression} · mode: {choreographyMode} · props: {live2dCatalog?.detectedProps.length ?? 0}
+        </div>
+      )}
 
       <KeyboardCheatsheet open={cheatsheetOpen} onClose={() => setCheatsheetOpen(false)} />
     </div>
