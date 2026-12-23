@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   compactCatalogForPrompt,
+  computeLive2DStudioId,
   extractLive2DCatalog,
   normalizeExpressionStem,
 } from "./live2dCatalog";
@@ -84,5 +85,13 @@ describe("live2dCatalog", () => {
     expect(summary).toContain("Expressions: f01_blush, happy");
     expect(summary).toContain("Props/toggles:");
     expect(summary).not.toContain("ParamHairFront");
+  });
+
+  it("computes distinct collision-free studioIds for same-named model files", () => {
+    const a = computeLive2DStudioId("models/live2d/folderA/model.model3.json");
+    const b = computeLive2DStudioId("models/live2d/folderB/model.model3.json");
+    expect(a).toBe("folderA_model");
+    expect(b).toBe("folderB_model");
+    expect(a).not.toBe(b);
   });
 });

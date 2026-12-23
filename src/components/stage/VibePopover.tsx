@@ -51,7 +51,7 @@ export function VibePopover({
   const [songStatus, setSongStatus] = useState<"idle" | "playing">("idle");
   const [sound, setSound] = useState(() => loadAmbientSoundSettings());
   const [propStates, setPropStates] = useState<Record<string, boolean>>({});
-  const studioId = live2dCatalog?.modelName || live2dCatalog?.modelId || "";
+  const studioId = live2dCatalog?.modelId || live2dCatalog?.modelName || "";
 
   useEffect(() => {
     if (!live2dCatalog) return;

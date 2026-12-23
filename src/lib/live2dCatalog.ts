@@ -148,6 +148,13 @@ function categorizeParam(id: string): Live2DParamCategory {
   return "other";
 }
 
+export function computeLive2DStudioId(modelPath: string, fallback = "live2d"): string {
+  const parts = modelPath.replace(/\\/g, "/").split("/").filter(Boolean);
+  const stem = (parts.pop() || fallback).replace(/\.model3\.json$/i, "");
+  const folder = parts.pop() || "";
+  return (folder ? `${folder}_${stem}` : stem).replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
 export function normalizeExpressionStem(raw: string): string {
   return raw
     .toLowerCase()

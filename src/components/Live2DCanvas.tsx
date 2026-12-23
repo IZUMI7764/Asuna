@@ -1,6 +1,10 @@
 import { useRef, useEffect, useState, memo, useMemo } from "react";
 import { useLive2D } from "../hooks/useLive2D";
-import type { Live2DCatalog, Live2DController } from "../lib/live2dCatalog";
+import {
+  computeLive2DStudioId,
+  type Live2DCatalog,
+  type Live2DController,
+} from "../lib/live2dCatalog";
 import {
   live2dGetOverrides,
   live2dListCustomAssets,
@@ -103,11 +107,7 @@ export const Live2DCanvas = memo(function Live2DCanvas({
       .then((catalog) => {
         if (cancelled) return;
         if (catalog) {
-          // Stable studioId from parent folder + stem to avoid collisions on generic filenames (e.g. model.model3.json)
-          const pathParts = modelPath.replace(/\\/g, "/").split("/").filter(Boolean);
-          const stem = (pathParts.pop() || catalog.modelName || "live2d").replace(/\.model3\.json$/i, "");
-          const folder = pathParts.pop() || "";
-          const studioId = (folder ? `${folder}_${stem}` : stem).replace(/[^a-zA-Z0-9_-]/g, "_");
+          const studioId = computeLive2DStudioId(modelPath, catalog.modelName || "live2d");
           catalog.modelId = studioId;
           onCatalogReady?.(catalog);
           void live2dSetActiveModel(studioId).catch(() => {});

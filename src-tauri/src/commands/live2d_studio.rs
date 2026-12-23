@@ -153,8 +153,28 @@ pub fn live2d_save_overrides(
 ) -> Result<(), String> {
     let dir = studio_model_dir(&state.data_dir, &model_id)?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let body = serde_json::to_string_pretty(&overrides_json).map_err(|e| e.to_string())?;
-    fs::write(dir.join("overrides.json"), body).map_err(|e| e.to_string())
+    let path = dir.join("overrides.json");
+    let merged = if let (Some(new_obj), Ok(raw)) = (
+        overrides_json.as_object(),
+        fs::read_to_string(&path),
+    ) {
+        if let Ok(mut existing) = serde_json::from_str::<Value>(&raw) {
+            if let Some(ex_obj) = existing.as_object_mut() {
+                for (k, v) in new_obj {
+                    ex_obj.insert(k.clone(), v.clone());
+                }
+                existing
+            } else {
+                overrides_json
+            }
+        } else {
+            overrides_json
+        }
+    } else {
+        overrides_json
+    };
+    let body = serde_json::to_string_pretty(&merged).map_err(|e| e.to_string())?;
+    fs::write(path, body).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

@@ -106,7 +106,7 @@ export function Live2DStudioDrawer({
     }
   });
 
-  const studioId = catalog?.modelName || catalog?.modelId || "";
+  const studioId = catalog?.modelId || catalog?.modelName || "";
 
   const flash = (msg: string) => {
     setStatusMsg(msg);

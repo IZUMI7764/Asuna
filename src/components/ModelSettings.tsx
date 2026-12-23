@@ -7,7 +7,7 @@ import {
   getSupportedExpressions,
   saveExpressions,
 } from "../api/tauri";
-import type { Live2DCatalog } from "../lib/live2dCatalog";
+import { computeLive2DStudioId, type Live2DCatalog } from "../lib/live2dCatalog";
 import {
   Button,
   Hint,
@@ -72,7 +72,11 @@ export const ModelSettings = memo(function ModelSettings({
       const found = models.find((model) => model.id === modelId);
       setAnimations(found?.type === "vrm" ? (found.animations ?? []) : []);
       if (found?.type === "live2d") {
-        void live2dGetCatalog(found.id)
+        const studioId = found.path
+          ? computeLive2DStudioId(found.path, found.id)
+          : found.id;
+        void live2dGetCatalog(studioId)
+          .then((cat) => (cat ? cat : live2dGetCatalog(found.id)))
           .then((cat) => {
             if (!cancelled && cat) setLive2dCatalog(cat as unknown as Live2DCatalog);
           })
