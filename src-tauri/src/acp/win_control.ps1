@@ -2851,6 +2851,7 @@ switch ($Command) {
             [PSCustomObject]@{ workspace = $preset; source = "config"; items = $launched; status = "ready" } | ConvertTo-Json -Depth 3
             break
         }
+        $skipped = @()
         switch -Regex ($preset) {
             'dev|code|coding|work' {
                 $apps = @(
@@ -2874,7 +2875,6 @@ switch ($Command) {
                 }
             }
             'gaming|game|play' {
-                $skipped = @()
                 foreach ($a in @(@{ name = "discord"; pos = "left" }, @{ name = "steam"; pos = "right" }, @{ name = "hoyoplay"; pos = "right" })) {
                     try {
                         [void](Focus-TargetWindow $a.name)
@@ -2885,8 +2885,6 @@ switch ($Command) {
                     }
                 }
                 try { [void][MeuxeWin32]::SetMasterVolumePercent(65); $launched += "volume 65%" } catch { }
-                [PSCustomObject]@{ workspace = $preset; items = $launched; skipped = $skipped; status = "ready" } | ConvertTo-Json -Depth 3
-                break
             }
             'focus|study' {
                 foreach ($a in @("notepad", $defaultBrowser)) {
@@ -2903,7 +2901,11 @@ switch ($Command) {
                 throw "Unknown workspace preset '$preset'. Use dev, gaming, focus, or chill."
             }
         }
-        [PSCustomObject]@{ workspace = $preset; items = $launched; status = "ready" } | ConvertTo-Json -Depth 3
+        $out = [ordered]@{ workspace = $preset; items = $launched; status = "ready" }
+        if ($skipped.Count -gt 0 -or $preset -match 'gaming|game|play') {
+            $out.skipped = $skipped
+        }
+        [PSCustomObject]$out | ConvertTo-Json -Depth 3
     }
 
     "skydive" {
