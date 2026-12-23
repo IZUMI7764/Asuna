@@ -529,7 +529,7 @@ function Find-MatchingProcesses([string]$Pattern) {
         [void][MeuxeWin32]::GetWindowThreadProcessId($hPtr, [ref]$ownerPid)
         if ($ownerPid -gt 0) {
             $p = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue
-            if ($p) { return @($p) }
+            if ($p) { return ,$p }
         }
         throw "No open window found for $needle."
     }
@@ -715,12 +715,12 @@ function Resolve-AppExecutable([string]$Name) {
 function Focus-TargetWindow([string]$Pattern) {
     $proc = $null
     try {
-        $proc = (Find-MatchingProcesses $Pattern)[0]
+        $proc = @(Find-MatchingProcesses $Pattern)[0]
     } catch {
         # If not found among open windows, try clicking its taskbar icon first
         if (Click-TaskbarIcon $Pattern) {
             Start-Sleep -Milliseconds 300
-            $proc = (Find-MatchingProcesses $Pattern)[0]
+            $proc = @(Find-MatchingProcesses $Pattern)[0]
         } else {
             # Auto-launch app if installed, wait for window (checking both Pattern and resolved exe name), and focus it
             $resolved = Resolve-AppExecutable $Pattern

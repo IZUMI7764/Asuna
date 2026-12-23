@@ -199,8 +199,8 @@ if ($IncludeGui) {
             Set-Clipboard -Value "ASUNA_CLIP_SENTINEL_123"
             Start-Sleep -Milliseconds 350
             $multi = "Line one`nLine two 😀"
-            $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath type -Target $npTarget -Text $multi
-            if ($LASTEXITCODE -ne 0) { throw "type command exited with code $LASTEXITCODE" }
+            $body = ([PSCustomObject]@{ command = "type"; target = $npTarget; text = $multi } | ConvertTo-Json -Compress)
+            $null = Invoke-RestMethod -Uri "$baseUrl/act" -Method Post -Headers @{ "X-Asuna-Token" = $token } -ContentType "application/json; charset=utf-8" -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 10
             Start-Sleep -Milliseconds 400
             $after = Get-Clipboard -Raw
             if ($after -notmatch "ASUNA_CLIP_SENTINEL_123") { throw "Clipboard was not restored (got: $after)" }
