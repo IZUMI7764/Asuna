@@ -173,10 +173,89 @@ fn native_idle_seconds() -> u32 {
 }
 
 #[cfg(windows)]
+fn process_exe_name_for_pid(pid: u32) -> String {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn QueryFullProcessImageNameW(
+            handle: isize,
+            flags: u32,
+            exe_name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    if pid == 0 {
+        return String::new();
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h == 0 {
+            return String::new();
+        }
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len);
+        let _ = CloseHandle(h);
+        if ok == 0 || len == 0 {
+            return String::new();
+        }
+        let full = OsString::from_wide(&buf[..len as usize])
+            .to_string_lossy()
+            .into_owned();
+        Path::new(&full)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(windows)]
+fn window_matches_target(w: &Value, needle: &str) -> bool {
+    let title = w["title"].as_str().unwrap_or("").to_lowercase();
+    if title.contains(needle) {
+        return true;
+    }
+    let proc_name = w["process"].as_str().unwrap_or("").to_lowercase();
+    if !proc_name.is_empty() {
+        let stem = proc_name.strip_suffix(".exe").unwrap_or(&proc_name);
+        if proc_name.contains(needle) || stem.contains(needle) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn enable_per_monitor_dpi_v2() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetProcessDpiAwarenessContext(value: isize) -> i32;
+    }
+    // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (DPI_AWARENESS_CONTEXT)-4
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(-4isize);
+    }
+}
+
+#[cfg(not(windows))]
+fn enable_per_monitor_dpi_v2() {}
+
+#[cfg(windows)]
 fn native_list_windows() -> Value {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
 
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
     #[link(name = "user32")]
     extern "system" {
         fn EnumWindows(cb: extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
@@ -184,6 +263,7 @@ fn native_list_windows() -> Value {
         fn GetWindowTextLengthW(hwnd: isize) -> i32;
         fn GetWindowTextW(hwnd: isize, lpstring: *mut u16, max_count: i32) -> i32;
         fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
     }
     #[link(name = "dwmapi")]
     extern "system" {
@@ -217,11 +297,19 @@ fn native_list_windows() -> Value {
             }
             let mut pid: u32 = 0;
             GetWindowThreadProcessId(hwnd, &mut pid);
+            let process = process_exe_name_for_pid(pid);
+            let mut r = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+            let _ = GetWindowRect(hwnd, &mut r);
             let vec = &mut *(lparam as *mut Vec<Value>);
             vec.push(json!({
                 "hwnd": hwnd,
                 "pid": pid,
+                "process": process,
                 "title": title,
+                "left": r.left,
+                "top": r.top,
+                "width": (r.right - r.left).max(0),
+                "height": (r.bottom - r.top).max(0),
             }));
         }
         1
@@ -396,13 +484,61 @@ fn emergency_abort_triggered() -> Option<&'static str> {
 }
 
 #[cfg(windows)]
+fn ensure_foreground_native(target: &str) -> Result<bool, String> {
+    if target.trim().is_empty() {
+        return Ok(false);
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> isize;
+        fn GetWindowTextW(hwnd: isize, lp_string: *mut u16, n_max_count: i32) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    }
+    let needle = target.trim().to_lowercase();
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg != 0 {
+            let mut buf = [0u16; 256];
+            let len = GetWindowTextW(fg, buf.as_mut_ptr(), buf.len() as i32);
+            let title = if len > 0 {
+                String::from_utf16_lossy(&buf[..len as usize]).to_lowercase()
+            } else {
+                String::new()
+            };
+            if title.contains(&needle) {
+                return Ok(false);
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(fg, &mut pid);
+            let proc_name = process_exe_name_for_pid(pid).to_lowercase();
+            if !proc_name.is_empty() {
+                let stem = proc_name.strip_suffix(".exe").unwrap_or(&proc_name);
+                if proc_name.contains(&needle) || stem.contains(&needle) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    let res = native_window_action(target, "focus")?;
+    Ok(res["verified"].as_bool().unwrap_or(false))
+}
+
+#[cfg(windows)]
 fn native_window_action(target: &str, action: &str) -> Result<Value, String> {
     #[link(name = "user32")]
     extern "system" {
         fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+        fn IsIconic(hwnd: isize) -> i32;
+        fn GetForegroundWindow() -> isize;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn AttachThreadInput(id_attach: u32, id_attach_to: u32, attach: i32) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
         fn BringWindowToTop(hwnd: isize) -> i32;
         fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
     }
     const WM_CLOSE: u32 = 0x0010;
     let needle = target.trim().to_lowercase();
@@ -411,26 +547,50 @@ fn native_window_action(target: &str, action: &str) -> Result<Value, String> {
     }
     let wins = native_list_windows();
     let arr = wins.as_array().ok_or_else(|| "Failed to list windows".to_string())?;
-    let found = arr.iter().find(|w| {
-        w["title"].as_str().unwrap_or("").to_lowercase().contains(&needle)
-    }).ok_or_else(|| format!("No open window matched '{target}'"))?;
+    let found = arr
+        .iter()
+        .find(|w| window_matches_target(w, &needle))
+        .ok_or_else(|| format!("No open window matched '{target}'"))?;
     let hwnd = found["hwnd"].as_i64().unwrap_or(0) as isize;
     let title = found["title"].as_str().unwrap_or("").to_string();
+    let mut verified = true;
     unsafe {
         match action.trim().to_lowercase().as_str() {
             "minimize" => { let _ = ShowWindow(hwnd, 6); }
             "maximize" => { let _ = ShowWindow(hwnd, 3); }
             "restore"  => { let _ = ShowWindow(hwnd, 9); }
             "focus"    => {
-                let _ = ShowWindow(hwnd, 9);
-                let _ = BringWindowToTop(hwnd);
-                let _ = SetForegroundWindow(hwnd);
+                if IsIconic(hwnd) != 0 {
+                    let _ = ShowWindow(hwnd, 9);
+                }
+                let fg = GetForegroundWindow();
+                if fg != hwnd {
+                    let cur_tid = GetCurrentThreadId();
+                    let fg_tid = if fg != 0 { GetWindowThreadProcessId(fg, std::ptr::null_mut()) } else { 0 };
+                    let target_tid = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+                    let attach_fg = fg_tid != 0 && fg_tid != cur_tid;
+                    let attach_target = target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid;
+                    if attach_fg { let _ = AttachThreadInput(cur_tid, fg_tid, 1); }
+                    if attach_target { let _ = AttachThreadInput(cur_tid, target_tid, 1); }
+                    let _ = BringWindowToTop(hwnd);
+                    let _ = SetForegroundWindow(hwnd);
+                    if attach_target { let _ = AttachThreadInput(cur_tid, target_tid, 0); }
+                    if attach_fg { let _ = AttachThreadInput(cur_tid, fg_tid, 0); }
+                }
+                verified = GetForegroundWindow() == hwnd;
             }
             "close"    => { let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0); }
             other      => return Err(format!("Unknown window action '{other}'")),
         }
     }
-    Ok(json!({ "window": title, "action": action, "hwnd": hwnd, "engine": "native-rust", "status": "ok" }))
+    Ok(json!({
+        "window": title,
+        "action": action,
+        "hwnd": hwnd,
+        "verified": verified,
+        "engine": "native-rust",
+        "status": "ok"
+    }))
 }
 
 #[cfg(not(windows))]
@@ -470,7 +630,7 @@ fn native_snap_window(target: &str, position: &str) -> Result<Value, String> {
     let arr = wins.as_array().ok_or_else(|| "Failed to list windows".to_string())?;
     let found = arr
         .iter()
-        .find(|w| w["title"].as_str().unwrap_or("").to_lowercase().contains(&needle))
+        .find(|w| window_matches_target(w, &needle))
         .ok_or_else(|| format!("No open window matched '{target}'"))?;
     let hwnd = found["hwnd"].as_i64().unwrap_or(0) as isize;
     let title = found["title"].as_str().unwrap_or("").to_string();
@@ -602,7 +762,15 @@ unsafe fn win32_send_input(count: u32, inputs: *const std::ffi::c_void, size: i3
 }
 
 #[cfg(windows)]
-fn native_mouse_action(action: &str, x: i64, y: i64, amount: i64) -> Result<Value, String> {
+fn native_mouse_action(
+    action: &str,
+    x: i64,
+    y: i64,
+    amount: i64,
+    to_x: i64,
+    to_y: i64,
+    smooth: bool,
+) -> Result<Value, String> {
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct Point {
@@ -635,6 +803,29 @@ fn native_mouse_action(action: &str, x: i64, y: i64, amount: i64) -> Result<Valu
         win32_send_input(1, &inp as *const Input as *const std::ffi::c_void, std::mem::size_of::<Input>() as i32) == 1
     };
 
+    let to_abs_virtual = |px: i64, py: i64| unsafe {
+        let vx = GetSystemMetrics(76);
+        let vy = GetSystemMetrics(77);
+        let vw = GetSystemMetrics(78).max(2);
+        let vh = GetSystemMetrics(79).max(2);
+        let ax = (((px as f64 - vx as f64) * 65535.0) / (vw - 1) as f64)
+            .round()
+            .clamp(0.0, 65535.0) as i32;
+        let ay = (((py as f64 - vy as f64) * 65535.0) / (vh - 1) as f64)
+            .round()
+            .clamp(0.0, 65535.0) as i32;
+        (ax, ay)
+    };
+
+    let move_abs = |px: i64, py: i64| {
+        let (ax, ay) = to_abs_virtual(px, py);
+        let _ = send_mi(MouseInput {
+            dx: ax, dy: ay, mouse_data: 0,
+            dw_flags: 0x0001 | 0x8000 | 0x4000, // MOVE | ABSOLUTE | VIRTUALDESK
+            time: 0, dw_extra_info: 0,
+        });
+    };
+
     let act = action.trim().to_lowercase();
     if act == "position" {
         let mut pt = Point { x: 0, y: 0 };
@@ -654,23 +845,7 @@ fn native_mouse_action(action: &str, x: i64, y: i64, amount: i64) -> Result<Valu
     }
 
     if !(x == -1 && y == -1) {
-        unsafe {
-            let vx = GetSystemMetrics(76);
-            let vy = GetSystemMetrics(77);
-            let vw = GetSystemMetrics(78).max(2);
-            let vh = GetSystemMetrics(79).max(2);
-            let ax = (((x as f64 - vx as f64) * 65535.0) / (vw - 1) as f64)
-                .round()
-                .clamp(0.0, 65535.0) as i32;
-            let ay = (((y as f64 - vy as f64) * 65535.0) / (vh - 1) as f64)
-                .round()
-                .clamp(0.0, 65535.0) as i32;
-            let _ = send_mi(MouseInput {
-                dx: ax, dy: ay, mouse_data: 0,
-                dw_flags: 0x0001 | 0x8000 | 0x4000, // MOVE | ABSOLUTE | VIRTUALDESK
-                time: 0, dw_extra_info: 0,
-            });
-        }
+        move_abs(x, y);
     }
 
     let click_flags = |flags: u32, data: u32| -> Result<(), String> {
@@ -692,6 +867,27 @@ fn native_mouse_action(action: &str, x: i64, y: i64, amount: i64) -> Result<Valu
         "middle-click" => { click_flags(0x0020, 0)?; click_flags(0x0040, 0)?; }
         "mouse-down" => { click_flags(0x0002, 0)?; }
         "mouse-up" => { click_flags(0x0004, 0)?; }
+        "drag" => {
+            if to_x == -1 && to_y == -1 {
+                return Err("toX and toY are required for drag".into());
+            }
+            let mut start = Point { x: x as i32, y: y as i32 };
+            if x == -1 && y == -1 {
+                unsafe { let _ = GetCursorPos(&mut start); }
+            }
+            click_flags(0x0002, 0)?; // LEFTDOWN
+            let steps = if smooth { 10 } else { 1 };
+            for step in 1..=steps {
+                let t = step as f64 / steps as f64;
+                let ix = (start.x as f64 + (to_x as f64 - start.x as f64) * t).round() as i64;
+                let iy = (start.y as f64 + (to_y as f64 - start.y as f64) * t).round() as i64;
+                move_abs(ix, iy);
+                if smooth && step < steps {
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                }
+            }
+            click_flags(0x0004, 0)?; // LEFTUP
+        }
         "scroll" => {
             let delta = if amount == 0 { -480 } else { amount as i32 };
             click_flags(0x0800, delta as u32)?;
@@ -704,12 +900,20 @@ fn native_mouse_action(action: &str, x: i64, y: i64, amount: i64) -> Result<Valu
 }
 
 #[cfg(not(windows))]
-fn native_mouse_action(_action: &str, _x: i64, _y: i64, _amount: i64) -> Result<Value, String> {
+fn native_mouse_action(
+    _action: &str,
+    _x: i64,
+    _y: i64,
+    _amount: i64,
+    _to_x: i64,
+    _to_y: i64,
+    _smooth: bool,
+) -> Result<Value, String> {
     Err("Unsupported platform".into())
 }
 
 #[cfg(windows)]
-fn native_hotkey(keys: &str) -> Result<Value, String> {
+fn native_hotkey(keys: &str, repeat: u32, delay_ms: u64) -> Result<Value, String> {
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct KeybdInput {
@@ -721,6 +925,7 @@ fn native_hotkey(keys: &str) -> Result<Value, String> {
         _pad: [u8; 8], // match union size with MOUSEINPUT (28 bytes on x64)
     }
     #[repr(C)]
+    #[derive(Clone, Copy)]
     struct Input {
         input_type: u32,
         ki: KeybdInput,
@@ -729,6 +934,7 @@ fn native_hotkey(keys: &str) -> Result<Value, String> {
     extern "system" {
         fn GetForegroundWindow() -> isize;
         fn GetWindowTextW(hwnd: isize, lp_string: *mut u16, n_max_count: i32) -> i32;
+        fn VkKeyScanW(ch: u16) -> i16;
     }
     let read_fg = || unsafe {
         let hwnd = GetForegroundWindow();
@@ -746,71 +952,93 @@ fn native_hotkey(keys: &str) -> Result<Value, String> {
     };
     let (hwnd_before, title_before) = read_fg();
 
-    let send_vk = |vk: u16, up: bool| -> Result<(), String> {
-        let inp = Input {
-            input_type: 1,
-            ki: KeybdInput {
-                w_vk: vk, w_scan: 0,
-                dw_flags: if up { 0x0002 } else { 0 },
-                time: 0, dw_extra_info: 0, _pad: [0u8; 8],
-            },
-        };
-        let sent = unsafe {
-            win32_send_input(1, &inp as *const Input as *const std::ffi::c_void, std::mem::size_of::<Input>() as i32)
-        };
-        if sent == 1 {
-            Ok(())
-        } else {
-            Err("SendInput keyboard event blocked or dropped (e.g. elevated window UIPI)".into())
-        }
+    let mk_vk = |vk: u16, up: bool| Input {
+        input_type: 1,
+        ki: KeybdInput {
+            w_vk: vk, w_scan: 0,
+            dw_flags: if up { 0x0002 } else { 0 },
+            time: 0, dw_extra_info: 0, _pad: [0u8; 8],
+        },
     };
 
     let tokens: Vec<&str> = keys.split_whitespace().collect();
     if tokens.is_empty() {
         return Err("Keys required".into());
     }
-    for (i, tok) in tokens.iter().enumerate() {
-        let ctrl = tok.contains('^');
-        let shift = tok.contains('+');
-        let alt = tok.contains('%');
-        let clean: String = tok
-            .chars()
-            .filter(|c| !matches!(c, '^' | '+' | '%' | '#' | '{' | '}'))
-            .collect::<String>()
-            .trim()
-            .to_uppercase();
-        let vk = match clean.as_str() {
-            "ENTER" | "RETURN" => 0x0D,
-            "TAB" => 0x09,
-            "ESC" | "ESCAPE" => 0x1B,
-            "BACKSPACE" | "BS" => 0x08,
-            "DELETE" | "DEL" => 0x2E,
-            "INSERT" | "INS" => 0x2D,
-            "HOME" => 0x24,
-            "END" => 0x23,
-            "PGUP" => 0x21,
-            "PGDN" => 0x22,
-            "LEFT" => 0x25,
-            "UP" => 0x26,
-            "RIGHT" => 0x27,
-            "DOWN" => 0x28,
-            "SPACE" => 0x20,
-            "F1" => 0x70, "F2" => 0x71, "F3" => 0x72, "F4" => 0x73,
-            "F5" => 0x74, "F6" => 0x75, "F7" => 0x76, "F8" => 0x77,
-            "F9" => 0x78, "F10" => 0x79, "F11" => 0x7A, "F12" => 0x7B,
-            s if s.len() == 1 => s.as_bytes()[0] as u16,
-            _ => return Err(format!("Unsupported hotkey token '{tok}'")),
-        };
-        if ctrl { send_vk(0x11, false)?; }
-        if shift { send_vk(0x10, false)?; }
-        if alt { send_vk(0x12, false)?; }
-        send_vk(vk, false)?;
-        send_vk(vk, true)?;
-        if alt { send_vk(0x12, true)?; }
-        if shift { send_vk(0x10, true)?; }
-        if ctrl { send_vk(0x11, true)?; }
-        if i + 1 < tokens.len() {
-            std::thread::sleep(std::time::Duration::from_millis(35));
+    let repeats = repeat.clamp(1, 50);
+    for r in 0..repeats {
+        for (i, tok) in tokens.iter().enumerate() {
+            let mut ctrl = tok.contains('^');
+            let mut shift = tok.contains('+');
+            let mut alt = tok.contains('%');
+            let raw_clean: String = tok
+                .chars()
+                .filter(|c| !matches!(c, '^' | '+' | '%' | '#' | '{' | '}'))
+                .collect::<String>()
+                .trim()
+                .to_string();
+            let upper = raw_clean.to_uppercase();
+            let vk = match upper.as_str() {
+                "ENTER" | "RETURN" => 0x0D,
+                "TAB" => 0x09,
+                "ESC" | "ESCAPE" => 0x1B,
+                "BACKSPACE" | "BS" => 0x08,
+                "DELETE" | "DEL" => 0x2E,
+                "INSERT" | "INS" => 0x2D,
+                "HOME" => 0x24,
+                "END" => 0x23,
+                "PGUP" => 0x21,
+                "PGDN" => 0x22,
+                "LEFT" => 0x25,
+                "UP" => 0x26,
+                "RIGHT" => 0x27,
+                "DOWN" => 0x28,
+                "SPACE" => 0x20,
+                "F1" => 0x70, "F2" => 0x71, "F3" => 0x72, "F4" => 0x73,
+                "F5" => 0x74, "F6" => 0x75, "F7" => 0x76, "F8" => 0x77,
+                "F9" => 0x78, "F10" => 0x79, "F11" => 0x7A, "F12" => 0x7B,
+                _ if raw_clean.chars().count() == 1 => {
+                    let ch = raw_clean.chars().next().unwrap();
+                    let query = if ch.is_ascii_alphabetic() { ch.to_ascii_lowercase() } else { ch };
+                    let mapped = unsafe { VkKeyScanW(query as u16) };
+                    if mapped == -1 {
+                        return Err(format!("Unsupported hotkey character '{ch}'"));
+                    }
+                    let mods = (mapped >> 8) & 0xFF;
+                    if (mods & 1) != 0 { shift = true; }
+                    if (mods & 2) != 0 { ctrl = true; }
+                    if (mods & 4) != 0 { alt = true; }
+                    (mapped & 0xFF) as u16
+                }
+                _ => return Err(format!("Unsupported hotkey token '{tok}'")),
+            };
+
+            let mut batch: Vec<Input> = Vec::with_capacity(8);
+            if ctrl { batch.push(mk_vk(0x11, false)); }
+            if shift { batch.push(mk_vk(0x10, false)); }
+            if alt { batch.push(mk_vk(0x12, false)); }
+            batch.push(mk_vk(vk, false));
+            batch.push(mk_vk(vk, true));
+            if alt { batch.push(mk_vk(0x12, true)); }
+            if shift { batch.push(mk_vk(0x10, true)); }
+            if ctrl { batch.push(mk_vk(0x11, true)); }
+
+            let sent = unsafe {
+                win32_send_input(
+                    batch.len() as u32,
+                    batch.as_ptr() as *const std::ffi::c_void,
+                    std::mem::size_of::<Input>() as i32,
+                )
+            };
+            if sent != batch.len() as u32 {
+                return Err("SendInput keyboard event blocked or dropped (e.g. elevated window UIPI)".into());
+            }
+            if i + 1 < tokens.len() {
+                std::thread::sleep(std::time::Duration::from_millis(35));
+            }
+        }
+        if r + 1 < repeats && delay_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
         }
     }
     std::thread::sleep(std::time::Duration::from_millis(80));
@@ -819,6 +1047,7 @@ fn native_hotkey(keys: &str) -> Result<Value, String> {
     let title_changed = title_after != title_before;
     Ok(json!({
         "keys": keys,
+        "repeat": repeats,
         "engine": "native-rust",
         "status": "sent",
         "verified": focus_changed || title_changed,
@@ -828,11 +1057,24 @@ fn native_hotkey(keys: &str) -> Result<Value, String> {
 }
 
 #[cfg(not(windows))]
-fn native_hotkey(_keys: &str) -> Result<Value, String> {
+fn native_hotkey(_keys: &str, _repeat: u32, _delay_ms: u64) -> Result<Value, String> {
     Err("Unsupported platform".into())
 }
 
+fn stamp_response(raw: String, default_engine: &str, elapsed_ms: u64) -> String {
+    if let Ok(mut v) = serde_json::from_str::<Value>(&raw) {
+        if let Some(obj) = v.as_object_mut() {
+            obj.entry("engine".to_string())
+                .or_insert_with(|| json!(default_engine));
+            obj.insert("elapsedMs".to_string(), json!(elapsed_ms));
+            return v.to_string();
+        }
+    }
+    raw
+}
+
 async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, String> {
+    let started = std::time::Instant::now();
     let command = j["command"].as_str().unwrap_or("").to_lowercase();
     let action = j["action"].as_str().unwrap_or("");
     let target = j["target"].as_str().unwrap_or("");
@@ -880,12 +1122,20 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
 
     // Fast lock-free read-only Win32 paths (<2ms)
     if command == "idle-info" {
-        let out = json!({ "idleSeconds": native_idle_seconds(), "engine": "native-rust" }).to_string();
+        let out = stamp_response(
+            json!({ "idleSeconds": native_idle_seconds(), "engine": "native-rust" }).to_string(),
+            "native-rust",
+            started.elapsed().as_millis() as u64,
+        );
         append_audit_log(&command, action, target, true);
         return Ok(out);
     }
     if command == "list-windows" {
-        let out = native_list_windows().to_string();
+        let out = stamp_response(
+            json!({ "windows": native_list_windows(), "engine": "native-rust" }).to_string(),
+            "native-rust",
+            started.elapsed().as_millis() as u64,
+        );
         append_audit_log(&command, action, target, true);
         return Ok(out);
     }
@@ -921,7 +1171,11 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         match res {
             Ok(v) => {
                 append_audit_log(&command, action, target, true);
-                return Ok(v.to_string());
+                return Ok(stamp_response(
+                    v.to_string(),
+                    "native-rust",
+                    started.elapsed().as_millis() as u64,
+                ));
             }
             Err(e) => {
                 append_audit_log(&command, action, target, false);
@@ -945,8 +1199,8 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
 
     // Keep mouse position read lock-free (<1ms)
     if command == "mouse" && target.trim().is_empty() && action.eq_ignore_ascii_case("position") {
-        if let Ok(m_res) = native_mouse_action(action, -1, -1, 0) {
-            let out = m_res.to_string();
+        if let Ok(m_res) = native_mouse_action(action, -1, -1, 0, -1, -1, false) {
+            let out = stamp_response(m_res.to_string(), "native-rust", started.elapsed().as_millis() as u64);
             append_audit_log(&command, action, target, true);
             return Ok(out);
         }
@@ -958,7 +1212,7 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
     // 4.6b Native Win32 window, snap, mouse, and hotkey paths (<3ms)
     if command == "window" {
         if let Ok(win_res) = native_window_action(target, action) {
-            let out = win_res.to_string();
+            let out = stamp_response(win_res.to_string(), "native-rust", started.elapsed().as_millis() as u64);
             append_audit_log(&command, action, target, true);
             return Ok(out);
         }
@@ -966,27 +1220,44 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
     if command == "snap" {
         let position = j["position"].as_str().unwrap_or("");
         if let Ok(snap_res) = native_snap_window(target, position) {
-            let out = snap_res.to_string();
+            let out = stamp_response(snap_res.to_string(), "native-rust", started.elapsed().as_millis() as u64);
             append_audit_log(&command, action, target, true);
             return Ok(out);
         }
     }
-    if command == "mouse" && target.trim().is_empty() && action != "drag" {
+    if command == "mouse" {
         let x = j["x"].as_i64().unwrap_or(-1);
         let y = j["y"].as_i64().unwrap_or(-1);
         let amount = j["amount"].as_i64().unwrap_or(0);
-        if let Ok(m_res) = native_mouse_action(action, x, y, amount) {
-            let out = m_res.to_string();
-            append_audit_log(&command, action, target, true);
-            return Ok(out);
+        let to_x = j["toX"].as_i64().unwrap_or(-1);
+        let to_y = j["toY"].as_i64().unwrap_or(-1);
+        let smooth = j["smooth"].as_bool().unwrap_or(true);
+        #[cfg(windows)]
+        let fg_ok = ensure_foreground_native(target).is_ok();
+        #[cfg(not(windows))]
+        let fg_ok = true;
+        if fg_ok {
+            if let Ok(m_res) = native_mouse_action(action, x, y, amount, to_x, to_y, smooth) {
+                let out = stamp_response(m_res.to_string(), "native-rust", started.elapsed().as_millis() as u64);
+                append_audit_log(&command, action, target, true);
+                return Ok(out);
+            }
         }
     }
-    if command == "hotkey" && target.trim().is_empty() {
+    if command == "hotkey" {
         let keys = j["keys"].as_str().unwrap_or("");
-        if let Ok(hk_res) = native_hotkey(keys) {
-            let out = hk_res.to_string();
-            append_audit_log(&command, action, target, true);
-            return Ok(out);
+        let repeat = j["repeat"].as_u64().unwrap_or(1) as u32;
+        let delay_ms = j["delayMs"].as_u64().unwrap_or(if repeat > 1 { 180 } else { 0 });
+        #[cfg(windows)]
+        let fg_ok = ensure_foreground_native(target).is_ok();
+        #[cfg(not(windows))]
+        let fg_ok = true;
+        if fg_ok {
+            if let Ok(hk_res) = native_hotkey(keys, repeat, delay_ms) {
+                let out = stamp_response(hk_res.to_string(), "native-rust", started.elapsed().as_millis() as u64);
+                append_audit_log(&command, action, target, true);
+                return Ok(out);
+            }
         }
     }
 
@@ -995,14 +1266,22 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         let query = j["query"].as_str().unwrap_or("");
         let text = j["text"].as_str().unwrap_or("");
         if let Ok(cdp_res) = crate::acp::cdp_browser::try_cdp_send_dm(target, query, text).await {
-            let out = cdp_res.to_string();
+            let out = stamp_response(
+                cdp_res.to_string(),
+                "native-rust",
+                started.elapsed().as_millis() as u64,
+            );
             append_audit_log(&command, action, target, true);
             record_event(state, "cdp_send_dm", &format!("sent via CDP to {target}:{query}")).await;
             return Ok(out);
         }
     } else if command == "check-dm" {
         if let Ok(cdp_res) = crate::acp::cdp_browser::try_cdp_check_dm(target).await {
-            let out = cdp_res.to_string();
+            let out = stamp_response(
+                cdp_res.to_string(),
+                "native-rust",
+                started.elapsed().as_millis() as u64,
+            );
             append_audit_log(&command, action, target, true);
             return Ok(out);
         }
@@ -1010,7 +1289,11 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         let query = j["query"].as_str().unwrap_or("");
         let text = j["text"].as_str().unwrap_or("heart");
         if let Ok(cdp_res) = crate::acp::cdp_browser::try_cdp_react_dm(target, query, text).await {
-            let out = cdp_res.to_string();
+            let out = stamp_response(
+                cdp_res.to_string(),
+                "native-rust",
+                started.elapsed().as_millis() as u64,
+            );
             append_audit_log(&command, action, target, true);
             return Ok(out);
         }
@@ -1022,7 +1305,7 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         Err(_) => false,
     };
     append_audit_log(&command, action, target, ok);
-    res
+    res.map(|s| stamp_response(s, "ps-fallback", started.elapsed().as_millis() as u64))
 }
 
 async fn write_response(stream: &mut TcpStream, status: u16, reason: &str, body: &str) {
@@ -1237,6 +1520,7 @@ pub fn ensure_native_daemon_started(companion_home: &Path, script_path: &Path) {
     };
     let home = companion_home.to_path_buf();
     let script = script_path.to_path_buf();
+    enable_per_monitor_dpi_v2();
 
     handle.spawn(async move {
         // Shut down any outdated daemon on 47891 if present
