@@ -9,6 +9,7 @@ import {
 import { ToolCallBubble } from "./ToolCallBubble";
 import { ChatComposer } from "./chat/ChatComposer";
 import { RichChatContent } from "./chat/RichChatContent";
+import { relativeTime } from "../lib/relativeTime";
 import {
   AsciiAccent,
   Button,
@@ -28,10 +29,12 @@ interface Props {
   onMicToggle: () => void;
   onToolConfirm?: (permissionId: string, approved: boolean) => void;
   onCancel?: () => void;
+  onReplayVoice?: (text: string) => void;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
   /** Timeline only: for sidebar layout with external input bar */
   hideInput?: boolean;
   appearance?: "light" | "dark";
+  showSearch?: boolean;
 }
 
 // Markdown component config: shared between messages and streaming
@@ -147,35 +150,46 @@ const MessageBubble = memo(function MessageBubble({
   role,
   text,
   expression,
+  timestamp,
   characterName,
-  dark = false,
+  onCopy,
+  onRegenerate,
+  onReplayVoice,
 }: {
   role: "user" | "assistant";
   text: string;
   expression?: string;
+  timestamp?: string;
   characterName: string;
   dark?: boolean;
+  onCopy?: (text: string) => void;
+  onRegenerate?: () => void;
+  onReplayVoice?: (text: string) => void;
 }) {
   const isUser = role === "user";
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    void navigator.clipboard?.writeText(text);
+    onCopy?.(text);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
 
   return (
     <div
-      className={`flex flex-col ${isUser ? "items-end" : "items-start"} animate-in fade-in slide-in-from-bottom-1 duration-200`}
+      className={`group flex flex-col ${isUser ? "items-end" : "items-start"} animate-in fade-in slide-in-from-bottom-1 duration-200`}
     >
       <div
         className={`max-w-[88%] rounded-card px-4 py-3 ${
           isUser
-            ? dark
-              ? "rounded-tr-[10px] bg-accent-300 text-ink"
-              : "rounded-tr-[10px] bg-peach-100 text-ink"
-            : dark
-              ? "rounded-tl-[10px] bg-white/10 text-white/90 shadow-soft"
-              : "rounded-tl-[10px] bg-surface-2 shadow-soft text-ink"
+            ? "rounded-tr-[10px] bg-peach-100 text-ink"
+            : "rounded-tl-[10px] bg-surface-2 shadow-soft text-ink"
         }`}
       >
         {!isUser && (
           <div className="mb-1.5 flex items-center gap-2">
-            <span className={`text-[12px] font-semibold ${dark ? "text-white/60" : "text-ink-3"}`}>
+            <span className="text-[12px] font-semibold text-ink-3">
               {characterName}
             </span>
             {expression && expression !== "neutral" && (
@@ -183,13 +197,48 @@ const MessageBubble = memo(function MessageBubble({
             )}
           </div>
         )}
-        <div className={`text-[14px] leading-relaxed break-words ${isUser && dark ? "text-white" : ""}`}>
+        <div className="text-[14px] leading-relaxed break-words">
           {isUser ? (
             <p>{text}</p>
           ) : (
             <MarkdownContent content={text} />
           )}
         </div>
+      </div>
+      <div
+        className={`mt-1 flex items-center gap-2 px-1 text-[11px] text-ink-3 opacity-0 transition-opacity group-hover:opacity-100 ${
+          isUser ? "justify-end" : "justify-start"
+        }`}
+      >
+        {timestamp && <span>{relativeTime(timestamp)}</span>}
+        <button
+          type="button"
+          onClick={handleCopy}
+          title="Copy message"
+          className="rounded px-1 py-0.5 transition-colors hover:bg-well hover:text-ink"
+        >
+          {copied ? "✓ Copied" : "Copy"}
+        </button>
+        {!isUser && onReplayVoice && (
+          <button
+            type="button"
+            onClick={() => onReplayVoice(text)}
+            title="Replay voice"
+            className="rounded px-1 py-0.5 transition-colors hover:bg-well hover:text-ink"
+          >
+            Play
+          </button>
+        )}
+        {!isUser && onRegenerate && (
+          <button
+            type="button"
+            onClick={onRegenerate}
+            title="Regenerate reply"
+            className="rounded px-1 py-0.5 transition-colors hover:bg-well hover:text-ink"
+          >
+            Retry
+          </button>
+        )}
       </div>
     </div>
   );
@@ -241,9 +290,14 @@ const ChatInput = memo(function ChatInput({
 function timelineItemToBubble(item: ChatTimelineItem) {
   if (item.kind === "tool") return null;
   if (item.kind === "user") {
-    return { role: "user" as const, text: item.text };
+    return { role: "user" as const, text: item.text, timestamp: item.timestamp };
   }
-  return { role: "assistant" as const, text: item.text, expression: item.expression };
+  return {
+    role: "assistant" as const,
+    text: item.text,
+    expression: item.expression,
+    timestamp: item.timestamp,
+  };
 }
 
 export function ChatPanel({
@@ -257,9 +311,11 @@ export function ChatPanel({
   onMicToggle,
   onToolConfirm,
   onCancel,
+  onReplayVoice,
   inputRef: externalInputRef,
   hideInput = false,
   appearance = "light",
+  showSearch = false,
 }: Props) {
   const dark = appearance === "dark";
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -268,6 +324,23 @@ export function ChatPanel({
   const inputRef = externalInputRef || internalInputRef;
   const scrollRafRef = useRef<number | null>(null);
   const [windowSize, setWindowSize] = useState(CHAT_TIMELINE_WINDOW);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+
+  const isNearBottom = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return true;
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 150;
+  }, []);
+
+  const handleScroll = useCallback(() => {
+    setShowJumpToLatest(!isNearBottom());
+  }, [isNearBottom]);
+
+  const jumpToLatest = useCallback(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    setShowJumpToLatest(false);
+  }, []);
 
   useEffect(() => {
     if (timeline.length === 0) {
@@ -275,12 +348,20 @@ export function ChatPanel({
     }
   }, [timeline.length]);
 
+  const filteredTimeline = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return timeline;
+    return timeline.filter(
+      (item) => item.kind !== "tool" && item.text.toLowerCase().includes(q),
+    );
+  }, [timeline, searchQuery]);
+
   const { visible: visibleTimeline, hiddenCount } = useMemo(
-    () => sliceWindow(timeline, windowSize),
-    [timeline, windowSize],
+    () => sliceWindow(filteredTimeline, windowSize),
+    [filteredTimeline, windowSize],
   );
 
-  const showEarlier = shouldShowEarlierControl(hiddenCount, timeline.length, windowSize);
+  const showEarlier = shouldShowEarlierControl(hiddenCount, filteredTimeline.length, windowSize);
 
   const handleShowEarlier = useCallback(() => {
     const container = scrollContainerRef.current;
@@ -293,11 +374,13 @@ export function ChatPanel({
   }, []);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [timeline]);
+    if (isNearBottom()) {
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [timeline, isNearBottom]);
 
   useEffect(() => {
-    if (!streamingText) return;
+    if (!streamingText || !isNearBottom()) return;
     if (scrollRafRef.current !== null) {
       cancelAnimationFrame(scrollRafRef.current);
     }
@@ -310,7 +393,7 @@ export function ChatPanel({
         cancelAnimationFrame(scrollRafRef.current);
       }
     };
-  }, [streamingText]);
+  }, [streamingText, isNearBottom]);
 
   const isProcessing = loading;
 
@@ -328,7 +411,7 @@ export function ChatPanel({
   // ⚡ Bolt: Memoize the mapping of the timeline to prevent O(N) React element
   // recreation on every streaming token update.
   const renderedTimeline = useMemo(() => {
-    return visibleTimeline.map((item) => {
+    return visibleTimeline.map((item, idx) => {
       if (item.kind === "tool") {
         return (
           <ToolCallBubble key={item.id} call={item.call} onConfirm={onToolConfirm} />
@@ -337,23 +420,53 @@ export function ChatPanel({
 
       const bubble = timelineItemToBubble(item);
       if (!bubble) return null;
+
+      let prevUserText: string | undefined;
+      if (bubble.role === "assistant") {
+        for (let i = idx - 1; i >= 0; i--) {
+          const prev = visibleTimeline[i];
+          if (prev.kind === "user") {
+            prevUserText = prev.text;
+            break;
+          }
+        }
+      }
+
       return (
         <MessageBubble
           key={item.id}
           role={bubble.role}
           text={bubble.text}
           expression={bubble.expression}
+          timestamp={bubble.timestamp}
           characterName={characterName}
           dark={dark}
+          onReplayVoice={onReplayVoice}
+          onRegenerate={prevUserText ? () => onSend(prevUserText!) : undefined}
         />
       );
     });
-  }, [visibleTimeline, onToolConfirm, characterName, dark]);
+  }, [visibleTimeline, onToolConfirm, characterName, dark, onReplayVoice, onSend]);
 
   return (
     <div className="flex-1 flex flex-col bg-transparent relative h-full">
+      {showSearch && (
+        <div className="px-4 pb-2">
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search messages…"
+            className="w-full rounded-full bg-well px-3.5 py-1.5 text-xs text-ink outline-none placeholder:text-ink-3"
+          />
+        </div>
+      )}
       {/* Messages */}
-      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto px-5 py-5 space-y-4 scrollbar-thin">
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        className="flex-1 overflow-y-auto px-5 py-5 space-y-4 scrollbar-thin"
+      >
         {showEarlier && (
           <div className="flex justify-center pb-1">
             <Button variant="ghost" size="sm" onClick={handleShowEarlier}>
@@ -378,15 +491,9 @@ export function ChatPanel({
         {/* Streaming text: always the latest assistant turn */}
         {streamingText && (
           <div className="flex flex-col items-start animate-in fade-in duration-150">
-            <div
-              className={`max-w-[88%] rounded-card rounded-tl-[10px] px-4 py-3 ${
-                dark
-                  ? "bg-white/10 text-white/90 shadow-soft"
-                  : "bg-surface-2 shadow-soft text-ink"
-              }`}
-            >
+            <div className="max-w-[88%] rounded-card rounded-tl-[10px] bg-surface-2 px-4 py-3 text-ink shadow-soft">
               <div className="mb-1.5 flex items-center gap-2">
-                <span className={`text-[12px] font-semibold ${dark ? "text-white/60" : "text-ink-3"}`}>
+                <span className="text-[12px] font-semibold text-ink-3">
                   {characterName}
                 </span>
                 <Dots size="sm" />
@@ -401,11 +508,7 @@ export function ChatPanel({
         {/* Loading indicator: after tools finish, before the next assistant reply */}
         {loading && !streamingText && !hasRunningTool && (
           <div className="flex justify-start animate-in fade-in duration-200">
-            <div
-              className={`max-w-[88%] rounded-card rounded-tl-[10px] px-4 py-3 ${
-                dark ? "bg-white/10 shadow-soft" : "bg-surface-2 shadow-soft"
-              }`}
-            >
+            <div className="max-w-[88%] rounded-card rounded-tl-[10px] bg-surface-2 px-4 py-3 shadow-soft">
               <div className="flex items-center gap-3">
                 <Dots />
                 <span className="text-xs font-medium text-ink-3">
@@ -418,6 +521,18 @@ export function ChatPanel({
 
         <div ref={messagesEndRef} className="h-6" />
       </div>
+
+      {showJumpToLatest && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+          <button
+            type="button"
+            onClick={jumpToLatest}
+            className="pointer-events-auto rounded-full bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink shadow-float transition hover:bg-accent-100 hover:text-accent-700"
+          >
+            Jump to latest ↓
+          </button>
+        </div>
+      )}
 
       {!hideInput && (
         <ChatInput

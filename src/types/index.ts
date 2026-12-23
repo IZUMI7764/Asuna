@@ -26,8 +26,8 @@ export interface ToolCallStatus {
 }
 
 export type ChatTimelineItem =
-  | { id: string; kind: "user"; text: string }
-  | { id: string; kind: "assistant"; text: string; expression?: string }
+  | { id: string; kind: "user"; text: string; timestamp?: string }
+  | { id: string; kind: "assistant"; text: string; expression?: string; timestamp?: string }
   | { id: string; kind: "tool"; call: ToolCallStatus };
 
 export type MemoryFactKind =

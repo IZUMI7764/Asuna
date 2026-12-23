@@ -7,16 +7,27 @@ import { unlockAudioPlayback, useAudioQueue } from "./useAudioQueue";
 import { useVoice } from "./useVoice";
 
 /** Owns conversation history, chat/voice actions, and the speech event pipeline. */
-export function useCompanionSession({ selectedCharId, expressionsConfigured, agentReady, openSettings, setCurrentExpression }: {
+export function useCompanionSession({
+  selectedCharId,
+  expressionsConfigured,
+  agentReady,
+  openSettings,
+  setCurrentExpression,
+  onStageNotice,
+  quietAudio = false,
+}: {
   selectedCharId: string;
   expressionsConfigured: boolean | null;
   agentReady: boolean;
   openSettings: () => void;
   setCurrentExpression: (expression: string) => void;
+  onStageNotice?: (message: string, expression?: string) => void;
+  quietAudio?: boolean;
 }) {
   const historyGenerationRef = useRef(0);
   const {
     setMessages,
+    appendAssistantMessage,
     timeline,
     isStreaming,
     streamingText,
@@ -191,49 +202,64 @@ export function useCompanionSession({ selectedCharId, expressionsConfigured, age
     return () => { unlisten.then((fn) => fn()); };
   }, [selectedCharId, loadHistory]);
 
+  const isStreamingRef = useRef(isStreaming);
+  const quietAudioRef = useRef(quietAudio);
+  const onStageNoticeRef = useRef(onStageNotice);
+  useEffect(() => { isStreamingRef.current = isStreaming; }, [isStreaming]);
+  useEffect(() => { quietAudioRef.current = quietAudio; }, [quietAudio]);
+  useEffect(() => { onStageNoticeRef.current = onStageNotice; }, [onStageNotice]);
+
   // Proactive idle & welcome-back awareness notices
   useEffect(() => {
     const unlisten = listen<{ kind: string; message: string; expression: string }>(
       "asuna:proactive",
       (event) => {
-        if (isStreaming) return;
+        if (isStreamingRef.current) return;
         const { expression, message } = event.payload;
         if (expression) setCurrentExpression(expression);
         if (message && selectedCharId) {
-          const id = `proactive-${Date.now()}`;
-          addSentence(id, {
-            index: 0,
-            text: message,
-            expression: expression || "happy",
-          });
-          markTextDone(id);
+          appendAssistantMessage(message, expression || "happy");
+          onStageNoticeRef.current?.(message, expression || "happy");
+          if (!quietAudioRef.current) {
+            const id = `proactive-${Date.now()}`;
+            addSentence(id, {
+              index: 0,
+              text: message,
+              expression: expression || "happy",
+            });
+            markTextDone(id);
+          }
         }
       },
     );
     return () => { unlisten.then((fn) => fn()); };
-  }, [isStreaming, selectedCharId, setCurrentExpression, addSentence, markTextDone]);
+  }, [selectedCharId, setCurrentExpression, appendAssistantMessage, addSentence, markTextDone]);
 
   // Sandboxed playful mischief protocol alerts
   useEffect(() => {
     const unlisten = listen<{ title: string; message: string; expression: string }>(
       "asuna:mischief",
       (event) => {
-        if (isStreaming) return;
+        if (isStreamingRef.current) return;
         const { expression, message } = event.payload;
         if (expression) setCurrentExpression(expression);
         if (message && selectedCharId) {
-          const id = `mischief-${Date.now()}`;
-          addSentence(id, {
-            index: 0,
-            text: message,
-            expression: expression || "smirk",
-          });
-          markTextDone(id);
+          appendAssistantMessage(message, expression || "smirk");
+          onStageNoticeRef.current?.(message, expression || "smirk");
+          if (!quietAudioRef.current) {
+            const id = `mischief-${Date.now()}`;
+            addSentence(id, {
+              index: 0,
+              text: message,
+              expression: expression || "smirk",
+            });
+            markTextDone(id);
+          }
         }
       },
     );
     return () => { unlisten.then((fn) => fn()); };
-  }, [isStreaming, selectedCharId, setCurrentExpression, addSentence, markTextDone]);
+  }, [selectedCharId, setCurrentExpression, appendAssistantMessage, addSentence, markTextDone]);
 
   const pendingToolConfirm = toolCalls.find((tc) => tc.status === "awaiting_confirmation") ?? null;
 
@@ -251,9 +277,19 @@ export function useCompanionSession({ selectedCharId, expressionsConfigured, age
     }
   }, [listening, speaking, speechSessionActive, clearQueue, startListening, stopListening, handleSend]);
 
+  const replayVoice = useCallback(
+    (text: string) => {
+      unlockAudioPlayback();
+      const id = `replay-${Date.now()}`;
+      addSentence(id, { index: 0, text, expression: "neutral" });
+      markTextDone(id);
+    },
+    [addSentence, markTextDone],
+  );
+
   return { setMessages, timeline, isStreaming, streamingText, toolCalls, handleConfirm, cancel,
     chatError, clearChatError, listening, voiceError, clearVoiceError, needsWhisperDownload,
     downloadProgress, downloading, downloadWhisper, speaking, speakingSentence, speechSessionActive,
     clearQueue, getAudioLevels, setNeutralExpression, loadHistory, clearMessages,
-    handleSend, handleMicToggle, pendingToolConfirm };
+    handleSend, handleMicToggle, pendingToolConfirm, replayVoice };
 }

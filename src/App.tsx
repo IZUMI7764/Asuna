@@ -12,6 +12,8 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import { MiniWidget } from "./components/MiniWidget";
 import { FreeroamPet } from "./components/FreeroamPet";
 import { StageEmptyState } from "./components/stage/StageEmptyState";
+import { VibePopover, type StageModesState } from "./components/stage/VibePopover";
+import { BondPanel } from "./components/stage/BondPanel";
 import { WhisperDownloadCard } from "./components/voice/WhisperDownloadCard";
 import { cleanCompanionDisplayText } from "./hooks/useChat";
 import { useCompanionSession } from "./hooks/useCompanionSession";
@@ -32,6 +34,20 @@ import {
   getModelExpressions,
   resolveAssetUrl,
   resolveLive2DModelUrl,
+  bodyGetWardrobe,
+  bodySetOutfit,
+  getMemorySnapshot,
+  heartGetStatus,
+  heartSetCareMode,
+  heartSetSharedSilence,
+  mediaPlaySong,
+  momentsEndWatch,
+  momentsGetStatus,
+  momentsSetFocusBuddy,
+  momentsStartWatch,
+  soulGetStatus,
+  soulPrivacyLock,
+  type OutfitPreset,
 } from "./api/tauri";
 import { DEFAULT_AVATAR_ZOOM, zoomForFraming } from "./lib/vrmCursorZoom";
 import {
@@ -146,10 +162,119 @@ function App() {
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const [voiceWakeup, setVoiceWakeup] = useState(false);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const [vibeMenuOpen, setVibeMenuOpen] = useState(false);
+  const [vibeBusyKey, setVibeBusyKey] = useState<string | null>(null);
+  const [stageModes, setStageModes] = useState<StageModesState>({
+    sharedSilence: false,
+    careMode: false,
+    focusBuddy: false,
+    watchAlong: false,
+    privacyLocked: false,
+  });
+  const [outfits, setOutfits] = useState<OutfitPreset[]>([]);
+  const [activeOutfitId, setActiveOutfitId] = useState("casual_day");
+  const [autoOutfit, setAutoOutfit] = useState(true);
+  const [stageMoodLabel, setStageMoodLabel] = useState<string | null>(null);
+  const [secondsSinceLastTalk, setSecondsSinceLastTalk] = useState<number | null>(null);
   const [activeAction, setActiveAction] = useState<CompanionActionId>("idle");
   const [stageReaction, setStageReaction] = useState<string | null>(null);
   const stageReactionTimerRef = useRef<number | null>(null);
   const stageTapRef = useRef<{ x: number; y: number } | null>(null);
+
+  const refreshStageModes = useCallback(() => {
+    soulGetStatus()
+      .then((s) => setStageModes((m) => ({ ...m, privacyLocked: Boolean(s.privacy_locked) })))
+      .catch(() => {});
+    heartGetStatus()
+      .then((h) =>
+        setStageModes((m) => ({
+          ...m,
+          sharedSilence: Boolean(h.shared_silence),
+          careMode: Boolean(h.care_mode),
+        })),
+      )
+      .catch(() => {});
+    momentsGetStatus()
+      .then((ms) => {
+        const activeWatch = ms.active_watch as { active?: boolean } | null | undefined;
+        setStageModes((m) => ({
+          ...m,
+          focusBuddy: Boolean(ms.focus_buddy_active),
+          watchAlong: Boolean(activeWatch?.active),
+        }));
+      })
+      .catch(() => {});
+    bodyGetWardrobe()
+      .then((w) => {
+        setOutfits(w.outfits || []);
+        setActiveOutfitId(w.active?.id || "casual_day");
+        setAutoOutfit(Boolean(w.auto_outfit));
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refreshStageModes();
+    const handler = () => refreshStageModes();
+    window.addEventListener("asuna:modes-changed", handler);
+    return () => window.removeEventListener("asuna:modes-changed", handler);
+  }, [refreshStageModes]);
+
+  useEffect(() => {
+    if (!selectedCharId) return;
+    getMemorySnapshot(selectedCharId)
+      .then((snap) => {
+        setStageMoodLabel(snap.bond?.mood?.name ?? null);
+        setSecondsSinceLastTalk(snap.bond?.seconds_since_last_talk ?? null);
+      })
+      .catch(() => {});
+  }, [selectedCharId]);
+
+  const handleToggleStageMode = useCallback(
+    async (key: keyof StageModesState, next: boolean) => {
+      setVibeBusyKey(key);
+      try {
+        if (key === "sharedSilence") {
+          const val = await heartSetSharedSilence(next);
+          setStageModes((m) => ({ ...m, sharedSilence: val }));
+        } else if (key === "careMode") {
+          const val = await heartSetCareMode(next, next ? "enabled from stage" : undefined);
+          setStageModes((m) => ({ ...m, careMode: val }));
+        } else if (key === "focusBuddy") {
+          const val = await momentsSetFocusBuddy(next);
+          setStageModes((m) => ({ ...m, focusBuddy: val }));
+        } else if (key === "watchAlong") {
+          if (next) {
+            await momentsStartWatch("Current watch session");
+          } else {
+            await momentsEndWatch();
+          }
+          setStageModes((m) => ({ ...m, watchAlong: next }));
+        } else if (key === "privacyLocked") {
+          const val = await soulPrivacyLock(next);
+          setStageModes((m) => ({ ...m, privacyLocked: val }));
+        }
+        window.dispatchEvent(new Event("asuna:modes-changed"));
+      } finally {
+        setVibeBusyKey(null);
+      }
+    },
+    [],
+  );
+
+  const handleSelectOutfit = useCallback(
+    async (outfitId: string) => {
+      setVibeBusyKey(`outfit:${outfitId}`);
+      try {
+        await bodySetOutfit(outfitId, autoOutfit);
+        setActiveOutfitId(outfitId);
+        window.dispatchEvent(new Event("asuna:modes-changed"));
+      } finally {
+        setVibeBusyKey(null);
+      }
+    },
+    [autoOutfit],
+  );
 
   const showStageReaction = useCallback((text: string, durationMs = 4000) => {
     setStageReaction(text);
@@ -163,12 +288,27 @@ function App() {
     }
   }, []);
 
+  const handleStageNotice = useCallback(
+    (message: string) => {
+      showStageReaction(message, 7000);
+    },
+    [showStageReaction],
+  );
+
   const openSettings = useCallback(() => setSettingsOpen(true), []);
   const { setMessages, timeline, isStreaming, streamingText, toolCalls, handleConfirm, cancel,
     chatError, clearChatError, listening, voiceError, clearVoiceError, needsWhisperDownload,
     downloadProgress, downloading, downloadWhisper, speaking, speakingSentence, speechSessionActive,
     clearQueue, getAudioLevels, setNeutralExpression, loadHistory, clearMessages,
-    handleSend, handleMicToggle, pendingToolConfirm } = useCompanionSession({ selectedCharId, expressionsConfigured, agentReady, openSettings, setCurrentExpression });
+    handleSend, handleMicToggle, pendingToolConfirm, replayVoice } = useCompanionSession({
+      selectedCharId,
+      expressionsConfigured,
+      agentReady,
+      openSettings,
+      setCurrentExpression,
+      onStageNotice: handleStageNotice,
+      quietAudio: stageModes.sharedSilence || stageModes.watchAlong,
+    });
   const { miniComposerTrigger, fullChatInputRef } = useGlobalShortcuts({
     isMiniMode, selectedCharId, toggleMini, onMicToggle: handleMicToggle,
   });
@@ -681,14 +821,51 @@ function App() {
                 {avatarPreview && (
                   <Pill tone="honey">{currentExpression}</Pill>
                 )}
+                {stageModes.sharedSilence && <span title="Quiet (Shared Silence)" className="text-xs">🌙</span>}
+                {stageModes.careMode && <span title="Care Mode" className="text-xs">💛</span>}
+                {stageModes.focusBuddy && <span title="Focus Buddy" className="text-xs">🎧</span>}
+                {stageModes.watchAlong && <span title="Watch-Along" className="text-xs">📺</span>}
+                {stageModes.privacyLocked && <span title="Privacy Lock" className="text-xs">🔒</span>}
                 <button
                   type="button"
-                  onClick={() => setActionsMenuOpen((o) => !o)}
+                  onClick={() => {
+                    setActionsMenuOpen((o) => !o);
+                    setVibeMenuOpen(false);
+                  }}
                   className="rounded-full bg-well px-2.5 py-1 text-xs font-medium text-ink-2 transition-colors hover:bg-well-2 hover:text-ink"
                 >
                   Actions
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVibeMenuOpen((o) => !o);
+                    setActionsMenuOpen(false);
+                  }}
+                  className={`rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+                    vibeMenuOpen
+                      ? "bg-accent-100 text-accent-700"
+                      : "bg-well text-ink-2 hover:bg-well-2 hover:text-ink"
+                  }`}
+                >
+                  Vibe
+                </button>
               </div>
+
+              {vibeMenuOpen && (
+                <VibePopover
+                  modes={stageModes}
+                  outfits={outfits}
+                  activeOutfitId={activeOutfitId}
+                  onToggleMode={handleToggleStageMode}
+                  onSelectOutfit={handleSelectOutfit}
+                  onPlaySongOfDay={() => {
+                    void mediaPlaySong();
+                    setVibeMenuOpen(false);
+                  }}
+                  busyKey={vibeBusyKey}
+                />
+              )}
 
               {actionsMenuOpen && (
                 <div className="flex flex-wrap gap-1.5 rounded-card bg-surface-2/95 p-2 shadow-float">
@@ -715,9 +892,17 @@ function App() {
               )}
 
               {stageReaction && (
-                <div className="max-w-xs rounded-card bg-surface-2/95 px-3.5 py-2 text-xs text-ink shadow-soft backdrop-blur">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStageReaction(null);
+                    fullChatInputRef.current?.focus();
+                  }}
+                  title="Click to reply"
+                  className="max-w-xs rounded-card bg-surface-2/95 px-3.5 py-2 text-left text-xs text-ink shadow-soft transition hover:bg-accent-100"
+                >
                   {stageReaction}
-                </div>
+                </button>
               )}
             </div>
 
@@ -728,6 +913,11 @@ function App() {
                     characterName={charName}
                     agentReady
                     onOpenSettings={() => setSettingsOpen(true)}
+                    mood={stageMoodLabel}
+                    secondsSinceLastTalk={secondsSinceLastTalk}
+                    onQuickPrompt={(prompt) => {
+                      void handleSend(prompt);
+                    }}
                   />
                 </div>
               )}
@@ -787,9 +977,20 @@ function App() {
           open={historyOpen}
           onClose={() => setHistoryOpen(false)}
           title={`Chat with ${charName}`}
+          bondContent={
+            <BondPanel
+              characterId={selectedCharId}
+              characterName={charName}
+              onOpenMemorySettings={() => {
+                setHistoryOpen(false);
+                setSettingsOpen(true);
+              }}
+            />
+          }
         >
           <ChatPanel
             hideInput
+            showSearch
             appearance="light"
             timeline={timeline}
             loading={isStreaming}
@@ -801,6 +1002,7 @@ function App() {
             onMicToggle={handleMicToggle}
             onToolConfirm={handleConfirm}
             onCancel={cancel}
+            onReplayVoice={replayVoice}
           />
         </HistoryDrawer>
       )}

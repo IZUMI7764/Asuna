@@ -1,0 +1,116 @@
+import { useState } from "react";
+import type { OutfitPreset } from "../../api/tauri";
+
+export interface StageModesState {
+  sharedSilence: boolean;
+  careMode: boolean;
+  focusBuddy: boolean;
+  watchAlong: boolean;
+  privacyLocked: boolean;
+}
+
+export function VibePopover({
+  modes,
+  outfits,
+  activeOutfitId,
+  onToggleMode,
+  onSelectOutfit,
+  onPlaySongOfDay,
+  busyKey,
+}: {
+  modes: StageModesState;
+  outfits: OutfitPreset[];
+  activeOutfitId: string;
+  onToggleMode: (key: keyof StageModesState, next: boolean) => void;
+  onSelectOutfit: (outfitId: string) => void;
+  onPlaySongOfDay: () => void;
+  busyKey: string | null;
+}) {
+  const [songStatus, setSongStatus] = useState<"idle" | "playing">("idle");
+
+  const modeChips: Array<{
+    key: keyof StageModesState;
+    label: string;
+    icon: string;
+  }> = [
+    { key: "sharedSilence", label: "Quiet", icon: "🌙" },
+    { key: "careMode", label: "Care", icon: "💛" },
+    { key: "focusBuddy", label: "Focus", icon: "🎧" },
+    { key: "watchAlong", label: "Watch-Along", icon: "📺" },
+    { key: "privacyLocked", label: "Privacy", icon: "🔒" },
+  ];
+
+  return (
+    <div className="w-[310px] space-y-3 rounded-card bg-surface-2/95 p-3 shadow-float">
+      <div>
+        <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+          Modes
+        </p>
+        <div className="flex flex-wrap gap-1.5">
+          {modeChips.map((chip) => {
+            const active = modes[chip.key];
+            const disabled = busyKey === chip.key;
+            return (
+              <button
+                key={chip.key}
+                type="button"
+                disabled={disabled}
+                onClick={() => onToggleMode(chip.key, !active)}
+                className={`rounded-full px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
+                  active
+                    ? "bg-accent-100 text-accent-700"
+                    : "bg-well text-ink-2 hover:bg-well-2 hover:text-ink"
+                }`}
+              >
+                {chip.icon} {chip.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {outfits.length > 0 && (
+        <div>
+          <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+            Outfit
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {outfits.slice(0, 6).map((outfit) => {
+              const active = outfit.id === activeOutfitId;
+              return (
+                <button
+                  key={outfit.id}
+                  type="button"
+                  disabled={busyKey === `outfit:${outfit.id}`}
+                  onClick={() => onSelectOutfit(outfit.id)}
+                  className={`rounded-full px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
+                    active
+                      ? "bg-peach-100 text-peach-500"
+                      : "bg-well text-ink-2 hover:bg-well-2 hover:text-ink"
+                  }`}
+                >
+                  {outfit.name}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <div className="border-t border-line/60 pt-2">
+        <button
+          type="button"
+          onClick={() => {
+            setSongStatus("playing");
+            onPlaySongOfDay();
+            window.setTimeout(() => setSongStatus("idle"), 2000);
+          }}
+          className="flex w-full items-center justify-center gap-1.5 rounded-full bg-well px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-well-2"
+        >
+          <span>🎵</span>
+          <span>{songStatus === "playing" ? "Playing song of the day…" : "Play Song of the Day"}</span>
+        </button>
+      </div>
+    </div>
+  );
+}

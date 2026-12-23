@@ -173,6 +173,7 @@ export function CompanionControlsSection() {
     try {
       setErrorMsg(null);
       await fn();
+      window.dispatchEvent(new Event("asuna:modes-changed"));
       flash(okMsg);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));

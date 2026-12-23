@@ -506,8 +506,27 @@ export function useChat() {
 
   const clearError = useCallback(() => setError(null), []);
 
+  const appendAssistantMessage = useCallback(
+    (text: string, expression?: string) => {
+      const cleaned = cleanCompanionDisplayText(text);
+      if (!cleaned) return;
+      setTimeline((prev) => [
+        ...prev,
+        {
+          id: `notice-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: "assistant",
+          text: cleaned,
+          expression,
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+    },
+    [],
+  );
+
   return {
     setMessages,
+    appendAssistantMessage,
     timeline,
     streamingText,
     isStreaming,

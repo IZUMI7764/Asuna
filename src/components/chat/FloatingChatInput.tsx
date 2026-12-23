@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback, memo } from "react";
 import type { ChangeEvent, ClipboardEvent, RefObject } from "react";
 import { SendIcon, Spinner } from "../ui";
 import { MicButton } from "../MicButton";
+import { StickerPickerButton } from "./StickerPicker";
 import {
   filesToPendingAttachments,
   formatMessageWithAttachments,
@@ -114,7 +115,7 @@ export const FloatingChatInput = memo(function FloatingChatInput({
   return (
     <div className="pointer-events-auto flex w-full max-w-xl flex-col items-center gap-2">
       {caption && (
-        <div className="w-full rounded-card bg-surface-2/95 px-4 py-3 shadow-soft backdrop-blur">
+        <div className="w-full rounded-card bg-surface-2/95 px-4 py-3 shadow-soft">
           {captionSpeaker && (
             <p className="mb-1 text-xs font-semibold text-ink-3">{captionSpeaker}</p>
           )}
@@ -171,6 +172,10 @@ export const FloatingChatInput = memo(function FloatingChatInput({
             <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
           </svg>
         </button>
+        <StickerPickerButton
+          disabled={isProcessing || uploading}
+          onPick={(token) => onSend(token)}
+        />
         <input
           ref={inputRef}
           type="text"
