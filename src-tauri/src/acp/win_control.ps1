@@ -2232,10 +2232,45 @@ switch ($Command) {
                         if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
                         $cx = if ($null -ne $step.x) { [int]$step.x } else { -1 }
                         $cy = if ($null -ne $step.y) { [int]$step.y } else { -1 }
+                        $patchX = $cx; $patchY = $cy
+                        if ($patchX -eq -1 -or $patchY -eq -1) {
+                            $cpt = New-Object MeuxeWin32+POINT
+                            if ([MeuxeWin32]::GetCursorPos([ref]$cpt)) { $patchX = $cpt.X; $patchY = $cpt.Y }
+                        }
+                        $vsClick = [System.Windows.Forms.SystemInformation]::VirtualScreen
+                        function Get-ClickPatchHash([int]$PX, [int]$PY, $VB) {
+                            try {
+                                $left = [Math]::Max($VB.Left, $PX - 32)
+                                $top = [Math]::Max($VB.Top, $PY - 32)
+                                $right = [Math]::Min($VB.Right, $PX + 32)
+                                $bottom = [Math]::Min($VB.Bottom, $PY + 32)
+                                $w = $right - $left; $h = $bottom - $top
+                                if ($w -lt 8 -or $h -lt 8) { return "" }
+                                $bmp = New-Object System.Drawing.Bitmap($w, $h)
+                                $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+                                $gfx.CopyFromScreen($left, $top, 0, 0, (New-Object System.Drawing.Size($w, $h)))
+                                $gfx.Dispose()
+                                $ms = New-Object System.IO.MemoryStream
+                                $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+                                $bmp.Dispose()
+                                $b64 = [Convert]::ToBase64String($ms.ToArray())
+                                $ms.Dispose()
+                                return $b64
+                            } catch { return "" }
+                        }
                         $fgBefore = [MeuxeWin32]::GetForegroundWindow()
+                        $focusRectBefore = try { [System.Windows.Automation.AutomationElement]::FocusedElement.Current.BoundingRectangle.ToString() } catch { "" }
+                        $patchBefore = Get-ClickPatchHash $patchX $patchY $vsClick
                         [void](Invoke-MouseAction "click" $cx $cy -1 -1 0)
-                        Start-Sleep -Milliseconds 120
-                        $stepOk = $true; $stepVerified = ([MeuxeWin32]::GetForegroundWindow() -ne $fgBefore)
+                        Start-Sleep -Milliseconds 140
+                        $fgChanged = ([MeuxeWin32]::GetForegroundWindow() -ne $fgBefore)
+                        $focusRectAfter = try { [System.Windows.Automation.AutomationElement]::FocusedElement.Current.BoundingRectangle.ToString() } catch { "" }
+                        $focusElChanged = ($focusRectAfter -ne $focusRectBefore)
+                        $patchAfter = Get-ClickPatchHash $patchX $patchY $vsClick
+                        $patchChanged = (-not [string]::IsNullOrEmpty($patchBefore) -and -not [string]::IsNullOrEmpty($patchAfter) -and $patchAfter -ne $patchBefore)
+                        $stepOk = $true
+                        $stepVerified = ($fgChanged -or $focusElChanged -or $patchChanged)
+                        $stepDetail = "fg=$fgChanged focus=$focusElChanged px=$patchChanged"
                     }
                     "double-click" {
                         if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
