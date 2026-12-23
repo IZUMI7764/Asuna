@@ -805,6 +805,46 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         append_audit_log(&command, action, target, true);
         return Ok(out);
     }
+    // Native Windows Graphics Capture (WGC) frame grabber for DX12 / Vulkan / GPU windows
+    if command == "capture-window" {
+        let explicit_hwnd = j["hwnd"].as_i64().unwrap_or(0) as isize;
+        let hwnd = if explicit_hwnd != 0 {
+            explicit_hwnd
+        } else if !target.trim().is_empty() {
+            let needle = target.trim().to_lowercase();
+            native_list_windows()
+                .as_array()
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|w| w["title"].as_str().unwrap_or("").to_lowercase().contains(&needle))
+                        .and_then(|w| w["hwnd"].as_i64())
+                })
+                .unwrap_or(0) as isize
+        } else {
+            #[cfg(windows)]
+            unsafe {
+                #[link(name = "user32")]
+                extern "system" {
+                    fn GetForegroundWindow() -> isize;
+                }
+                GetForegroundWindow()
+            }
+            #[cfg(not(windows))]
+            { 0 }
+        };
+        let out_path = j["path"].as_str();
+        let res = crate::acp::wgc_capture::capture_window_wgc(hwnd, out_path);
+        match res {
+            Ok(v) => {
+                append_audit_log(&command, action, target, true);
+                return Ok(v.to_string());
+            }
+            Err(e) => {
+                append_audit_log(&command, action, target, false);
+                return Err(e);
+            }
+        }
+    }
 
     // 4.7b Silent emergency abort BEFORE window moves, snaps, mouse, or keyboard actions
     let is_gui_cmd = matches!(
