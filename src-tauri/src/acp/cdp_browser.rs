@@ -393,12 +393,17 @@ pub async fn try_cdp_react_dm(
     }
 }
 
-/// Optional helper: launch Brave/Chrome/Edge with remote debugging enabled on port 9222.
+/// Launch Brave/Chrome/Edge with remote debugging enabled on port 9222 and a dedicated user-data-dir
+/// (required by modern Chromium versions for CDP remote debugging).
 #[cfg(windows)]
-#[allow(dead_code)]
 pub fn launch_browser_with_cdp(url: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let profile_dir = std::env::var("LOCALAPPDATA")
+        .map(|base| std::path::PathBuf::from(base).join("Asuna").join("cdp-profile"))
+        .map_err(|_| "LOCALAPPDATA not set".to_string())?;
+    let _ = std::fs::create_dir_all(&profile_dir);
+    let user_data_arg = format!("--user-data-dir={}", profile_dir.to_string_lossy());
     let candidates = [
         r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -407,7 +412,11 @@ pub fn launch_browser_with_cdp(url: &str) -> Result<(), String> {
     for bin in candidates {
         if std::path::Path::new(bin).exists() {
             std::process::Command::new(bin)
-                .args([&format!("--remote-debugging-port={CDP_PORT}"), url])
+                .args([
+                    &format!("--remote-debugging-port={CDP_PORT}"),
+                    &user_data_arg,
+                    url,
+                ])
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .map_err(|e| e.to_string())?;
@@ -415,4 +424,26 @@ pub fn launch_browser_with_cdp(url: &str) -> Result<(), String> {
         }
     }
     Err("No Chromium browser (Brave/Chrome/Edge) found".into())
+}
+
+#[tauri::command]
+pub async fn cdp_get_status() -> Result<bool, String> {
+    Ok(cdp_available().await)
+}
+
+#[tauri::command]
+pub async fn cdp_launch_browser(url: Option<String>) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        let target_url = url
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "https://www.instagram.com/direct/inbox/".to_string());
+        launch_browser_with_cdp(&target_url)?;
+        Ok(true)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+        Err("CDP browser launch is only supported on Windows.".into())
+    }
 }

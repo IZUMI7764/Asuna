@@ -5,6 +5,8 @@ import {
   assistSetGuardMode,
   bodyGetWardrobe,
   bodySetOutfit,
+  cdpGetStatus,
+  cdpLaunchBrowser,
   heartGetStatus,
   heartSetCareMode,
   heartSetSharedSilence,
@@ -94,6 +96,14 @@ export function CompanionControlsSection() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [usage, setUsage] = useState<AgentUsageStatus | null>(null);
   const [usageLoading, setUsageLoading] = useState(false);
+  const [cdpActive, setCdpActive] = useState(false);
+  const [cdpBusy, setCdpBusy] = useState(false);
+
+  const refreshCdp = () => {
+    cdpGetStatus()
+      .then((ok) => setCdpActive(Boolean(ok)))
+      .catch(() => setCdpActive(false));
+  };
 
   const refreshUsage = () => {
     setUsageLoading(true);
@@ -115,6 +125,7 @@ export function CompanionControlsSection() {
       .then((on) => setWakeLauncher(Boolean(on)))
       .catch(() => {});
     refreshUsage();
+    refreshCdp();
     voiceIdentityGet()
       .then((v) => {
         const idObj = (v.identity ?? {}) as Record<string, unknown>;
@@ -445,6 +456,45 @@ export function CompanionControlsSection() {
               )}
             </>
           )}
+        </Surface>
+      </div>
+
+      <div>
+        <SectionTitle>Browser automation (CDP)</SectionTitle>
+        <Surface tone="raised" elevation="soft" className="flex items-center justify-between gap-4 p-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <p className="text-sm font-medium text-ink">Chromium DOM Mode (port 9222)</p>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                  cdpActive ? "bg-emerald-500/15 text-emerald-500" : "bg-surface-2 text-ink-3"
+                }`}
+              >
+                {cdpActive ? "Connected" : "Inactive"}
+              </span>
+            </div>
+            <p className="text-xs text-ink-3">
+              Launches Brave/Chrome/Edge with a dedicated Asuna profile for reliable DOM-based DMs &amp; emoji reactions.
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button variant="secondary" onClick={refreshCdp} disabled={cdpBusy}>
+              Check
+            </Button>
+            <Button
+              variant="primary"
+              disabled={cdpBusy}
+              onClick={() => {
+                setCdpBusy(true);
+                void runToggle(async () => {
+                  await cdpLaunchBrowser();
+                  setTimeout(refreshCdp, 1800);
+                }, "Launched CDP browser on port 9222").finally(() => setCdpBusy(false));
+              }}
+            >
+              {cdpActive ? "Open tab" : "Launch CDP"}
+            </Button>
+          </div>
         </Surface>
       </div>
 

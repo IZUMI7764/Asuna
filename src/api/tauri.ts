@@ -835,3 +835,11 @@ export interface AgentUsageStatus {
 export async function agentUsageStatus() {
   return invoke<AgentUsageStatus>("agent_usage_status");
 }
+
+export async function cdpGetStatus() {
+  return invoke<boolean>("cdp_get_status");
+}
+
+export async function cdpLaunchBrowser(url?: string) {
+  return invoke<boolean>("cdp_launch_browser", { url: url ?? null });
+}

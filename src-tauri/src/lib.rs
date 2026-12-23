@@ -322,6 +322,8 @@ pub fn run() {
             window::window_move_to_monitor,
             acp::auto_reply::auto_reply_get,
             acp::auto_reply::auto_reply_set,
+            acp::cdp_browser::cdp_get_status,
+            acp::cdp_browser::cdp_launch_browser,
             acp::banter_vault::banter_list,
             acp::banter_vault::banter_add,
             acp::banter_vault::banter_delete,
