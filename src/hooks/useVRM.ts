@@ -161,6 +161,8 @@ export function useVRM(
 
   // Breathing & weight shift state (3.4)
   const weightShiftRef = useRef({ x: 0, targetX: 0, nextMs: Date.now() + 9000 });
+  // Previous frame's additive bone offsets (undone before mixer.update to prevent runaway += accumulation)
+  const prevBoneOffsetsRef = useRef<Record<string, { x: number; y: number; z: number }>>({});
 
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
@@ -530,6 +532,21 @@ export function useVRM(
       const now = Date.now();
       const tSec = now / 1000;
 
+      // Undo previous frame's additive bone offsets BEFORE mixer.update so static
+      // or untracked bones never accumulate runaway rotations across frames.
+      const prevOffsets = prevBoneOffsetsRef.current;
+      if (vrm.humanoid) {
+        for (const [boneName, off] of Object.entries(prevOffsets)) {
+          const bone = vrm.humanoid.getNormalizedBoneNode(boneName as any);
+          if (bone) {
+            bone.rotation.x -= off.x;
+            bone.rotation.y -= off.y;
+            bone.rotation.z -= off.z;
+          }
+        }
+      }
+      prevBoneOffsetsRef.current = {};
+
       // Update animation mixer
       mixerRef.current?.update(delta);
 
@@ -570,12 +587,17 @@ export function useVRM(
         const spine = vrm.humanoid.getNormalizedBoneNode("spine");
         const hips = vrm.humanoid.getNormalizedBoneNode("hips");
         const breathSine = Math.sin((tSec * Math.PI * 2) / 4.2);
+        const nextOffsets = prevBoneOffsetsRef.current;
         if (chest) {
-          chest.rotation.x += breathSine * 0.015;
+          const dx = breathSine * 0.015;
+          chest.rotation.x += dx;
+          nextOffsets.chest = { x: dx, y: 0, z: 0 };
         }
         if (spine) {
           const leanIn = listeningRef.current ? 0.04 : 0;
-          spine.rotation.x += breathSine * 0.008 + leanIn;
+          const dx = breathSine * 0.008 + leanIn;
+          spine.rotation.x += dx;
+          nextOffsets.spine = { x: dx, y: 0, z: 0 };
         }
         if (hips) {
           const ws = weightShiftRef.current;
@@ -585,6 +607,7 @@ export function useVRM(
           }
           ws.x = lerp(ws.x, ws.targetX, Math.min(1, dt * 1.2));
           hips.rotation.z += ws.x;
+          nextOffsets.hips = { x: 0, y: 0, z: ws.x };
         }
       }
 
@@ -638,14 +661,22 @@ export function useVRM(
         const microNod = listeningRef.current
           ? Math.pow(Math.max(0, Math.sin((tSec * Math.PI * 2) / 2.5)), 8) * 0.05
           : 0;
+        const nextOffsets = prevBoneOffsetsRef.current;
         if (neck) {
-          neck.rotation.y += gazeCurrentRef.current.x * 0.05;
-          neck.rotation.x += -gazeCurrentRef.current.y * 0.04;
+          const dy = gazeCurrentRef.current.x * 0.05;
+          const dx = -gazeCurrentRef.current.y * 0.04;
+          neck.rotation.y += dy;
+          neck.rotation.x += dx;
+          nextOffsets.neck = { x: dx, y: dy, z: 0 };
         }
         if (head && !speakingRef.current) {
-          head.rotation.y += gazeCurrentRef.current.x * 0.14;
-          head.rotation.x += -gazeCurrentRef.current.y * 0.1 + microNod;
-          head.rotation.z += tilt;
+          const dy = gazeCurrentRef.current.x * 0.14;
+          const dx = -gazeCurrentRef.current.y * 0.1 + microNod;
+          const dz = tilt;
+          head.rotation.y += dy;
+          head.rotation.x += dx;
+          head.rotation.z += dz;
+          nextOffsets.head = { x: dx, y: dy, z: dz };
         }
       }
 
@@ -690,6 +721,7 @@ export function useVRM(
             const sway = speakingHeadSway(elapsed, VRM_SPEAK_SWAY);
             head.rotation.y = base.y + sway.y;
             head.rotation.x = base.x + sway.x;
+            delete prevBoneOffsetsRef.current.head;
           }
         }
       } else {
@@ -746,7 +778,12 @@ export function useVRM(
       animationPlayerRef.current?.dispose();
       animationPlayerRef.current = null;
       headBaseRotationRef.current = null;
+      prevBoneOffsetsRef.current = {};
       currentEmotionRef.current = "";
+      rawEmotionRef.current = "";
+      targetWeightsRef.current = {};
+      currentWeightsRef.current = {};
+      lookTargetObjRef.current = null;
       blinkSchedulerRef.current.reset(Date.now());
       lipSyncDriverRef.current.reset();
 
