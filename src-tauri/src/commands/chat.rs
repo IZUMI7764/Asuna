@@ -1255,7 +1255,7 @@ mod tests {
         assert!(prompt.contains("User: Hi"));
         assert!(prompt.contains("Companion: Hey!"));
         assert!(prompt.contains("Who are you?"));
-        assert!(prompt.contains("not OpenCode"));
+        assert!(prompt.contains("NOT OpenCode"));
         assert!(prompt.contains("## How to reply"));
         assert!(prompt.contains("Use tools when they need help"));
         assert!(prompt.contains("Stay in character"));

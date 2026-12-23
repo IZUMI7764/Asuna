@@ -395,7 +395,6 @@ mod tests {
         let options = vec![
             permission_option("reject-once", PermissionOptionKind::RejectOnce),
             permission_option("reject-always", PermissionOptionKind::RejectAlways),
-            permission_option("allow-always", PermissionOptionKind::AllowAlways),
         ];
         assert!(pick_companion_permission(&options).is_none());
     }

@@ -180,7 +180,7 @@ async fn session_reuse_requires_live_channel_matching_agent_and_character() {
     assert!(manager.has_live_session("rika", &config));
     assert!(!manager.has_live_session("other", &config));
     let changed = AgentConfig {
-        auto_approve_tools: true,
+        auto_approve_tools: !config.auto_approve_tools,
         ..config.clone()
     };
     assert!(!manager.has_live_session("rika", &changed));
