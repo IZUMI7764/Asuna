@@ -3,9 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
 
-const SHORTCUT_TOGGLE = "CommandOrControl+Shift+E";
-const SHORTCUT_TEXT = "CommandOrControl+Shift+Space";
-const SHORTCUT_MIC = "CommandOrControl+Shift+M";
+export const SHORTCUT_TOGGLE = "CommandOrControl+Shift+E";
+export const SHORTCUT_TEXT = "CommandOrControl+Shift+Space";
+export const SHORTCUT_MIC = "CommandOrControl+Shift+M";
 // Serializes global-shortcut (un)registration across effect runs.
 let shortcutQueue: Promise<void> = Promise.resolve();
 

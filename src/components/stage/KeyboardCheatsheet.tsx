@@ -1,3 +1,13 @@
+import {
+  SHORTCUT_MIC,
+  SHORTCUT_TEXT,
+  SHORTCUT_TOGGLE,
+} from "../../hooks/useGlobalShortcuts";
+
+function formatShortcut(raw: string): string {
+  return raw.replace("CommandOrControl", "Ctrl").replace(/\+/g, " + ");
+}
+
 export function KeyboardCheatsheet({
   open,
   onClose,
@@ -8,9 +18,9 @@ export function KeyboardCheatsheet({
   if (!open) return null;
 
   const shortcuts = [
-    { keys: "Alt + Shift + A", desc: "Summon Asuna anywhere" },
-    { keys: "Ctrl + M", desc: "Toggle mini mode" },
-    { keys: "Ctrl + Shift + V", desc: "Toggle voice mic" },
+    { keys: formatShortcut(SHORTCUT_TEXT), desc: "Focus chat / summon composer" },
+    { keys: formatShortcut(SHORTCUT_TOGGLE), desc: "Toggle mini mode" },
+    { keys: formatShortcut(SHORTCUT_MIC), desc: "Toggle voice mic" },
     { keys: "Ctrl + /  or  ?", desc: "Show this cheatsheet" },
     { keys: "Esc", desc: "Close overlay / blur input" },
   ];
