@@ -510,10 +510,92 @@ fn native_snap_window(_target: &str, _position: &str) -> Result<Value, String> {
     Err("Unsupported platform".into())
 }
 
+fn is_trusted_contact(recipient: &str) -> bool {
+    let needle = recipient.trim().to_lowercase();
+    if needle.is_empty() {
+        return false;
+    }
+    let Ok(base) = std::env::var("LOCALAPPDATA") else {
+        return false;
+    };
+    let path = PathBuf::from(base).join("Asuna").join("trusted_contacts.json");
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) else {
+        return false;
+    };
+    list.iter().any(|item| item.trim().to_lowercase() == needle)
+}
+
+fn destructive_action_summary(j: &Value) -> Option<(String, String)> {
+    let command = j["command"].as_str().unwrap_or("").trim().to_lowercase();
+    let action = j["action"].as_str().unwrap_or("").trim().to_lowercase();
+    let target = j["target"].as_str().unwrap_or("").trim();
+    let query = j["query"].as_str().unwrap_or("").trim();
+
+    if command == "power"
+        && matches!(action.as_str(), "shutdown" | "restart" | "signout" | "hibernate")
+    {
+        return Some((
+            format!("power:{action}"),
+            format!("Confirm power action '{action}' on this PC"),
+        ));
+    }
+    if command == "uninstall" {
+        return Some((
+            "uninstall".into(),
+            format!("Confirm uninstalling '{target}'"),
+        ));
+    }
+    if command == "system" && action == "empty-recycle-bin" {
+        return Some((
+            "system:empty-recycle-bin".into(),
+            "Confirm permanently emptying the Recycle Bin".into(),
+        ));
+    }
+    if command == "system" && action == "wifi" && target.eq_ignore_ascii_case("off") {
+        return Some((
+            "system:wifi-off".into(),
+            "Confirm turning off Wi-Fi".into(),
+        ));
+    }
+    if command == "file" && action == "delete" && j["permanent"].as_bool() == Some(true) {
+        return Some((
+            "file:permanent-delete".into(),
+            format!("Confirm permanent deletion of '{target}'"),
+        ));
+    }
+    if command == "send-dm" && !is_trusted_contact(query) {
+        return Some((
+            "send-dm:unlisted".into(),
+            format!("Confirm sending DM on '{target}' to unlisted contact '{query}'"),
+        ));
+    }
+    None
+}
+
 async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, String> {
     let command = j["command"].as_str().unwrap_or("").to_lowercase();
     let action = j["action"].as_str().unwrap_or("");
     let target = j["target"].as_str().unwrap_or("");
+
+    // Destructive-action confirmation gate (BEFORE acquiring ui_mutex or spawning PowerShell)
+    let confirmed = j["confirmed"].as_bool() == Some(true);
+    if !confirmed {
+        if let Some((act_key, summary)) = destructive_action_summary(j) {
+            append_audit_log(&command, action, target, false);
+            record_event(state, "confirmation_required", &summary).await;
+            let body = json!({
+                "ok": false,
+                "needsConfirmation": true,
+                "action": act_key,
+                "summary": summary
+            })
+            .to_string();
+            return Err(format!("__CONFIRM_409__:{body}"));
+        }
+    }
 
     // Fast lock-free native Win32 paths (<2ms)
     if command == "idle-info" {
@@ -776,6 +858,10 @@ async fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                 Ok(res) => {
                     record_event(&state, "act", &format!("command={}", j["command"].as_str().unwrap_or(""))).await;
                     write_response(&mut stream, 200, "OK", &res).await;
+                }
+                Err(e) if e.starts_with("__CONFIRM_409__:") => {
+                    let payload_body = e.trim_start_matches("__CONFIRM_409__:");
+                    write_response(&mut stream, 409, "Conflict", payload_body).await;
                 }
                 Err(e) => {
                     record_event(&state, "error", &e).await;
