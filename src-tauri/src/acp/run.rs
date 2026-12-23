@@ -403,8 +403,8 @@ mod tests {
     #[test]
     fn render_agents_md_includes_companion_rules() {
         let md = render_agents_md("You are Luna.");
-        assert!(md.contains("not OpenCode"));
-        assert!(md.contains("use tools, files, and terminals"));
+        assert!(md.contains("NOT OpenCode"));
+        assert!(md.contains("win-control.ps1"));
         assert!(md.contains("Stay in character"));
         assert!(md.contains("<<<meuxe"));
         assert!(md.contains("[expression:"));

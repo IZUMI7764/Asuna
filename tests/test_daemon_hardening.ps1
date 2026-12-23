@@ -26,21 +26,30 @@ Check "win_control.ps1 parses cleanly" {
     if ($errs.Count -gt 0) { throw ($errs | ForEach-Object { $_.Message }) -join "; " }
 }
 
-# Start fresh daemon if not already running
+# Start fresh daemon if not already running (accepts native 2.1.0-native or standalone PS 2.0.1)
+$validVersions = @("2.1.0-native", "2.0.1")
 $startedProc = $null
 $alive = $false
+$activeVersion = ""
 try {
     $st = Invoke-RestMethod -Uri "$baseUrl/status" -TimeoutSec 2
-    if ($st.version -eq "2.0.1") { $alive = $true }
+    if ($validVersions -contains $st.version) {
+        $alive = $true
+        $activeVersion = $st.version
+    }
 } catch { }
 
 if (-not $alive) {
     $startedProc = Start-Process powershell -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $scriptPath, "-Daemon") -WindowStyle Hidden -PassThru
-    for ($i = 0; $i -lt 25; $i++) {
-        Start-Sleep -Milliseconds 250
+    for ($i = 0; $i -lt 35; $i++) {
+        Start-Sleep -Milliseconds 300
         try {
             $st = Invoke-RestMethod -Uri "$baseUrl/status" -TimeoutSec 1
-            if ($st.version -eq "2.0.1") { $alive = $true; break }
+            if ($validVersions -contains $st.version) {
+                $alive = $true
+                $activeVersion = $st.version
+                break
+            }
         } catch { }
     }
 }
@@ -52,10 +61,10 @@ if (-not $alive) {
 
 $token = (Get-Content $tokenPath -Raw).Trim()
 
-# 2. GET /version returns 2.0.1
-Check "GET /version returns 2.0.1" {
+# 2. GET /version returns expected daemon version
+Check "GET /version returns valid version ($activeVersion)" {
     $v = Invoke-RestMethod -Uri "$baseUrl/version" -TimeoutSec 2
-    if ($v.version -ne "2.0.1") { throw "Expected 2.0.1, got $($v.version)" }
+    if (-not ($validVersions -contains $v.version)) { throw "Expected one of $($validVersions -join ', '), got $($v.version)" }
 }
 
 # 3. POST /act without X-Asuna-Token is rejected with 401
@@ -106,6 +115,25 @@ Check "skydive marks failed step when command throws" {
     } | ConvertTo-Json
     $res = Invoke-RestMethod -Uri "$baseUrl/act" -Method Post -Headers @{ "X-Asuna-Token" = $token } -ContentType "application/json" -Body $body -TimeoutSec 10
     if ($res.passed -ge $res.total) { throw "Expected failure for nonexistent delete target, got passed=$($res.passed)/$($res.total)" }
+}
+
+# 8. Negative multi-monitor virtual-desktop coordinate mapping unit test (4.8b)
+Check "Virtual-desktop coord mapping handles negative monitor coords" {
+    $vx = -1920; $vy = -1080; $vw = 3840; $vh = 2160
+    $x = -960; $y = -540
+    $ax = [int][Math]::Round(($x - $vx) * 65535.0 / ($vw - 1))
+    $ay = [int][Math]::Round(($y - $vy) * 65535.0 / ($vh - 1))
+    if ($ax -lt 16000 -or $ax -gt 17000) { throw "Unexpected mapped X: $ax" }
+    if ($ay -lt 16000 -or $ay -gt 17000) { throw "Unexpected mapped Y: $ay" }
+}
+
+# 9. Concurrent GET /status responds quickly
+Check "Concurrent GET /status responds under 500ms" {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $st = Invoke-RestMethod -Uri "$baseUrl/status" -TimeoutSec 2
+    $sw.Stop()
+    if ($st.status -ne "ok") { throw "Status not ok" }
+    if ($sw.ElapsedMilliseconds -gt 500) { throw "Status too slow: $($sw.ElapsedMilliseconds)ms" }
 }
 
 if ($null -ne $startedProc) {

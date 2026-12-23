@@ -22,7 +22,7 @@ pub fn create_mini_widget(
         query.push_str(&encoded);
     }
 
-    WebviewWindowBuilder::new(app, "mini", WebviewUrl::App(query.into()))
+    let window = WebviewWindowBuilder::new(app, "mini", WebviewUrl::App(query.into()))
         .title("Asuna")
         .inner_size(280.0, 420.0)
         .transparent(true)
@@ -33,6 +33,8 @@ pub fn create_mini_widget(
         .skip_taskbar(true)
         .build()
         .map_err(|e: tauri::Error| e.to_string())?;
+    #[cfg(windows)]
+    exclude_window_from_capture(&window);
     Ok(())
 }
 

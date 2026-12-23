@@ -345,6 +345,74 @@ async fn record_event(state: &DaemonState, ev_type: &str, message: &str) {
     }
 }
 
+#[cfg(windows)]
+fn cursor_in_failsafe_corner() -> bool {
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetCursorPos(pt: *mut Point) -> i32;
+    }
+    let mut pt = Point { x: 100, y: 100 };
+    unsafe {
+        if GetCursorPos(&mut pt) != 0 {
+            return pt.x <= 1 && pt.y <= 1;
+        }
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn cursor_in_failsafe_corner() -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn native_window_action(target: &str, action: &str) -> Result<Value, String> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn BringWindowToTop(hwnd: isize) -> i32;
+        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+    }
+    const WM_CLOSE: u32 = 0x0010;
+    let needle = target.trim().to_lowercase();
+    if needle.is_empty() {
+        return Err("Target is required for window action".into());
+    }
+    let wins = native_list_windows();
+    let arr = wins.as_array().ok_or_else(|| "Failed to list windows".to_string())?;
+    let found = arr.iter().find(|w| {
+        w["title"].as_str().unwrap_or("").to_lowercase().contains(&needle)
+    }).ok_or_else(|| format!("No open window matched '{target}'"))?;
+    let hwnd = found["hwnd"].as_i64().unwrap_or(0) as isize;
+    let title = found["title"].as_str().unwrap_or("").to_string();
+    unsafe {
+        match action.trim().to_lowercase().as_str() {
+            "minimize" => { let _ = ShowWindow(hwnd, 6); }
+            "maximize" => { let _ = ShowWindow(hwnd, 3); }
+            "restore"  => { let _ = ShowWindow(hwnd, 9); }
+            "focus"    => {
+                let _ = ShowWindow(hwnd, 9);
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+            }
+            "close"    => { let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0); }
+            other      => return Err(format!("Unknown window action '{other}'")),
+        }
+    }
+    Ok(json!({ "window": title, "action": action, "hwnd": hwnd, "engine": "native-rust", "status": "ok" }))
+}
+
+#[cfg(not(windows))]
+fn native_window_action(_target: &str, _action: &str) -> Result<Value, String> {
+    Err("Unsupported platform".into())
+}
+
 async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, String> {
     let command = j["command"].as_str().unwrap_or("").to_lowercase();
     let action = j["action"].as_str().unwrap_or("");
@@ -361,11 +429,30 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         append_audit_log(&command, action, target, true);
         return Ok(out);
     }
+    // 4.6b Native Win32 window control (<2ms)
+    if command == "window" {
+        if let Ok(win_res) = native_window_action(target, action) {
+            let out = win_res.to_string();
+            append_audit_log(&command, action, target, true);
+            return Ok(out);
+        }
+    }
+
+    // 4.7b Emergency fail-safe corner (0,0) halts GUI automation immediately
+    let is_gui_cmd = matches!(
+        command.as_str(),
+        "mouse" | "type" | "hotkey" | "automate" | "skydive" | "ui-click" | "ocr-click" | "send-dm" | "react-dm"
+    );
+    if is_gui_cmd && cursor_in_failsafe_corner() {
+        record_event(state, "failsafe_abort", &format!("aborted {command}: cursor at (0,0)")).await;
+        append_audit_log(&command, action, target, false);
+        return Err("Automation aborted: cursor is in fail-safe corner (0, 0).".into());
+    }
 
     // Serialize GUI-mutating actions so mouse/keyboard never collide while /status stays instant
     let _guard = state.ui_mutex.lock().await;
 
-    // 2.8 / 4.5 CDP-first DOM automation for DMs
+    // 2.8 / 4.5b CDP-first DOM automation for DMs (send-dm, check-dm, react-dm)
     if command == "send-dm" {
         let query = j["query"].as_str().unwrap_or("");
         let text = j["text"].as_str().unwrap_or("");
@@ -373,6 +460,20 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
             let out = cdp_res.to_string();
             append_audit_log(&command, action, target, true);
             record_event(state, "cdp_send_dm", &format!("sent via CDP to {target}:{query}")).await;
+            return Ok(out);
+        }
+    } else if command == "check-dm" {
+        if let Ok(cdp_res) = crate::acp::cdp_browser::try_cdp_check_dm(target).await {
+            let out = cdp_res.to_string();
+            append_audit_log(&command, action, target, true);
+            return Ok(out);
+        }
+    } else if command == "react-dm" {
+        let query = j["query"].as_str().unwrap_or("");
+        let text = j["text"].as_str().unwrap_or("heart");
+        if let Ok(cdp_res) = crate::acp::cdp_browser::try_cdp_react_dm(target, query, text).await {
+            let out = cdp_res.to_string();
+            append_audit_log(&command, action, target, true);
             return Ok(out);
         }
     }

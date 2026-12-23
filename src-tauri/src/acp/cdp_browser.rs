@@ -285,6 +285,90 @@ pub async fn try_cdp_send_dm(
     }
 }
 
+/// 4.5b Read recent chat messages directly from DOM via CDP for auto-reply monitoring.
+pub async fn try_cdp_check_dm(platform: &str) -> Result<serde_json::Value, String> {
+    let (domain, _) =
+        platform_url(platform).ok_or_else(|| format!("Unsupported CDP platform: {platform}"))?;
+    if !cdp_available().await {
+        return Err("CDP port 9222 not active".into());
+    }
+    let tabs = cdp_list_tabs().await?;
+    let tab = tabs
+        .into_iter()
+        .find(|t| {
+            t.tab_type.as_deref() == Some("page")
+                && t.url.to_lowercase().contains(domain)
+                && t.ws_url.is_some()
+        })
+        .ok_or_else(|| format!("No open CDP tab found for {domain}"))?;
+    let ws_url = tab.ws_url.unwrap();
+
+    let js = r#"(() => {
+  const title = document.title || '';
+  const nodes = Array.from(document.querySelectorAll('div[dir="auto"], span[dir="auto"], p'));
+  const lines = nodes
+    .map(n => (n.innerText || '').trim())
+    .filter(t => t.length > 0 && t.length < 280)
+    .slice(-40);
+  return { ok: true, method: 'cdp-dom', windowTitle: title, chatLines: lines, sidebarLines: [] };
+})()"#;
+    let val = cdp_eval_on_tab(&ws_url, js).await?;
+    if val["ok"].as_bool() == Some(true) {
+        Ok(val)
+    } else {
+        Err("CDP DOM check-dm failed".into())
+    }
+}
+
+/// 4.5b React to the latest message via CDP DOM hover/button lookup.
+pub async fn try_cdp_react_dm(
+    platform: &str,
+    recipient: &str,
+    reaction: &str,
+) -> Result<serde_json::Value, String> {
+    let (domain, _) =
+        platform_url(platform).ok_or_else(|| format!("Unsupported CDP platform: {platform}"))?;
+    if !cdp_available().await {
+        return Err("CDP port 9222 not active".into());
+    }
+    let tabs = cdp_list_tabs().await?;
+    let tab = tabs
+        .into_iter()
+        .find(|t| {
+            t.tab_type.as_deref() == Some("page")
+                && t.url.to_lowercase().contains(domain)
+                && t.ws_url.is_some()
+        })
+        .ok_or_else(|| format!("No open CDP tab found for {domain}"))?;
+    let ws_url = tab.ws_url.unwrap();
+    let rec_json = serde_json::to_string(recipient).map_err(|e| e.to_string())?;
+    let react_json = serde_json::to_string(reaction).map_err(|e| e.to_string())?;
+
+    let js = format!(
+        r#"(async () => {{
+  const rec = {rec_json}.trim().toLowerCase();
+  const reaction = {react_json}.trim().toLowerCase();
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  if (rec) {{
+    const match = Array.from(document.querySelectorAll('a, div[role="button"], span'))
+      .find(el => el.innerText && el.innerText.trim().toLowerCase().includes(rec));
+    if (match) {{ match.click(); await sleep(500); }}
+  }}
+  const msgs = Array.from(document.querySelectorAll('div[dir="auto"], div[role="row"]'));
+  const last = msgs[msgs.length - 1];
+  if (!last) return {{ ok: false, error: 'No message element found in DOM' }};
+  last.dispatchEvent(new MouseEvent('dblclick', {{ bubbles: true }}));
+  return {{ ok: true, method: 'cdp-dom', status: 'reacted', reaction }};
+}})()"#
+    );
+    let val = cdp_eval_on_tab(&ws_url, &js).await?;
+    if val["ok"].as_bool() == Some(true) {
+        Ok(val)
+    } else {
+        Err(val["error"].as_str().unwrap_or("CDP react-dm failed").to_string())
+    }
+}
+
 /// Optional helper: launch Brave/Chrome/Edge with remote debugging enabled on port 9222.
 #[cfg(windows)]
 #[allow(dead_code)]
