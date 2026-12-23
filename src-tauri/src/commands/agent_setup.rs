@@ -170,10 +170,20 @@ fn global_cli_search_dirs() -> Vec<PathBuf> {
 pub fn augmented_path_env() -> OsString {
     let mut paths: Vec<PathBuf> = Vec::new();
     #[cfg(windows)]
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        let bin_dir = PathBuf::from(local).join("Asuna").join("bin");
-        if bin_dir.is_dir() {
-            paths.push(bin_dir);
+    {
+        if let Ok(exe_path) = std::env::current_exe() {
+            if let Some(exe_dir) = exe_path.parent() {
+                let bundled_bin = exe_dir.join("bin");
+                if bundled_bin.is_dir() {
+                    paths.push(bundled_bin);
+                }
+            }
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let bin_dir = PathBuf::from(local).join("Asuna").join("bin");
+            if bin_dir.is_dir() {
+                paths.push(bin_dir);
+            }
         }
     }
     paths.extend(global_cli_search_dirs());
