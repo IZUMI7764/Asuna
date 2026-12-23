@@ -129,6 +129,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "asuna-desktop"
+version = "2.0.0"
+dependencies = [
+ "agent-client-protocol",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "futures-util",
+ "meuxe-core",
+ "percent-encoding",
+ "regex",
+ "reqwest 0.12.28",
+ "rfd",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-process",
+ "tauri-plugin-shell",
+ "tauri-plugin-updater",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "webkit2gtk",
+ "whisper-rs",
+]
+
+[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2446,7 +2476,7 @@ dependencies = [
 
 [[package]]
 name = "meuxe-core"
-version = "0.1.6"
+version = "2.0.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2460,36 +2490,6 @@ dependencies = [
  "tokio",
  "ts-rs",
  "uuid",
-]
-
-[[package]]
-name = "meuxe-desktop"
-version = "0.1.6"
-dependencies = [
- "agent-client-protocol",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "futures-util",
- "meuxe-core",
- "percent-encoding",
- "regex",
- "reqwest 0.12.28",
- "rfd",
- "serde",
- "serde_json",
- "sha2",
- "tauri",
- "tauri-build",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-process",
- "tauri-plugin-shell",
- "tauri-plugin-updater",
- "tempfile",
- "tokio",
- "tokio-util",
- "webkit2gtk",
- "whisper-rs",
 ]
 
 [[package]]
