@@ -77,7 +77,8 @@ interface ToolConfirmPayload {
 const cleanExpressionTags = (text: string) =>
   text
     .replace(/<<\/?[^>]*>>\s*/g, "")
-    .replace(/\[(?:expression:\s*)?[a-zA-Z0-9_\-]+\]\s*/g, "");
+    .replace(/\[(?:expression|motion|gesture|toggle|param|part):\s*[^\]]+\]\s*/gi, "")
+    .replace(/\[[a-zA-Z0-9_\-]+\]\s*/g, "");
 
 const TURN_NOTE_KEYS = new Set([
   "remember",
@@ -112,8 +113,11 @@ function stripTrailingTurnNotesJson(text: string): string {
 
 export function cleanCompanionDisplayText(text: string) {
   return stripTrailingTurnNotesJson(
-    cleanExpressionTags(text.replace(/<<<meuxe[\s\S]*?(>>>|$)/g, ""))
-      .trim(),
+    cleanExpressionTags(
+      text
+        .replace(/<<<meuxe[\s\S]*?(>>>|$)/g, "")
+        .replace(/<<<motion\b[\s\S]*?(>>>|$)/g, ""),
+    ).trim(),
   ).trim();
 }
 

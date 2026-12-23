@@ -1,5 +1,17 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static WATCH_ALONG_ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_watch_along_enabled() -> bool {
+    WATCH_ALONG_ENABLED.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+pub fn set_watch_along(enabled: bool) {
+    WATCH_ALONG_ENABLED.store(enabled, Ordering::Relaxed);
+}
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -156,12 +168,13 @@ pub fn start_proactive_monitor(app: AppHandle, data_dir: PathBuf) {
                 if is_fullscreen_app_active()
                     || crate::acp::soul_engine::is_privacy_locked()
                     || crate::acp::heart_engine::is_shared_silence()
+                    || crate::acp::moments_engine::is_quiet_mode()
                 {
                     continue;
                 }
 
                 // 5.3 Opt-in privacy-guarded Watch-Along reaction on track change
-                if crate::acp::moments_engine::is_quiet_mode() {
+                if is_watch_along_enabled() {
                     let idle_now = get_idle_seconds();
                     if idle_now < 5 * 60 {
                         let sensitive = crate::acp::context_awareness::context_active_profile()
@@ -185,11 +198,11 @@ pub fn start_proactive_monitor(app: AppHandle, data_dir: PathBuf) {
                                             "duration_ms": 4000,
                                         }),
                                     );
+                                    continue;
                                 }
                             }
                         }
                     }
-                    continue;
                 }
 
                 let idle = get_idle_seconds();
