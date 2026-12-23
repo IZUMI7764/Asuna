@@ -51,6 +51,7 @@ import {
   momentsGetStatus,
   momentsSetFocusBuddy,
   momentsStartWatch,
+  setWatchAlongEnabled,
   soulGetStatus,
   soulPrivacyLock,
   type OutfitPreset,
@@ -332,10 +333,12 @@ function App() {
     momentsGetStatus()
       .then((ms) => {
         const activeWatch = ms.active_watch as { active?: boolean } | null | undefined;
+        const active = Boolean(activeWatch?.active);
+        void setWatchAlongEnabled(active).catch(() => {});
         setStageModes((m) => ({
           ...m,
           focusBuddy: Boolean(ms.focus_buddy_active),
-          watchAlong: Boolean(activeWatch?.active),
+          watchAlong: active,
         }));
       })
       .catch(() => {});
@@ -384,6 +387,7 @@ function App() {
           } else {
             await momentsEndWatch();
           }
+          await setWatchAlongEnabled(next);
           setStageModes((m) => ({ ...m, watchAlong: next }));
         } else if (key === "privacyLocked") {
           const val = await soulPrivacyLock(next);

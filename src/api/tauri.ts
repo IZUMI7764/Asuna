@@ -686,6 +686,10 @@ export async function momentsSetFocusBuddy(active: boolean) {
   return invoke<boolean>("moments_set_focus_buddy", { active });
 }
 
+export async function setWatchAlongEnabled(enabled: boolean) {
+  return invoke<void>("set_watch_along", { enabled });
+}
+
 export async function momentsTellStory() {
   return invoke<{ title: string; story: string }>("moments_tell_story");
 }

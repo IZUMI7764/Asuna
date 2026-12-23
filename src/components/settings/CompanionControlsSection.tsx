@@ -15,6 +15,7 @@ import {
   momentsGetStatus,
   momentsSetFocusBuddy,
   momentsStartWatch,
+  setWatchAlongEnabled,
   presenceGetConfig,
   presenceGetWakeLauncher,
   presenceSetAutostart,
@@ -151,7 +152,9 @@ export function CompanionControlsSection() {
       .then((m) => {
         setFocusBuddy(Boolean(m.focus_buddy_active));
         const activeWatch = m.active_watch as { active?: boolean } | null | undefined;
-        setWatchAlong(Boolean(activeWatch?.active));
+        const active = Boolean(activeWatch?.active);
+        setWatchAlong(active);
+        void setWatchAlongEnabled(active).catch(() => {});
       })
       .catch(() => {});
     bodyGetWardrobe()
@@ -353,6 +356,7 @@ export function CompanionControlsSection() {
                 } else {
                   await momentsEndWatch();
                 }
+                await setWatchAlongEnabled(next);
                 setWatchAlong(next);
               }, next ? "Watch-along enabled" : "Watch-along ended")
             }
