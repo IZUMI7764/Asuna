@@ -354,3 +354,43 @@ pub fn format_live2d_context(data_dir: &Path, active_model_id: &str) -> String {
     }
     lines.join("\n")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sanitize_segment_rejects_traversal_and_empty() {
+        assert!(sanitize_segment("").is_err());
+        assert!(sanitize_segment("../evil").is_err());
+        assert!(sanitize_segment("a/b").is_err());
+        assert!(sanitize_segment("a\\b").is_err());
+        assert_eq!(sanitize_segment("haru_v2-test").unwrap(), "haru_v2-test");
+    }
+
+    #[test]
+    fn save_custom_motion_raw_validates_version_and_duration() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let bad_ver = json!({
+            "Version": 2,
+            "Meta": { "Duration": 1.0 },
+            "Curves": []
+        });
+        assert!(save_custom_motion_raw(tmp.path(), "haru", "clip", &bad_ver).is_err());
+
+        let too_long = json!({
+            "Version": 3,
+            "Meta": { "Duration": 45.0 },
+            "Curves": []
+        });
+        assert!(save_custom_motion_raw(tmp.path(), "haru", "clip", &too_long).is_err());
+
+        let ok_doc = json!({
+            "Version": 3,
+            "Meta": { "Duration": 2.0 },
+            "Curves": []
+        });
+        assert!(save_custom_motion_raw(tmp.path(), "haru", "clip", &ok_doc).is_ok());
+    }
+}

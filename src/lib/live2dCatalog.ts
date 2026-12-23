@@ -104,7 +104,7 @@ export interface Live2DController {
 }
 
 const PROP_REGEX =
-  /glass|megane|ear|cat|bunny|fox|halo|wing|hat|cap|hood|jacket|coat|sweater|apron|bag|phone|mic|headset|weapon|sword|heart|star|tear|cry|sweat|angrymark|vein|dark|shadow|gloom|mask|scarf|ribbon|clip|bow|blush|cheek|switch|toggle|show|hide|off|on/i;
+  /glass|megane|bunny|fox|halo|wing|hood|jacket|coat|sweater|apron|phone|headset|weapon|sword|heart|star|tear|cry|sweat|angrymark|vein|dark|shadow|gloom|mask|scarf|clip|blush|cheek|switch|toggle|show|hide|(?:^|[_-])(ear|cat|hat|cap|bag|mic|bow|off|on)(?:$|[_-])/i;
 
 const CORE_PARAM_IDS = new Set([
   "ParamAngleX",

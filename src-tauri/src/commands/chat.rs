@@ -1387,3 +1387,22 @@ pub fn chat_clear(state: State<Arc<AppState>>, character_id: String) -> Result<(
         .clear_history(&character_id, &user_id)
         .map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod live2d_tag_tests {
+    use super::clean_text;
+
+    #[test]
+    fn clean_text_strips_live2d_body_control_tags_and_motion_blocks() {
+        let raw = "Hey there! [gesture: wave] [motion: Idle:1] [toggle: ParamGlasses=on] [param: ParamCheek=0.9] [part: PartJacket=0] Glad you're here.\n<<<motion\n{\"name\":\"peek\",\"duration\":2.0,\"tracks\":[]}\n>>>";
+        let cleaned = clean_text(raw);
+        assert!(!cleaned.contains("[gesture:"));
+        assert!(!cleaned.contains("[motion:"));
+        assert!(!cleaned.contains("[toggle:"));
+        assert!(!cleaned.contains("[param:"));
+        assert!(!cleaned.contains("[part:"));
+        assert!(!cleaned.contains("<<<motion"));
+        assert!(cleaned.contains("Hey there!"));
+        assert!(cleaned.contains("Glad you're here."));
+    }
+}
