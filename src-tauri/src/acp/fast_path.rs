@@ -497,7 +497,81 @@ fn parse_single_fast_action(raw: &str) -> Option<FastAction> {
             _ => {}
         }
 
-        // 1b. Scroll (focuses target or topmost non-Asuna window and avoids Asuna + left sidebars)
+        // 1b. Scroll reels / scroll N reels / scroll down / scroll up
+        if lower == "next reel" || lower == "scroll reel" {
+            return Some(FastAction::PsCommand {
+                args: vec!["hotkey".into(), "-Keys".into(), "{DOWN}".into()],
+                reply: "Scrolled to the next reel.".into(),
+            });
+        }
+        if lower == "previous reel" || lower == "prev reel" {
+            return Some(FastAction::PsCommand {
+                args: vec!["hotkey".into(), "-Keys".into(), "{UP}".into()],
+                reply: "Went back to the previous reel.".into(),
+            });
+        }
+        if let Some(rest) = lower.strip_prefix("scroll ") {
+            if let Some(num_part) = rest.strip_suffix(" reels").or_else(|| rest.strip_suffix(" reel")) {
+                if let Ok(n) = num_part.trim().parse::<u32>() {
+                    let count = n.clamp(1, 20);
+                    return Some(FastAction::PsCommand {
+                        args: vec![
+                            "mouse".into(),
+                            "-Action".into(),
+                            "scroll".into(),
+                            "-Amount".into(),
+                            (-600 * count as i32).to_string(),
+                        ],
+                        reply: format!("Scrolled through {count} reels."),
+                    });
+                }
+            }
+        }
+        for prefix in ["volume ", "set volume ", "vol "] {
+            if let Some(rest) = lower.strip_prefix(prefix) {
+                let num_s = rest.trim().trim_end_matches('%');
+                if let Ok(level) = num_s.parse::<i32>() {
+                    let clamped = level.clamp(0, 100);
+                    return Some(FastAction::PsCommand {
+                        args: vec![
+                            "system".into(),
+                            "-Action".into(),
+                            "volume".into(),
+                            "-Amount".into(),
+                            clamped.to_string(),
+                        ],
+                        reply: format!("Set volume to {clamped}%."),
+                    });
+                }
+            }
+        }
+        match lower.as_str() {
+            "open instagram" | "open insta" => {
+                return Some(FastAction::PsCommand {
+                    args: vec!["open".into(), "-Target".into(), "https://www.instagram.com/".into()],
+                    reply: "Opened Instagram.".into(),
+                });
+            }
+            "open telegram web" => {
+                return Some(FastAction::PsCommand {
+                    args: vec!["open".into(), "-Target".into(), "https://web.telegram.org/k/".into()],
+                    reply: "Opened Telegram Web.".into(),
+                });
+            }
+            "open whatsapp web" => {
+                return Some(FastAction::PsCommand {
+                    args: vec!["open".into(), "-Target".into(), "https://web.whatsapp.com/".into()],
+                    reply: "Opened WhatsApp Web.".into(),
+                });
+            }
+            "sleep" | "sleep pc" | "put pc to sleep" => {
+                return Some(FastAction::PsCommand {
+                    args: vec!["power".into(), "-Action".into(), "sleep".into()],
+                    reply: "Putting your PC to sleep.".into(),
+                });
+            }
+            _ => {}
+        }
         if lower == "scroll" || lower == "scroll down" || lower == "scroll up" {
             let amount = if lower == "scroll up" { "600" } else { "-600" };
             let dir = if lower == "scroll up" { "up" } else { "down" };

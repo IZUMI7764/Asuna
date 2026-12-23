@@ -8,6 +8,10 @@ license = "MIT"
 name = "asuna_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "asuna-act"
+path = "src/bin/asuna_act.rs"
+
 [build-dependencies]
 tauri-build = { version = "2.6", features = [] }
 
