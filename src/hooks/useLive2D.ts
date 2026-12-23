@@ -442,7 +442,9 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
     if (parent) {
       const w = parent.clientWidth;
       const h = parent.clientHeight;
-      if (w > 0 && h > 0) {
+      const curW = app.renderer.width / app.renderer.resolution;
+      const curH = app.renderer.height / app.renderer.resolution;
+      if (w > 0 && h > 0 && (Math.abs(w - curW) > 0.5 || Math.abs(h - curH) > 0.5)) {
         app.renderer.resize(w, h);
       }
     }
@@ -474,8 +476,19 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
   useEffect(() => {
     const onResize = () => applyModelLayoutRef.current();
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
+    const host = hostRef.current;
+    let observer: ResizeObserver | undefined;
+    if (host && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => {
+        applyModelLayoutRef.current();
+      });
+      observer.observe(host);
+    }
+    return () => {
+      window.removeEventListener("resize", onResize);
+      observer?.disconnect();
+    };
+  }, [hostRef]);
 
   // ========================================
   // 1.3 UNIFIED 8-LAYER PIPELINE
