@@ -36,13 +36,15 @@ function isQuietHours(): boolean {
 
 function moodPlaybackParams(expression?: string): { rate: number; volume: number; leadPauseMs: number } {
   const lower = (expression || "neutral").toLowerCase();
+  const hour = new Date().getHours();
   const quiet = isQuietHours();
+  const lateNight = hour >= 0 && hour < 5 && !lower.includes("excited") && !lower.includes("angry");
   let rate = 1.0;
   let volume = quiet ? 0.55 : 1.0;
   let leadPauseMs = 0;
 
   if (lower.includes("excited") || lower.includes("happy")) {
-    rate = 1.04;
+    rate = 1.08;
   } else if (lower.includes("smirk") || lower.includes("teas")) {
     rate = 0.98;
     leadPauseMs = 90;
@@ -68,7 +70,13 @@ function moodPlaybackParams(expression?: string): { rate: number; volume: number
     leadPauseMs = 220;
   }
 
-  if (quiet) rate *= 0.96;
+  if (lateNight) {
+    rate *= 0.94;
+    volume = Math.min(volume, 0.82);
+    leadPauseMs += 80;
+  } else if (quiet) {
+    rate *= 0.96;
+  }
   return { rate, volume, leadPauseMs };
 }
 

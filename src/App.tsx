@@ -193,6 +193,9 @@ function App() {
   const [debugHudEnabled, setDebugHudEnabled] = useState(false);
   const [live2dCatalog, setLive2dCatalog] = useState<Live2DCatalog | null>(null);
   const [choreographyMode, setChoreographyMode] = useState<ChoreographyMode>("auto");
+  const [unlockedMove, setUnlockedMove] = useState<{ name: string; json: Motion3Json } | null>(null);
+  const pokeRef = useRef<{ zone: string; count: number; lastMs: number }>({ zone: "", count: 0, lastMs: 0 });
+  const stageStrokeRef = useRef<{ startX: number; startY: number; startMs: number; relY: number } | null>(null);
   const live2dCtrlRef = useRef<Live2DController | null>(null);
   const handleLive2DControllerReady = useCallback((ctrl: Live2DController | null) => {
     live2dCtrlRef.current = ctrl;
@@ -255,16 +258,35 @@ function App() {
       "asuna:custom-motion-created",
       (event) => {
         const ctrl = live2dCtrlRef.current;
-        if (!ctrl || !event.payload?.json) return;
+        if (!event.payload?.json) return;
         const { name, json } = event.payload;
-        ctrl.registerCustomMotion("Custom", name, json);
-        ctrl.playClip(motion3JsonToLive2DClip(name, json, "additive"), { loop: false, speed: 1 });
+        if (ctrl) {
+          ctrl.registerCustomMotion("Custom", name, json);
+          ctrl.playClip(motion3JsonToLive2DClip(name, json, "additive"), { loop: false, speed: 1 });
+        }
+        setUnlockedMove({ name, json });
       },
     );
+
+    // 5.5 Apply wardrobe outfit Live2D param/part overrides
+    const unlistenOutfit = listen<{
+      live2d_params?: Record<string, number>;
+      live2d_parts?: Record<string, number>;
+    }>("asuna:outfit-changed", (event) => {
+      const ctrl = live2dCtrlRef.current;
+      if (!ctrl || !event.payload) return;
+      for (const [id, val] of Object.entries(event.payload.live2d_params ?? {})) {
+        ctrl.setParameter(id, val, 260);
+      }
+      for (const [id, op] of Object.entries(event.payload.live2d_parts ?? {})) {
+        ctrl.setPartOpacity(id, op, 260);
+      }
+    });
 
     return () => {
       void unlistenCmd.then((fn) => fn());
       void unlistenCustom.then((fn) => fn());
+      void unlistenOutfit.then((fn) => fn());
     };
   }, []);
   const [patParticles, setPatParticles] = useState<Array<{ id: number; x: number; y: number; glyph: string }>>([]);
@@ -402,6 +424,15 @@ function App() {
   useEffect(() => {
     ambientAudioEngine.setDucked(speaking || listening);
   }, [speaking, listening]);
+
+  // 5.1 Barge-in micro-impulse when user triggers mic while Asuna is mid-sentence
+  const prevListeningRef = useRef(false);
+  useEffect(() => {
+    if (!prevListeningRef.current && listening && speaking) {
+      live2dCtrlRef.current?.triggerImpulse("jolt");
+    }
+    prevListeningRef.current = listening;
+  }, [listening, speaking]);
 
   useEffect(() => {
     const startAmbient = () => ambientAudioEngine.apply(loadAmbientSoundSettings());
@@ -906,15 +937,67 @@ function App() {
               }}
               onPointerDownCapture={(e) => {
                 stageTapRef.current = { x: e.clientX, y: e.clientY };
+                const rect = e.currentTarget.getBoundingClientRect();
+                const relY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+                stageStrokeRef.current = { startX: e.clientX, startY: e.clientY, startMs: Date.now(), relY };
               }}
               onPointerUpCapture={(e) => {
                 const start = stageTapRef.current;
+                const stroke = stageStrokeRef.current;
                 stageTapRef.current = null;
+                stageStrokeRef.current = null;
                 if (!start) return;
-                if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 6) return;
                 const rect = e.currentTarget.getBoundingClientRect();
+                const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+
+                // 5.1 Gentle horizontal headpat stroke (>= 400ms drag on head area)
+                if (stroke && stroke.relY < 0.3 && Date.now() - stroke.startMs >= 400 && dist > 20) {
+                  setActiveAction("idle");
+                  setCurrentExpression("blush");
+                  live2dCtrlRef.current?.playGesture("headpat_melt");
+                  showStageReaction("Mmh... that headpat feels really nice.", 4000);
+                  const baseId = Date.now();
+                  const px = e.clientX - rect.left;
+                  const py = e.clientY - rect.top;
+                  setPatParticles((prev) => [
+                    ...prev,
+                    { id: baseId, x: px - 16, y: py - 6, glyph: "💖" },
+                    { id: baseId + 1, x: px, y: py - 18, glyph: "💕" },
+                    { id: baseId + 2, x: px + 16, y: py - 6, glyph: "💖" },
+                  ]);
+                  window.setTimeout(() => {
+                    setPatParticles((prev) => prev.filter((p) => p.id < baseId));
+                  }, 650);
+                  return;
+                }
+
+                if (dist > 6) return;
                 const relY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
                 const reaction = getTouchReaction(relY);
+
+                // 5.1 Rapid 3+ poke detection on face or body within 2s
+                const now = Date.now();
+                const poke = pokeRef.current;
+                if (poke.zone === reaction.zone && now - poke.lastMs < 2000) {
+                  poke.count += 1;
+                } else {
+                  poke.zone = reaction.zone;
+                  poke.count = 1;
+                }
+                poke.lastMs = now;
+
+                if (poke.count >= 3 && (reaction.zone === "face" || reaction.zone === "body")) {
+                  poke.count = 0;
+                  setActiveAction("idle");
+                  setCurrentExpression(reaction.zone === "face" ? "embarrassed" : "angry");
+                  live2dCtrlRef.current?.playGesture(reaction.zone === "face" ? "pout" : "angry_huff");
+                  showStageReaction(
+                    reaction.zone === "face" ? "Hey, stop poking my cheek!" : "Stop poking me!",
+                    3500,
+                  );
+                  return;
+                }
+
                 setActiveAction("idle");
                 setCurrentExpression(reaction.expression);
                 showStageReaction(reaction.line, 4000);
@@ -936,6 +1019,19 @@ function App() {
               }}
             >
               {!addCharacterOpen ? avatarCanvas : null}
+              {/* 5.4 Subtle time-of-day lighting tint overlay */}
+              <div
+                className="pointer-events-none absolute inset-0 z-10 transition-colors duration-1000"
+                style={{
+                  background: (() => {
+                    const hr = new Date().getHours();
+                    if (hr >= 6 && hr < 10) return "rgba(255, 214, 153, 0.04)";
+                    if (hr >= 17 && hr < 21) return "rgba(255, 178, 102, 0.05)";
+                    if (hr >= 21 || hr < 6) return "rgba(70, 90, 160, 0.06)";
+                    return "transparent";
+                  })(),
+                }}
+              />
               {patParticles.map((p) => (
                 <span
                   key={p.id}
@@ -1223,6 +1319,41 @@ function App() {
       {debugHudEnabled && (
         <div className="pointer-events-none fixed right-4 top-4 z-40 rounded-full bg-surface-2/90 px-3 py-1 font-mono text-[10px] text-ink shadow-soft">
           expr: {currentExpression} · mode: {choreographyMode} · props: {live2dCatalog?.detectedProps.length ?? 0}
+        </div>
+      )}
+
+      {unlockedMove && (
+        <div className="fixed bottom-24 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full bg-surface-2 px-3.5 py-2 text-xs text-ink shadow-float">
+          <span>✨ New move unlocked: <strong>{unlockedMove.name}</strong></span>
+          <button
+            type="button"
+            onClick={() =>
+              live2dCtrlRef.current?.playClip(
+                motion3JsonToLive2DClip(unlockedMove.name, unlockedMove.json, "additive"),
+                { loop: false, speed: 1 },
+              )
+            }
+            className="rounded-full bg-accent-100 px-2 py-0.5 font-medium text-accent-700"
+          >
+            Preview
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setStudioOpen(true);
+              setUnlockedMove(null);
+            }}
+            className="rounded-full bg-well px-2 py-0.5 font-medium text-ink-2 hover:bg-well-2"
+          >
+            Studio
+          </button>
+          <button
+            type="button"
+            onClick={() => setUnlockedMove(null)}
+            className="text-ink-3 hover:text-ink"
+          >
+            ×
+          </button>
         </div>
       )}
 

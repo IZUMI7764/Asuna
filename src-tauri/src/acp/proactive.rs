@@ -149,14 +149,46 @@ pub fn start_proactive_monitor(app: AppHandle, data_dir: PathBuf) {
             let mut last_song_title = String::new();
             let mut song_repeat_count: u32 = 0;
             let mut last_song_comment_at: u64 = 0;
+            let mut last_watch_track = String::new();
 
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 if is_fullscreen_app_active()
                     || crate::acp::soul_engine::is_privacy_locked()
                     || crate::acp::heart_engine::is_shared_silence()
-                    || crate::acp::moments_engine::is_quiet_mode()
                 {
+                    continue;
+                }
+
+                // 5.3 Opt-in privacy-guarded Watch-Along reaction on track change
+                if crate::acp::moments_engine::is_quiet_mode() {
+                    let idle_now = get_idle_seconds();
+                    if idle_now < 5 * 60 {
+                        let sensitive = crate::acp::context_awareness::context_active_profile()
+                            .map(|p| {
+                                let t = p.title.to_lowercase();
+                                ["password", "bitwarden", "1password", "bank", "incognito", "private"]
+                                    .iter()
+                                    .any(|kw| t.contains(kw))
+                            })
+                            .unwrap_or(false);
+                        if !sensitive {
+                            if let Ok(np) = crate::acp::context_awareness::context_now_playing() {
+                                if np.active && !np.title.trim().is_empty() && np.title != last_watch_track {
+                                    last_watch_track = np.title.clone();
+                                    let _ = app.emit(
+                                        "asuna:body-reaction",
+                                        serde_json::json!({
+                                            "gesture": "happy_sway",
+                                            "expression": "happy",
+                                            "message": format!("Ooh, \"{}\" — love this one.", np.title),
+                                            "duration_ms": 4000,
+                                        }),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     continue;
                 }
 

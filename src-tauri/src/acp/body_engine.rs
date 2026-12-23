@@ -71,6 +71,10 @@ pub struct OutfitPreset {
     pub default_pose: String,
     pub accessory: String,
     pub best_hours: String,
+    #[serde(default)]
+    pub live2d_params: std::collections::HashMap<String, f32>,
+    #[serde(default)]
+    pub live2d_parts: std::collections::HashMap<String, f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,6 +109,8 @@ fn builtin_outfits() -> Vec<OutfitPreset> {
             default_pose: "relaxed_stand".into(),
             accessory: "hair_ribbon".into(),
             best_hours: "07:00-17:00".into(),
+            live2d_params: Default::default(),
+            live2d_parts: Default::default(),
         },
         OutfitPreset {
             id: "gamer_hoodie".into(),
@@ -114,6 +120,8 @@ fn builtin_outfits() -> Vec<OutfitPreset> {
             default_pose: "lean_in".into(),
             accessory: "headset".into(),
             best_hours: "17:00-22:00".into(),
+            live2d_params: Default::default(),
+            live2d_parts: Default::default(),
         },
         OutfitPreset {
             id: "cozy_night".into(),
@@ -123,6 +131,8 @@ fn builtin_outfits() -> Vec<OutfitPreset> {
             default_pose: "soft_sway".into(),
             accessory: "sleep_clip".into(),
             best_hours: "22:00-07:00".into(),
+            live2d_params: Default::default(),
+            live2d_parts: Default::default(),
         },
         OutfitPreset {
             id: "celebration".into(),
@@ -132,6 +142,8 @@ fn builtin_outfits() -> Vec<OutfitPreset> {
             default_pose: "victory_cheer".into(),
             accessory: "star_pin".into(),
             best_hours: "special".into(),
+            live2d_params: Default::default(),
+            live2d_parts: Default::default(),
         },
         OutfitPreset {
             id: "rainy_sweater".into(),
@@ -141,6 +153,8 @@ fn builtin_outfits() -> Vec<OutfitPreset> {
             default_pose: "thoughtful_tilt".into(),
             accessory: "beret".into(),
             best_hours: "focus".into(),
+            live2d_params: Default::default(),
+            live2d_parts: Default::default(),
         },
     ]
 }
@@ -258,6 +272,7 @@ pub fn body_get_wardrobe(state: State<'_, Arc<AppState>>) -> Result<serde_json::
 
 #[tauri::command]
 pub fn body_set_outfit(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     outfit_id: String,
     auto_outfit: bool,
@@ -266,7 +281,9 @@ pub fn body_set_outfit(
     s.current_outfit_id = outfit_id.trim().to_string();
     s.auto_outfit = auto_outfit;
     save_body(&state.data_dir, &s)?;
-    Ok(active_outfit(&state.data_dir))
+    let outfit = active_outfit(&state.data_dir);
+    let _ = app.emit("asuna:outfit-changed", &outfit);
+    Ok(outfit)
 }
 
 #[tauri::command]
