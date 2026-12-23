@@ -1,7 +1,84 @@
-//! Native Windows Graphics Capture (WGC) frame grabber for hardware-accelerated / DX12 / Vulkan windows.
-//! Saves a 32-bit BGRA BMP frame (`%TEMP%\asuna_wgc.bmp` by default) with zero extra image crate deps.
+//! Native fast screen/window capture:
+//! - Primary: GDI `BitBlt` / `PrintWindow` (2–8ms for standard desktop apps, zero disk I/O)
+//! - Fallback: Cached Windows Graphics Capture (WGC) for DX12 / Vulkan / GPU-accelerated windows
+//! Returns an in-memory BGRA `RawFrame` with optional region cropping.
 
 use serde_json::{json, Value};
+
+#[derive(Debug, Clone, Copy)]
+pub struct CropRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawFrame {
+    pub width: u32,
+    pub height: u32,
+    /// Absolute virtual-screen X coordinate of pixel (0, 0) in `data`.
+    pub origin_x: i32,
+    /// Absolute virtual-screen Y coordinate of pixel (0, 0) in `data`.
+    pub origin_y: i32,
+    pub method: &'static str,
+    /// Tightly packed BGRA8 pixels (`width * height * 4` bytes).
+    pub data: Vec<u8>,
+}
+
+/// Cheap sampled pixel-difference ratio (0.0 = identical, 1.0 = completely different).
+pub fn frame_diff_ratio(a: &RawFrame, b: &RawFrame) -> f64 {
+    if a.width == 0 || a.height == 0 || a.width != b.width || a.height != b.height {
+        return 1.0;
+    }
+    let total_pixels = (a.width as usize) * (a.height as usize);
+    let step = (total_pixels / 512).max(1);
+    let mut changed = 0usize;
+    let mut sampled = 0usize;
+    let mut i = 0usize;
+    while i < total_pixels {
+        let off = i * 4;
+        if off + 2 < a.data.len() && off + 2 < b.data.len() {
+            let db = (a.data[off] as i32 - b.data[off] as i32).abs();
+            let dg = (a.data[off + 1] as i32 - b.data[off + 1] as i32).abs();
+            let dr = (a.data[off + 2] as i32 - b.data[off + 2] as i32).abs();
+            if db + dg + dr > 24 {
+                changed += 1;
+            }
+            sampled += 1;
+        }
+        i += step;
+    }
+    if sampled == 0 {
+        0.0
+    } else {
+        changed as f64 / sampled as f64
+    }
+}
+
+#[cfg(windows)]
+fn is_frame_nearly_black(data: &[u8], width: u32, height: u32) -> bool {
+    let total_pixels = (width as usize) * (height as usize);
+    if total_pixels == 0 || data.len() < 4 {
+        return true;
+    }
+    let step = (total_pixels / 256).max(1);
+    let mut sum_luma = 0u64;
+    let mut sampled = 0u64;
+    let mut i = 0usize;
+    while i < total_pixels {
+        let off = i * 4;
+        if off + 2 < data.len() {
+            let b = data[off] as u64;
+            let g = data[off + 1] as u64;
+            let r = data[off + 2] as u64;
+            sum_luma += (r + g + b) / 3;
+            sampled += 1;
+        }
+        i += step;
+    }
+    sampled == 0 || (sum_luma / sampled) <= 2
+}
 
 #[cfg(windows)]
 fn write_bgra_bmp(path: &std::path::Path, width: u32, height: u32, row_pitch: usize, data: &[u8]) -> Result<(), String> {
@@ -9,19 +86,18 @@ fn write_bgra_bmp(path: &std::path::Path, width: u32, height: u32, row_pitch: us
     let file_size = 54 + pixel_bytes;
     let mut out = Vec::with_capacity(file_size);
 
-    // BMP file header (14 bytes)
     out.extend_from_slice(b"BM");
     out.extend_from_slice(&(file_size as u32).to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&54u32.to_le_bytes());
 
-    // DIB BITMAPINFOHEADER (40 bytes), negative height = top-down BGRA
+    // Negative height = top-down BGRA
     out.extend_from_slice(&40u32.to_le_bytes());
     out.extend_from_slice(&(width as i32).to_le_bytes());
     out.extend_from_slice(&(-(height as i32)).to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes()); // planes
-    out.extend_from_slice(&32u16.to_le_bytes()); // bpp
-    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
@@ -42,34 +118,184 @@ fn write_bgra_bmp(path: &std::path::Path, width: u32, height: u32, row_pitch: us
 }
 
 #[cfg(windows)]
-pub fn capture_window_wgc(hwnd_raw: isize, out_path: Option<&str>) -> Result<Value, String> {
-    use std::path::PathBuf;
-    use std::time::{Duration, Instant};
-    use windows::core::Interface;
-    use windows::Graphics::Capture::{
-        Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+fn clamp_crop(full_w: i32, full_h: i32, crop: Option<CropRect>) -> Result<(i32, i32, i32, i32), String> {
+    if full_w <= 0 || full_h <= 0 {
+        return Err("Capture target has zero dimensions".into());
+    }
+    match crop {
+        None => Ok((0, 0, full_w, full_h)),
+        Some(c) => {
+            let x = c.x.clamp(0, full_w - 1);
+            let y = c.y.clamp(0, full_h - 1);
+            let w = c.width.max(1).min(full_w - x);
+            let h = c.height.max(1).min(full_h - y);
+            Ok((x, y, w, h))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn capture_gdi_bgra(hwnd_raw: isize, crop: Option<CropRect>, use_print_window: bool) -> Result<RawFrame, String> {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+        SRCCOPY,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, GetWindowRect, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn PrintWindow(hwnd: isize, hdc_blt: isize, flags: u32) -> i32;
+    }
+
+    unsafe {
+        let (base_x, base_y, full_w, full_h) = if hwnd_raw != 0 {
+            let mut r = RECT::default();
+            if GetWindowRect(HWND(hwnd_raw as *mut core::ffi::c_void), &mut r).is_err() {
+                return Err("GetWindowRect failed".into());
+            }
+            (r.left, r.top, r.right - r.left, r.bottom - r.top)
+        } else {
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            (vx, vy, vw, vh)
+        };
+
+        let (cx, cy, w, h) = clamp_crop(full_w, full_h, crop)?;
+        let origin_x = base_x + cx;
+        let origin_y = base_y + cy;
+
+        let src_dc = GetDC(HWND(std::ptr::null_mut()));
+        if src_dc.0.is_null() {
+            return Err("GetDC(screen) failed".into());
+        }
+        let mem_dc = CreateCompatibleDC(src_dc);
+        if mem_dc.0.is_null() {
+            let _ = ReleaseDC(HWND(std::ptr::null_mut()), src_dc);
+            return Err("CreateCompatibleDC failed".into());
+        }
+
+        let (blit_w, blit_h) = if use_print_window && hwnd_raw != 0 {
+            (full_w, full_h)
+        } else {
+            (w, h)
+        };
+        let bmp = CreateCompatibleBitmap(src_dc, blit_w, blit_h);
+        if bmp.0.is_null() {
+            let _ = DeleteDC(mem_dc);
+            let _ = ReleaseDC(HWND(std::ptr::null_mut()), src_dc);
+            return Err("CreateCompatibleBitmap failed".into());
+        }
+        let old_obj = SelectObject(mem_dc, bmp);
+
+        let ok = if use_print_window && hwnd_raw != 0 {
+            PrintWindow(hwnd_raw, mem_dc.0 as isize, 2) != 0
+        } else {
+            BitBlt(mem_dc, 0, 0, w, h, src_dc, origin_x, origin_y, SRCCOPY).is_ok()
+        };
+
+        let mut bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: blit_w,
+                biHeight: -blit_h, // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            bmiColors: [Default::default()],
+        };
+
+        let mut raw_buf = vec![0u8; (blit_w as usize) * (blit_h as usize) * 4];
+        let lines = if ok {
+            GetDIBits(
+                mem_dc,
+                bmp,
+                0,
+                blit_h as u32,
+                Some(raw_buf.as_mut_ptr() as *mut core::ffi::c_void),
+                &mut bi,
+                DIB_RGB_COLORS,
+            )
+        } else {
+            0
+        };
+
+        let _ = SelectObject(mem_dc, old_obj);
+        let _ = DeleteObject(bmp);
+        let _ = DeleteDC(mem_dc);
+        let _ = ReleaseDC(HWND(std::ptr::null_mut()), src_dc);
+
+        if !ok || lines == 0 {
+            return Err(if use_print_window {
+                "PrintWindow failed".into()
+            } else {
+                "GDI BitBlt failed".into()
+            });
+        }
+
+        let data = if use_print_window && hwnd_raw != 0 && (cx != 0 || cy != 0 || w != full_w || h != full_h) {
+            let mut cropped = Vec::with_capacity((w as usize) * (h as usize) * 4);
+            let full_stride = (full_w as usize) * 4;
+            let row_bytes = (w as usize) * 4;
+            for row in 0..(h as usize) {
+                let start = ((cy as usize) + row) * full_stride + (cx as usize) * 4;
+                cropped.extend_from_slice(&raw_buf[start..start + row_bytes]);
+            }
+            cropped
+        } else {
+            raw_buf
+        };
+
+        Ok(RawFrame {
+            width: w as u32,
+            height: h as u32,
+            origin_x,
+            origin_y,
+            method: if use_print_window { "printwindow" } else { "gdi" },
+            data,
+        })
+    }
+}
+
+#[cfg(windows)]
+struct CachedD3d {
+    d3d_device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    d3d_ctx: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    winrt_device: windows::Graphics::DirectX::Direct3D11::IDirect3DDevice,
+}
+
+#[cfg(windows)]
+unsafe impl Send for CachedD3d {}
+
+#[cfg(windows)]
+fn d3d_cache() -> &'static std::sync::Mutex<Option<CachedD3d>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<CachedD3d>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+#[cfg(windows)]
+fn create_cached_d3d() -> Result<CachedD3d, String> {
+    use windows::core::Interface;
     use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
-    use windows::Graphics::DirectX::DirectXPixelFormat;
-    use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
-        D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
-        D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+        D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        D3D11_SDK_VERSION,
     };
     use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-    use windows::Win32::System::WinRT::Direct3D11::{
-        CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
-    };
-    use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-
-    if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
-        return Err("Windows Graphics Capture is not supported on this system".into());
-    }
-    if hwnd_raw == 0 {
-        return Err("Valid hwnd is required for capture-window".into());
-    }
+    use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
 
     unsafe {
         let mut d3d_device: Option<ID3D11Device> = None;
@@ -98,6 +324,37 @@ pub fn capture_window_wgc(hwnd_raw: isize, out_path: Option<&str>) -> Result<Val
             .cast()
             .map_err(|e| format!("cast IDirect3DDevice failed: {e}"))?;
 
+        Ok(CachedD3d {
+            d3d_device,
+            d3d_ctx,
+            winrt_device,
+        })
+    }
+}
+
+#[cfg(windows)]
+fn capture_wgc_bgra_with_device(
+    cached: &CachedD3d,
+    hwnd_raw: isize,
+    crop: Option<CropRect>,
+) -> Result<RawFrame, String> {
+    use std::time::{Duration, Instant};
+    use windows::core::Interface;
+    use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem};
+    use windows::Graphics::DirectX::DirectXPixelFormat;
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Direct3D11::{
+        ID3D11Texture2D, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+        D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+    };
+    use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
+    use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
+    unsafe {
+        let mut wr = RECT::default();
+        let _ = GetWindowRect(HWND(hwnd_raw as *mut core::ffi::c_void), &mut wr);
+
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
             .map_err(|e| format!("IGraphicsCaptureItemInterop factory failed: {e}"))?;
         let item: GraphicsCaptureItem = interop
@@ -109,7 +366,7 @@ pub fn capture_window_wgc(hwnd_raw: isize, out_path: Option<&str>) -> Result<Val
         }
 
         let frame_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-            &winrt_device,
+            &cached.winrt_device,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
             1,
             size,
@@ -123,7 +380,7 @@ pub fn capture_window_wgc(hwnd_raw: isize, out_path: Option<&str>) -> Result<Val
             .StartCapture()
             .map_err(|e| format!("StartCapture failed: {e}"))?;
 
-        let deadline = Instant::now() + Duration::from_millis(600);
+        let deadline = Instant::now() + Duration::from_millis(500);
         let frame = loop {
             if let Ok(f) = frame_pool.TryGetNextFrame() {
                 break Some(f);
@@ -131,7 +388,7 @@ pub fn capture_window_wgc(hwnd_raw: isize, out_path: Option<&str>) -> Result<Val
             if Instant::now() >= deadline {
                 break None;
             }
-            std::thread::sleep(Duration::from_millis(16));
+            std::thread::sleep(Duration::from_millis(4));
         };
 
         let result = if let Some(frame) = frame {
@@ -147,8 +404,8 @@ pub fn capture_window_wgc(hwnd_raw: isize, out_path: Option<&str>) -> Result<Val
 
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             tex.GetDesc(&mut desc);
-            let width = desc.Width;
-            let height = desc.Height;
+            let width = desc.Width as i32;
+            let height = desc.Height as i32;
             let mut staging_desc = desc;
             staging_desc.Usage = D3D11_USAGE_STAGING;
             staging_desc.BindFlags = 0;
@@ -156,44 +413,119 @@ pub fn capture_window_wgc(hwnd_raw: isize, out_path: Option<&str>) -> Result<Val
             staging_desc.MiscFlags = 0;
 
             let mut staging: Option<ID3D11Texture2D> = None;
-            d3d_device
+            cached
+                .d3d_device
                 .CreateTexture2D(&staging_desc, None, Some(&mut staging))
                 .map_err(|e| format!("CreateTexture2D staging failed: {e}"))?;
             let staging = staging.ok_or_else(|| "Staging texture was null".to_string())?;
-            d3d_ctx.CopyResource(&staging, &tex);
+            cached.d3d_ctx.CopyResource(&staging, &tex);
 
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            d3d_ctx
+            cached
+                .d3d_ctx
                 .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .map_err(|e| format!("Map staging texture failed: {e}"))?;
 
             let row_pitch = mapped.RowPitch as usize;
             let total_bytes = row_pitch * (height as usize);
             let bytes = std::slice::from_raw_parts(mapped.pData as *const u8, total_bytes);
-            let dest = out_path
-                .filter(|s| !s.trim().is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| std::env::temp_dir().join("asuna_wgc.bmp"));
-            let write_res = write_bgra_bmp(&dest, width, height, row_pitch, bytes);
-            d3d_ctx.Unmap(&staging, 0);
-            write_res?;
+            let (cx, cy, cw, ch) = clamp_crop(width, height, crop)?;
+            let mut data = Vec::with_capacity((cw as usize) * (ch as usize) * 4);
+            let row_bytes = (cw as usize) * 4;
+            for row in 0..(ch as usize) {
+                let start = ((cy as usize) + row) * row_pitch + (cx as usize) * 4;
+                let end = start + row_bytes;
+                if end <= bytes.len() {
+                    data.extend_from_slice(&bytes[start..end]);
+                } else {
+                    data.resize(data.len() + row_bytes, 0);
+                }
+            }
+            cached.d3d_ctx.Unmap(&staging, 0);
 
-            Ok(json!({
-                "path": dest.to_string_lossy(),
-                "width": width,
-                "height": height,
-                "hwnd": hwnd_raw,
-                "method": "wgc",
-                "status": "saved"
-            }))
+            Ok(RawFrame {
+                width: cw as u32,
+                height: ch as u32,
+                origin_x: wr.left + cx,
+                origin_y: wr.top + cy,
+                method: "wgc",
+                data,
+            })
         } else {
-            Err("Timed out waiting for WGC frame (600ms)".into())
+            Err("Timed out waiting for WGC frame (500ms)".into())
         };
 
         let _ = session.Close();
         let _ = frame_pool.Close();
         result
     }
+}
+
+#[cfg(windows)]
+pub fn capture_wgc_bgra(hwnd_raw: isize, crop: Option<CropRect>) -> Result<RawFrame, String> {
+    use windows::Graphics::Capture::GraphicsCaptureSession;
+    if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
+        return Err("Windows Graphics Capture is not supported on this system".into());
+    }
+    if hwnd_raw == 0 {
+        return Err("Valid hwnd is required for WGC capture".into());
+    }
+    let mut guard = d3d_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = Some(create_cached_d3d()?);
+    }
+    match capture_wgc_bgra_with_device(guard.as_ref().unwrap(), hwnd_raw, crop) {
+        Ok(frame) => Ok(frame),
+        Err(_first_err) => {
+            // Device-lost recovery: recreate D3D11 + WinRT device once and retry
+            *guard = Some(create_cached_d3d()?);
+            capture_wgc_bgra_with_device(guard.as_ref().unwrap(), hwnd_raw, crop)
+        }
+    }
+}
+
+/// Primary in-memory capture entry point:
+/// GDI `BitBlt` (2–8ms) -> `PrintWindow(PW_RENDERFULLCONTENT)` -> cached WGC fallback.
+#[cfg(windows)]
+pub fn capture_region_bgra(hwnd_raw: isize, crop: Option<CropRect>) -> Result<RawFrame, String> {
+    if let Ok(frame) = capture_gdi_bgra(hwnd_raw, crop, false) {
+        if !is_frame_nearly_black(&frame.data, frame.width, frame.height) {
+            return Ok(frame);
+        }
+    }
+    if hwnd_raw != 0 {
+        if let Ok(frame) = capture_gdi_bgra(hwnd_raw, crop, true) {
+            if !is_frame_nearly_black(&frame.data, frame.width, frame.height) {
+                return Ok(frame);
+            }
+        }
+        return capture_wgc_bgra(hwnd_raw, crop);
+    }
+    Err("Failed to capture screen region".into())
+}
+
+#[cfg(not(windows))]
+pub fn capture_region_bgra(_hwnd_raw: isize, _crop: Option<CropRect>) -> Result<RawFrame, String> {
+    Err("Screen capture is only supported on Windows".into())
+}
+
+#[cfg(windows)]
+pub fn capture_window_wgc(hwnd_raw: isize, out_path: Option<&str>) -> Result<Value, String> {
+    use std::path::PathBuf;
+    let frame = capture_wgc_bgra(hwnd_raw, None)?;
+    let dest = out_path
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("asuna_wgc.bmp"));
+    write_bgra_bmp(&dest, frame.width, frame.height, (frame.width as usize) * 4, &frame.data)?;
+    Ok(json!({
+        "path": dest.to_string_lossy(),
+        "width": frame.width,
+        "height": frame.height,
+        "hwnd": hwnd_raw,
+        "method": frame.method,
+        "status": "saved"
+    }))
 }
 
 #[cfg(not(windows))]

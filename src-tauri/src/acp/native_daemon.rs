@@ -1532,6 +1532,127 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         }
     }
 
+    // 3.3 Native WinRT OCR commands (in-memory GDI/PrintWindow/WGC -> OcrEngine, zero PowerShell)
+    if matches!(command.as_str(), "screen-read" | "ocr-find" | "ocr-click" | "wait-text") {
+        let ocr_mode = j["mode"].as_str().unwrap_or("ocr").to_lowercase();
+        if command != "screen-read" || ocr_mode == "ocr" {
+            let explicit_hwnd = j["hwnd"].as_i64().unwrap_or(0) as isize;
+            let hwnd = if explicit_hwnd != 0 {
+                explicit_hwnd
+            } else if !target.trim().is_empty() {
+                let needle = target.trim().to_lowercase();
+                #[cfg(windows)]
+                {
+                    native_list_windows()
+                        .as_array()
+                        .and_then(|arr| {
+                            arr.iter()
+                                .find(|w| window_matches_target(w, &needle))
+                                .and_then(|w| w["hwnd"].as_i64())
+                        })
+                        .unwrap_or(0) as isize
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = needle;
+                    0
+                }
+            } else {
+                0
+            };
+            let crop = crate::acp::native_ocr::parse_region_json(&j["region"]);
+            let limit = j["limit"].as_u64().unwrap_or(100) as usize;
+            let query = j["query"]
+                .as_str()
+                .or_else(|| j["text"].as_str())
+                .or_else(|| j["contains"].as_str())
+                .unwrap_or("");
+
+            if command == "screen-read" {
+                let contains = j["contains"].as_str();
+                if let Ok(v) = crate::acp::native_ocr::native_screen_read(hwnd, crop, limit, contains) {
+                    let out = stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64);
+                    append_audit_log(&command, action, target, true);
+                    return Ok(out);
+                }
+            } else if command == "ocr-find" {
+                if let Ok(v) = crate::acp::native_ocr::native_ocr_find(hwnd, query, crop) {
+                    let out = stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64);
+                    append_audit_log(&command, action, target, true);
+                    return Ok(out);
+                }
+            } else if command == "ocr-click" {
+                if !target.trim().is_empty() {
+                    #[cfg(windows)]
+                    let _ = ensure_foreground_native(target);
+                }
+                if let Ok(found) = crate::acp::native_ocr::native_ocr_find(hwnd, query, crop) {
+                    if let Some(best) = found["matches"].as_array().and_then(|a| a.first()) {
+                        let cx = best["x"].as_i64().unwrap_or(-1);
+                        let cy = best["y"].as_i64().unwrap_or(-1);
+                        let clicked_text = best["text"].as_str().unwrap_or("").to_string();
+                        if cx >= 0 && cy >= 0 {
+                            let patch_crop = crate::acp::wgc_capture::CropRect {
+                                x: (cx as i32 - 32).max(0),
+                                y: (cy as i32 - 32).max(0),
+                                width: 64,
+                                height: 64,
+                            };
+                            let before = crate::acp::wgc_capture::capture_region_bgra(0, Some(patch_crop)).ok();
+                            if native_mouse_action("click", cx, cy, 0, -1, -1, false).is_ok() {
+                                std::thread::sleep(std::time::Duration::from_millis(80));
+                                let after = crate::acp::wgc_capture::capture_region_bgra(0, Some(patch_crop)).ok();
+                                let diff = match (&before, &after) {
+                                    (Some(a), Some(b)) => crate::acp::wgc_capture::frame_diff_ratio(a, b),
+                                    _ => 0.0,
+                                };
+                                let verified = diff > 0.01;
+                                let out = stamp_response(
+                                    json!({
+                                        "engine": "native-rust",
+                                        "status": "clicked",
+                                        "clicked": clicked_text,
+                                        "x": cx,
+                                        "y": cy,
+                                        "pixelDiff": diff,
+                                        "verified": verified,
+                                    })
+                                    .to_string(),
+                                    "native-rust",
+                                    started.elapsed().as_millis() as u64,
+                                );
+                                append_audit_log(&command, action, target, true);
+                                return Ok(out);
+                            }
+                        }
+                    } else {
+                        let out = stamp_response(
+                            json!({
+                                "engine": "native-rust",
+                                "status": "not_found",
+                                "query": query,
+                                "count": 0,
+                                "matches": []
+                            })
+                            .to_string(),
+                            "native-rust",
+                            started.elapsed().as_millis() as u64,
+                        );
+                        append_audit_log(&command, action, target, false);
+                        return Ok(out);
+                    }
+                }
+            } else if command == "wait-text" {
+                let timeout_ms = j["timeoutMs"].as_u64().unwrap_or(5000);
+                if let Ok(v) = crate::acp::native_ocr::native_wait_text(hwnd, query, crop, timeout_ms) {
+                    let out = stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64);
+                    append_audit_log(&command, action, target, v["found"].as_bool().unwrap_or(false));
+                    return Ok(out);
+                }
+            }
+        }
+    }
+
     // 2.8 / 4.5b CDP-first DOM automation for DMs (send-dm, check-dm, react-dm)
     if command == "send-dm" {
         let query = j["query"].as_str().unwrap_or("");

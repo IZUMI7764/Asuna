@@ -21,6 +21,7 @@ pub mod mischief;
 mod models;
 pub mod moments_engine;
 pub mod native_daemon;
+pub mod native_ocr;
 pub mod presence_engine;
 pub mod proactive;
 pub(crate) mod run;
