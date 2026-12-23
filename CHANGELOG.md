@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.1] - 2026-12-23
+
+Native Windows daemon performance overhaul, one-click bundled installers, and Live2D/UI polish.
+
+### Highlights
+- **One-Click Bundled Installers**: Bundled `asuna-act.exe` and `asuna-bench.exe` under `bin/` on Windows (`tauri.windows.conf.json`), automatically added to `PATH` inside Asuna (`augmented_path_env()`), and added a `windows-latest` release build matrix (`nsis`, `msi`) to GitHub Actions.
+- **Native Rust Automation Daemon**: Migrated `mouse`, `hotkey`, `type`, `screen-read`, `ocr-find`, `ocr-click`, `wait-text`, `ui-find`, `ui-click`, `automate`, `skydive`, `open`, `media`, `file`, `search`, `capture-screen`, and Core Audio exact volume/mute into a dedicated STA worker thread with HTTP keep-alive, `TCP_NODELAY`, Per-Monitor DPI v2, and telemetry on `GET /status`.
+- **Fast Path, CDP & Reliability**: Expanded zero-LLM fast-path commands (`scroll N reels` via batched `{DOWN}`, `snap`, HTTP 409 confirmations), added cached CDP WebSocket sessions with per-tab locks (`cdp-url`, `cdp-navigate`, `cdp-scroll`, `cdp-read-dom`, `cdp-click`, `cdp-type`), optional WinRT PNG capture, and `send-dm` double-send prevention on uncertain verification.
+- **UIA & Benchmark Fixes**: Switched UIA cache scope from `TreeScope_Descendants` to `TreeScope_Element` with bounded `ControlViewWalker` BFS and diagnostics; added `hash-diff` (`<5ms`) and `ui-find` (`count > 0`, `<40ms`) regression checks to `asuna-bench`.
+- **Live2D & Companion Polish**: Fixed Live2D centering with `ResizeObserver`, wired `set_watch_along` toggle, gated the 900ms avatar-command fallback timer on `seenSentenceStart`, fixed `build.rs` Common-Controls test linking, and fixed all workspace unit tests (`cargo test --workspace`).
+
 ## [2.0.0] - 2026-12-22
 
 Major milestone release bringing Asuna to a full human-like Windows desktop companion with voice identity, deep memory, proactive presence, and hands-free system automation.
