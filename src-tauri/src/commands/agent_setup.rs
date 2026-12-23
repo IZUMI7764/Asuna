@@ -177,6 +177,7 @@ pub fn augmented_path_env() -> OsString {
                 if bundled_bin.is_dir() {
                     paths.push(bundled_bin);
                 }
+                paths.push(exe_dir.to_path_buf());
             }
         }
         if let Ok(local) = std::env::var("LOCALAPPDATA") {

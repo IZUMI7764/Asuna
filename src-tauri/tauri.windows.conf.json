@@ -1,8 +1,0 @@
-{
-  "bundle": {
-    "resources": {
-      "../target/release/asuna-act.exe": "bin/asuna-act.exe",
-      "../target/release/asuna-bench.exe": "bin/asuna-bench.exe"
-    }
-  }
-}

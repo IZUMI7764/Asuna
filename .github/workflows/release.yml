@@ -49,10 +49,6 @@ jobs:
         if: runner.os == 'Linux'
         run: bash scripts/appimage/seed-linuxdeploy-plugin.sh
 
-      - name: Build bundled Windows helper binaries
-        if: runner.os == 'Windows'
-        run: cargo build --release --manifest-path src-tauri/Cargo.toml --bin asuna-act --bin asuna-bench
-
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

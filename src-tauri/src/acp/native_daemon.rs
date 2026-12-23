@@ -1464,6 +1464,7 @@ fn run_native_ui_sync(j: &Value, started: std::time::Instant) -> Option<Result<S
             if let Err(e) = &fg_check {
                 return Some(Err(format!("strictTarget aborted mouse: {e}")));
             }
+            #[cfg(windows)]
             if !fg_check.as_ref().copied().unwrap_or(false) && ensure_foreground_native(target).is_err() {
                 return Some(Err(format!("strictTarget aborted mouse: foreground changed from '{target}'")));
             }
