@@ -251,13 +251,23 @@ fn json_payload_to_ps_args(j: &Value) -> Vec<String> {
         ("path", "-Path"),
         ("source", "-Source"),
         ("keys", "-Keys"),
-        ("text", "-Text"),
         ("service", "-Service"),
         ("mode", "-Mode"),
     ];
     for (k, flag) in string_fields {
         if let Some(v) = j[k].as_str().filter(|s| !s.is_empty()) {
             args.push(flag.into());
+            args.push(v.into());
+        }
+    }
+    // Encode multiline or non-ASCII (emoji) text as UTF-8 Base64 so powershell.exe -File never mangles or rejects it
+    if let Some(v) = j["text"].as_str().filter(|s| !s.is_empty()) {
+        if v.contains('\n') || v.contains('\r') || !v.is_ascii() {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(v.as_bytes());
+            args.push("-TextB64".into());
+            args.push(b64);
+        } else {
+            args.push("-Text".into());
             args.push(v.into());
         }
     }

@@ -17,6 +17,7 @@
     [string]$Source = "",
     [string]$Keys = "",
     [string]$Text = "",
+    [string]$TextB64 = "",
     [string]$StepsJson = "",
     [int]$X = -1,
     [int]$Y = -1,
@@ -446,6 +447,14 @@ public static class MeuxeWin32 {
     }
 }
 "@
+
+if (-not [string]::IsNullOrEmpty($TextB64)) {
+    try {
+        $Text = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($TextB64))
+    } catch {
+        throw "Invalid -TextB64 payload."
+    }
+}
 
 $cacheDir = Join-Path $env:LOCALAPPDATA "Asuna"
 $win32Dll = Join-Path $cacheDir "MeuxeWin32_v12.dll"
@@ -1495,6 +1504,7 @@ param(
     [string]$Source = "",
     [string]$Keys = "",
     [string]$Text = "",
+    [string]$TextB64 = "",
     [string]$StepsJson = "",
     [int]$X = -1,
     [int]$Y = -1,
