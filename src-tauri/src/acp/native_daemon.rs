@@ -1690,7 +1690,405 @@ fn run_native_ui_sync(j: &Value, started: std::time::Instant) -> Option<Result<S
         }
     }
 
+    if command == "automate" || command == "skydive" {
+        let workflow_res = run_workflow_sync(&command, j, target, started, &resolve_hwnd);
+        return Some(Ok(workflow_res.to_string()));
+    }
+
     None
+}
+
+fn ocr_snippet_for_hwnd(hwnd: isize, crop: Option<crate::acp::wgc_capture::CropRect>) -> Value {
+    match crate::acp::native_ocr::native_screen_read(hwnd, crop, 8, None) {
+        Ok(v) => v["elements"]
+            .as_array()
+            .map(|arr| {
+                let lines: Vec<Value> = arr
+                    .iter()
+                    .filter_map(|e| e["text"].as_str())
+                    .take(8)
+                    .map(|s| json!(s.chars().take(100).collect::<String>()))
+                    .collect();
+                Value::Array(lines)
+            })
+            .unwrap_or_else(|| json!([])),
+        Err(_) => json!([]),
+    }
+}
+
+fn run_workflow_sync(
+    command: &str,
+    j: &Value,
+    default_target: &str,
+    started: std::time::Instant,
+    resolve_hwnd: &dyn Fn(i64, &str) -> isize,
+) -> Value {
+    let is_skydive = command == "skydive";
+    let steps_vec: Vec<Value> = if let Some(arr) = j["steps"].as_array() {
+        arr.clone()
+    } else if let Some(raw) = j["stepsJson"].as_str() {
+        serde_json::from_str::<Vec<Value>>(raw).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if steps_vec.is_empty() {
+        return json!({
+            "engine": "native-rust",
+            "command": command,
+            "status": "failed",
+            "error": "No steps provided",
+            "failedStepIndex": 0,
+            "totalElapsedMs": started.elapsed().as_millis() as u64,
+            "elapsedMs": started.elapsed().as_millis() as u64,
+            "steps": []
+        });
+    }
+
+    let global_stop_on_error = j["stopOnError"].as_bool().unwrap_or(true);
+    let mut step_results: Vec<Value> = Vec::with_capacity(steps_vec.len());
+
+    for (idx, step) in steps_vec.iter().enumerate() {
+        // Emergency abort check before every single step
+        if let Some(reason) = emergency_abort_triggered() {
+            let total_ms = started.elapsed().as_millis() as u64;
+            return json!({
+                "engine": "native-rust",
+                "command": command,
+                "status": "aborted",
+                "reason": reason,
+                "failedStepIndex": idx,
+                "totalElapsedMs": total_ms,
+                "elapsedMs": total_ms,
+                "steps": step_results
+            });
+        }
+
+        let op = step["op"]
+            .as_str()
+            .or_else(|| step["command"].as_str())
+            .or_else(|| step["action"].as_str())
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        let step_target = step["target"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(default_target);
+        let hwnd = resolve_hwnd(step["hwnd"].as_i64().unwrap_or(0), step_target);
+        let crop = crate::acp::native_ocr::parse_region_json(&step["region"]);
+        let retries = step["retries"]
+            .as_u64()
+            .unwrap_or(if is_skydive { 1 } else { 0 })
+            .min(5) as u32;
+        let stop_on_error = step["stopOnError"].as_bool().unwrap_or(global_stop_on_error);
+        let step_start = std::time::Instant::now();
+
+        let mut last_err = String::new();
+        let mut ok_val: Option<Value> = None;
+        let mut attempts = 0u32;
+
+        for attempt in 0..=retries {
+            attempts = attempt + 1;
+            let res: Result<Value, String> = match op.as_str() {
+                "focus" => {
+                    #[cfg(windows)]
+                    {
+                        if step_target.trim().is_empty() {
+                            Err("target is required for focus".into())
+                        } else {
+                            native_window_action(step_target, "focus")
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    { Err("Unsupported platform".into()) }
+                }
+                "click" | "double-click" | "right-click" => {
+                    let x = step["x"].as_i64().unwrap_or(-1);
+                    let y = step["y"].as_i64().unwrap_or(-1);
+                    let verify_diff = step["verifyDiff"].as_bool().unwrap_or(true);
+                    #[cfg(windows)]
+                    if let Err(e) = ensure_foreground_native(step_target) {
+                        last_err = e;
+                        if attempt < retries {
+                            std::thread::sleep(std::time::Duration::from_millis(120));
+                            continue;
+                        }
+                        break;
+                    }
+                    let sig_before = if verify_diff {
+                        crate::acp::wgc_capture::hash_window_region(hwnd, None)
+                    } else {
+                        None
+                    };
+                    native_mouse_action(&op, x, y, 0, -1, -1, false).map(|mut v| {
+                        if let Some(before) = sig_before {
+                            std::thread::sleep(std::time::Duration::from_millis(60));
+                            if let Some(after) = crate::acp::wgc_capture::hash_window_region(hwnd, None) {
+                                let (changed, diff_pct) = before.diff(&after);
+                                v["changed"] = json!(changed);
+                                v["diffPct"] = json!(diff_pct);
+                            }
+                        }
+                        v
+                    })
+                }
+                "scroll" => {
+                    let x = step["x"].as_i64().unwrap_or(-1);
+                    let y = step["y"].as_i64().unwrap_or(-1);
+                    let amount = step["amount"].as_i64().unwrap_or(-480);
+                    let repeat = step["repeat"].as_u64().unwrap_or(1).clamp(1, 30) as u32;
+                    let delay_ms = step["delayMs"].as_u64().unwrap_or(if repeat > 1 { 140 } else { 0 });
+                    #[cfg(windows)]
+                    if !step_target.trim().is_empty() {
+                        let _ = ensure_foreground_native(step_target);
+                    }
+                    let sig_before = crate::acp::wgc_capture::hash_window_region(hwnd, None);
+                    let mut last_res = Ok(json!({ "action": "scroll" }));
+                    for r in 0..repeat {
+                        let cur_x = if r == 0 { x } else { -1 };
+                        let cur_y = if r == 0 { y } else { -1 };
+                        last_res = native_mouse_action("scroll", cur_x, cur_y, amount, -1, -1, false);
+                        if last_res.is_err() {
+                            break;
+                        }
+                        if r + 1 < repeat && delay_ms > 0 {
+                            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                        }
+                    }
+                    last_res.map(|mut v| {
+                        v["repeat"] = json!(repeat);
+                        if let Some(before) = sig_before {
+                            std::thread::sleep(std::time::Duration::from_millis(40));
+                            if let Some(after) = crate::acp::wgc_capture::hash_window_region(hwnd, None) {
+                                let (changed, diff_pct) = before.diff(&after);
+                                v["changed"] = json!(changed);
+                                v["diffPct"] = json!(diff_pct);
+                            }
+                        }
+                        v
+                    })
+                }
+                "hotkey" => {
+                    let keys = step["keys"].as_str().unwrap_or("");
+                    let repeat = step["repeat"].as_u64().unwrap_or(1) as u32;
+                    let delay_ms = step["delayMs"].as_u64().unwrap_or(if repeat > 1 { 180 } else { 0 });
+                    #[cfg(windows)]
+                    if !step_target.trim().is_empty() {
+                        let _ = ensure_foreground_native(step_target);
+                    }
+                    native_hotkey(keys, repeat, delay_ms)
+                }
+                "type" => {
+                    let text = step["text"].as_str().unwrap_or("");
+                    let press_enter = step["pressEnter"].as_bool().unwrap_or(false);
+                    let paste_mode = step["pasteMode"].as_bool().unwrap_or(false);
+                    let newline_mode = step["newlineMode"].as_str().unwrap_or("enter");
+                    #[cfg(windows)]
+                    if !step_target.trim().is_empty() {
+                        let _ = ensure_foreground_native(step_target);
+                    }
+                    native_type(text, press_enter, paste_mode, newline_mode)
+                }
+                "wait" => {
+                    let ms = step["ms"].as_u64().unwrap_or(200).min(15_000);
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    Ok(json!({ "waitedMs": ms }))
+                }
+                "wait-text" => {
+                    let query = step["query"]
+                        .as_str()
+                        .or_else(|| step["text"].as_str())
+                        .unwrap_or("");
+                    let timeout_ms = step["timeoutMs"].as_u64().unwrap_or(5000);
+                    match crate::acp::native_ocr::native_wait_text(hwnd, query, crop, timeout_ms) {
+                        Ok(v) if v["found"].as_bool() == Some(true) => Ok(v),
+                        Ok(_) => Err(format!("Timed out waiting for text '{query}'")),
+                        Err(e) => Err(e),
+                    }
+                }
+                "ocr-click" => {
+                    let query = step["query"]
+                        .as_str()
+                        .or_else(|| step["text"].as_str())
+                        .unwrap_or("");
+                    let timeout_ms = step["timeoutMs"].as_u64().unwrap_or(0);
+                    #[cfg(windows)]
+                    if !step_target.trim().is_empty() {
+                        let _ = ensure_foreground_native(step_target);
+                    }
+                    let find_res = if timeout_ms > 0 {
+                        crate::acp::native_ocr::native_wait_text(hwnd, query, crop, timeout_ms)
+                    } else {
+                        crate::acp::native_ocr::native_ocr_find(hwnd, query, crop)
+                    };
+                    match find_res {
+                        Ok(found) => {
+                            if let Some(best) = found["matches"].as_array().and_then(|a| a.first()) {
+                                let cx = best["x"].as_i64().unwrap_or(-1);
+                                let cy = best["y"].as_i64().unwrap_or(-1);
+                                let clicked = best["text"].as_str().unwrap_or("").to_string();
+                                let sig_before = crate::acp::wgc_capture::hash_window_region(hwnd, None);
+                                native_mouse_action("click", cx, cy, 0, -1, -1, false).map(|_| {
+                                    std::thread::sleep(std::time::Duration::from_millis(60));
+                                    let (changed, diff_pct) = match (sig_before, crate::acp::wgc_capture::hash_window_region(hwnd, None)) {
+                                        (Some(a), Some(b)) => a.diff(&b),
+                                        _ => (false, 0.0),
+                                    };
+                                    json!({
+                                        "clicked": clicked,
+                                        "x": cx,
+                                        "y": cy,
+                                        "changed": changed,
+                                        "diffPct": diff_pct
+                                    })
+                                })
+                            } else {
+                                Err(format!("OCR text '{query}' not found"))
+                            }
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                "ui-click" => {
+                    let query = step["query"]
+                        .as_str()
+                        .or_else(|| step["text"].as_str())
+                        .unwrap_or("");
+                    let timeout_ms = step["timeoutMs"].as_u64().unwrap_or(0);
+                    #[cfg(windows)]
+                    if !step_target.trim().is_empty() {
+                        let _ = ensure_foreground_native(step_target);
+                    }
+                    let uia_hit = crate::acp::native_uia::native_ui_find(hwnd, query, 20)
+                        .ok()
+                        .and_then(|v| v["matches"].as_array().and_then(|a| a.first()).cloned());
+                    let (hit_opt, method) = if uia_hit.is_some() {
+                        (uia_hit, "uia")
+                    } else {
+                        let ocr_res = if timeout_ms > 0 {
+                            crate::acp::native_ocr::native_wait_text(hwnd, query, crop, timeout_ms)
+                        } else {
+                            crate::acp::native_ocr::native_ocr_find(hwnd, query, crop)
+                        };
+                        let ocr_hit = ocr_res
+                            .ok()
+                            .and_then(|v| v["matches"].as_array().and_then(|a| a.first()).cloned());
+                        (ocr_hit, "ocr-fallback")
+                    };
+                    if let Some(best) = hit_opt {
+                        let cx = best["x"].as_i64().unwrap_or(-1);
+                        let cy = best["y"].as_i64().unwrap_or(-1);
+                        let clicked = best["name"]
+                            .as_str()
+                            .or_else(|| best["text"].as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let sig_before = crate::acp::wgc_capture::hash_window_region(hwnd, None);
+                        native_mouse_action("click", cx, cy, 0, -1, -1, false).map(|_| {
+                            std::thread::sleep(std::time::Duration::from_millis(60));
+                            let (changed, diff_pct) = match (sig_before, crate::acp::wgc_capture::hash_window_region(hwnd, None)) {
+                                (Some(a), Some(b)) => a.diff(&b),
+                                _ => (false, 0.0),
+                            };
+                            json!({
+                                "method": method,
+                                "clicked": clicked,
+                                "x": cx,
+                                "y": cy,
+                                "changed": changed,
+                                "diffPct": diff_pct
+                            })
+                        })
+                    } else {
+                        Err(format!("UI element '{query}' not found (UIA + OCR)"))
+                    }
+                }
+                "assert-text" => {
+                    let query = step["query"]
+                        .as_str()
+                        .or_else(|| step["text"].as_str())
+                        .unwrap_or("");
+                    match crate::acp::native_ocr::native_ocr_find(hwnd, query, crop) {
+                        Ok(v) if v["count"].as_u64().unwrap_or(0) > 0 => Ok(v),
+                        Ok(_) => Err(format!("Assertion failed: text '{query}' not visible")),
+                        Err(e) => Err(e),
+                    }
+                }
+                "screen-read" => {
+                    let mode = step["mode"].as_str().unwrap_or("ocr").to_lowercase();
+                    let limit = step["limit"].as_u64().unwrap_or(50) as usize;
+                    let contains = step["contains"].as_str();
+                    if mode == "uia" {
+                        crate::acp::native_uia::native_ui_find(hwnd, contains.unwrap_or(""), limit)
+                    } else {
+                        crate::acp::native_ocr::native_screen_read(hwnd, crop, limit, contains)
+                    }
+                }
+                other => Err(format!("Unsupported workflow op '{other}'")),
+            };
+
+            match res {
+                Ok(v) => {
+                    ok_val = Some(v);
+                    break;
+                }
+                Err(e) => {
+                    last_err = e;
+                    if attempt < retries {
+                        std::thread::sleep(std::time::Duration::from_millis(180));
+                    }
+                }
+            }
+        }
+
+        let step_ms = step_start.elapsed().as_millis() as u64;
+        if let Some(val) = ok_val {
+            step_results.push(json!({
+                "index": idx,
+                "op": op,
+                "ok": true,
+                "attempts": attempts,
+                "stepElapsedMs": step_ms,
+                "result": val
+            }));
+        } else {
+            step_results.push(json!({
+                "index": idx,
+                "op": op,
+                "ok": false,
+                "attempts": attempts,
+                "stepElapsedMs": step_ms,
+                "error": last_err
+            }));
+            if stop_on_error {
+                let snippet = ocr_snippet_for_hwnd(hwnd, crop);
+                let total_ms = started.elapsed().as_millis() as u64;
+                return json!({
+                    "engine": "native-rust",
+                    "command": command,
+                    "status": "failed",
+                    "failedStepIndex": idx,
+                    "error": last_err,
+                    "ocrSnippet": snippet,
+                    "totalElapsedMs": total_ms,
+                    "elapsedMs": total_ms,
+                    "steps": step_results
+                });
+            }
+        }
+    }
+
+    let total_ms = started.elapsed().as_millis() as u64;
+    let all_ok = step_results.iter().all(|s| s["ok"].as_bool() == Some(true));
+    json!({
+        "engine": "native-rust",
+        "command": command,
+        "status": if all_ok { "ok" } else { "partial" },
+        "count": step_results.len(),
+        "totalElapsedMs": total_ms,
+        "elapsedMs": total_ms,
+        "steps": step_results
+    })
 }
 
 fn spawn_ui_worker() -> mpsc::Sender<UiJob> {
@@ -1817,6 +2215,8 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
             | "wait-text"
             | "ui-find"
             | "ui-click"
+            | "automate"
+            | "skydive"
     );
     if is_native_ui_cmd {
         let (reply_tx, reply_rx) = oneshot::channel();
