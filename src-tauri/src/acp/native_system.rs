@@ -481,41 +481,118 @@ pub fn native_search_files(query: &str, root: Option<&str>, limit: usize) -> Res
     }))
 }
 
-/// 8.5 Fast native `capture-screen` using in-memory GDI BitBlt / PrintWindow / WGC -> BMP file (<20ms).
+#[cfg(windows)]
+fn encode_bgra_png(width: u32, height: u32, bgra: &[u8]) -> Result<Vec<u8>, String> {
+    use windows::Graphics::Imaging::{
+        BitmapAlphaMode, BitmapEncoder, BitmapPixelFormat, SoftwareBitmap,
+    };
+    use windows::Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream};
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let writer = DataWriter::new().map_err(|e| format!("DataWriter::new: {e}"))?;
+    writer.WriteBytes(bgra).map_err(|e| format!("WriteBytes: {e}"))?;
+    let buf = writer.DetachBuffer().map_err(|e| format!("DetachBuffer: {e}"))?;
+    let bmp = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
+        &buf,
+        BitmapPixelFormat::Bgra8,
+        width as i32,
+        height as i32,
+        BitmapAlphaMode::Ignore,
+    )
+    .map_err(|e| format!("CreateCopyWithAlphaFromBuffer: {e}"))?;
+
+    let stream = InMemoryRandomAccessStream::new()
+        .map_err(|e| format!("InMemoryRandomAccessStream::new: {e}"))?;
+    let enc_id = BitmapEncoder::PngEncoderId().map_err(|e| format!("PngEncoderId: {e}"))?;
+    let encoder = BitmapEncoder::CreateAsync(enc_id, &stream)
+        .map_err(|e| format!("BitmapEncoder::CreateAsync: {e}"))?
+        .get()
+        .map_err(|e| format!("BitmapEncoder::CreateAsync.get: {e}"))?;
+    encoder
+        .SetSoftwareBitmap(&bmp)
+        .map_err(|e| format!("SetSoftwareBitmap: {e}"))?;
+    encoder
+        .FlushAsync()
+        .map_err(|e| format!("FlushAsync: {e}"))?
+        .get()
+        .map_err(|e| format!("FlushAsync.get: {e}"))?;
+
+    let size = stream.Size().map_err(|e| format!("stream.Size: {e}"))? as usize;
+    stream.Seek(0).map_err(|e| format!("stream.Seek: {e}"))?;
+    let reader = DataReader::CreateDataReader(&stream)
+        .map_err(|e| format!("CreateDataReader: {e}"))?;
+    reader
+        .LoadAsync(size as u32)
+        .map_err(|e| format!("LoadAsync: {e}"))?
+        .get()
+        .map_err(|e| format!("LoadAsync.get: {e}"))?;
+    let mut out = vec![0u8; size];
+    reader
+        .ReadBytes(&mut out)
+        .map_err(|e| format!("ReadBytes: {e}"))?;
+    Ok(out)
+}
+
+/// 8.5 Fast native `capture-screen` using in-memory GDI BitBlt / PrintWindow / WGC.
+/// Defaults to BMP (~5–10ms); pass `format: "png"` (or a `.png` path) to encode via WinRT `BitmapEncoder`.
 #[cfg(windows)]
 pub fn native_capture_screen(
     hwnd: isize,
     crop: Option<CropRect>,
     out_path: Option<&str>,
+    format: Option<&str>,
 ) -> Result<Value, String> {
     let frame = capture_region_bgra(hwnd, crop)?;
+    let path_is_png = out_path
+        .map(|s| s.trim().to_lowercase().ends_with(".png"))
+        .unwrap_or(false);
+    let want_png = format
+        .map(|f| f.trim().eq_ignore_ascii_case("png"))
+        .unwrap_or(path_is_png);
+    let default_name = if want_png {
+        "asuna_screen.png"
+    } else {
+        "asuna_screen.bmp"
+    };
     let dest = out_path
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("asuna_screen.bmp"));
-    let pixel_bytes = (frame.width as usize) * (frame.height as usize) * 4;
-    let file_size = 54 + pixel_bytes;
-    let mut out = Vec::with_capacity(file_size);
-    out.extend_from_slice(b"BM");
-    out.extend_from_slice(&(file_size as u32).to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&54u32.to_le_bytes());
-    out.extend_from_slice(&40u32.to_le_bytes());
-    out.extend_from_slice(&(frame.width as i32).to_le_bytes());
-    out.extend_from_slice(&(-(frame.height as i32)).to_le_bytes()); // top-down
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&32u16.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&frame.data);
-    std::fs::write(&dest, out).map_err(|e| e.to_string())?;
+        .unwrap_or_else(|| std::env::temp_dir().join(default_name));
+
+    let bytes = if want_png {
+        encode_bgra_png(frame.width, frame.height, &frame.data)?
+    } else {
+        let pixel_bytes = (frame.width as usize) * (frame.height as usize) * 4;
+        let file_size = 54 + pixel_bytes;
+        let mut out = Vec::with_capacity(file_size);
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&(file_size as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&54u32.to_le_bytes());
+        out.extend_from_slice(&40u32.to_le_bytes());
+        out.extend_from_slice(&(frame.width as i32).to_le_bytes());
+        out.extend_from_slice(&(-(frame.height as i32)).to_le_bytes()); // top-down
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&frame.data);
+        out
+    };
+    let byte_len = bytes.len();
+    std::fs::write(&dest, bytes).map_err(|e| e.to_string())?;
     Ok(json!({
         "engine": "native-rust",
         "method": frame.method,
+        "format": if want_png { "png" } else { "bmp" },
+        "bytes": byte_len,
         "path": dest.to_string_lossy(),
         "width": frame.width,
         "height": frame.height,
@@ -528,6 +605,7 @@ pub fn native_capture_screen(
     _hwnd: isize,
     _crop: Option<CropRect>,
     _out_path: Option<&str>,
+    _format: Option<&str>,
 ) -> Result<Value, String> {
     Err("Unsupported platform".into())
 }

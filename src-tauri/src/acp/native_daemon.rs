@@ -2419,7 +2419,8 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         let explicit_hwnd = j["hwnd"].as_i64().unwrap_or(0) as isize;
         let crop = crate::acp::native_ocr::parse_region_json(&j["region"]);
         let out_path = j["path"].as_str();
-        if let Ok(v) = crate::acp::native_system::native_capture_screen(explicit_hwnd, crop, out_path) {
+        let format = j["format"].as_str();
+        if let Ok(v) = crate::acp::native_system::native_capture_screen(explicit_hwnd, crop, out_path, format) {
             let out = stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64);
             append_audit_log(&command, action, target, true);
             return Ok(out);

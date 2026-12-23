@@ -659,17 +659,31 @@ pub async fn try_cdp_send_dm(
   box.dispatchEvent(new KeyboardEvent('keyup', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
   await sleep(600);
   const verified = document.body.innerText.includes(msg);
-  return {{ ok: verified, method: 'cdp-dom', verified }};
+  const boxText = (box.value !== undefined ? box.value : box.innerText || '').trim();
+  const inputCleared = boxText.length === 0 || !boxText.includes(msg);
+  if (verified) {{
+    return {{ ok: true, method: 'cdp-dom', verified: true, enterFired: true, inputCleared }};
+  }}
+  return {{
+    ok: false,
+    uncertain: true,
+    enterFired: true,
+    inputCleared,
+    verified: false,
+    method: 'cdp-dom',
+    note: 'Enter was already sent; skipping retry to avoid duplicate message.'
+  }};
 }})()"#
     );
 
     let val = cdp_eval_on_tab(&ws_url, &js).await?;
-    if val["ok"].as_bool() == Some(true) {
+    if val["ok"].as_bool() == Some(true) || val["enterFired"].as_bool() == Some(true) {
+        // Return Ok even when uncertain so native_daemon NEVER falls back to PowerShell and double-sends.
         Ok(val)
     } else {
         Err(val["error"]
             .as_str()
-            .unwrap_or("CDP DOM send not verified")
+            .unwrap_or("CDP DOM send not verified before Enter")
             .to_string())
     }
 }
