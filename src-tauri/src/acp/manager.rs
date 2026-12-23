@@ -631,6 +631,11 @@ async fn run_connection_loop(
                                 );
                             }
 
+                            crate::commands::chat::extract_and_save_custom_motions(
+                                app,
+                                &state.data_dir,
+                                &accumulated,
+                            );
                             let cleaned_response =
                                 crate::commands::chat::clean_text_for_memory(&accumulated);
 

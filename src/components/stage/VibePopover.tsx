@@ -1,5 +1,9 @@
-import { useState } from "react";
-import type { OutfitPreset } from "../../api/tauri";
+import { useEffect, useState } from "react";
+import {
+  live2dGetOverrides,
+  live2dSaveOverrides,
+  type OutfitPreset,
+} from "../../api/tauri";
 import {
   AMBIENT_SOUND_OPTIONS,
   ambientAudioEngine,
@@ -46,6 +50,28 @@ export function VibePopover({
 }) {
   const [songStatus, setSongStatus] = useState<"idle" | "playing">("idle");
   const [sound, setSound] = useState(() => loadAmbientSoundSettings());
+  const [propStates, setPropStates] = useState<Record<string, boolean>>({});
+  const studioId = live2dCatalog?.modelName || live2dCatalog?.modelId || "";
+
+  useEffect(() => {
+    if (!live2dCatalog) return;
+    const initial: Record<string, boolean> = {};
+    for (const p of live2dCatalog.detectedProps) {
+      initial[p.id] = p.value > (p.min + p.max) * 0.5;
+    }
+    setPropStates(initial);
+    if (!studioId) return;
+    live2dGetOverrides(studioId)
+      .then((ov) => {
+        if (ov?.pinnedProps && typeof ov.pinnedProps === "object") {
+          setPropStates((prev) => ({
+            ...prev,
+            ...(ov.pinnedProps as Record<string, boolean>),
+          }));
+        }
+      })
+      .catch(() => {});
+  }, [live2dCatalog, studioId]);
 
   const pickSound = (id: AmbientSoundId) => {
     const next = { ...sound, id, muted: false };
@@ -205,16 +231,34 @@ export function VibePopover({
           </div>
           {live2dCatalog && live2dCatalog.detectedProps.length > 0 && (
             <div className="flex flex-wrap gap-1">
-              {live2dCatalog.detectedProps.slice(0, 6).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => live2dController.toggleProp(p.id, true, 180)}
-                  className="rounded-full bg-surface px-2 py-0.5 text-[10px] text-ink-3 hover:bg-accent-100 hover:text-accent-700"
-                >
-                  {p.id}
-                </button>
-              ))}
+              {live2dCatalog.detectedProps.slice(0, 6).map((p) => {
+                const active = Boolean(propStates[p.id]);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      const next = !active;
+                      live2dController.toggleProp(p.id, next, 180);
+                      const updated = { ...propStates, [p.id]: next };
+                      setPropStates(updated);
+                      if (studioId) {
+                        void live2dSaveOverrides(studioId, {
+                          pinnedProps: updated,
+                          choreographyMode,
+                        }).catch(() => {});
+                      }
+                    }}
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                      active
+                        ? "bg-accent-100 text-accent-700"
+                        : "bg-surface text-ink-3 hover:bg-accent-100 hover:text-accent-700"
+                    }`}
+                  >
+                    {p.id}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>

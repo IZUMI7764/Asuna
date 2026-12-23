@@ -123,71 +123,120 @@ fn extract_and_emit_avatar_commands(
         }
     }
 
-    // Handle optional <<<motion { ... } >>> creation block
-    if mode == "auto" && !active_model.is_empty() {
-        for cap in motion_block_re().captures_iter(raw_text) {
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&cap[1]) {
-                let name = json
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("custom_clip")
-                    .to_string();
-                let motion_doc = if json.get("Version").is_some() {
-                    json.clone()
-                } else {
-                    // Convert simplified { name, duration, tracks } into Cubism 4 motion3 JSON
-                    let duration = json.get("duration").and_then(|v| v.as_f64()).unwrap_or(1.5).clamp(0.1, 30.0);
-                    let mut curves = Vec::new();
-                    if let Some(tracks) = json.get("tracks").and_then(|v| v.as_array()) {
-                        for tr in tracks {
-                            let id = tr.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                            let target = tr.get("target").and_then(|v| v.as_str()).unwrap_or("Parameter");
-                            if id.is_empty() {
-                                continue;
-                            }
-                            let mut segs: Vec<f64> = Vec::new();
-                            if let Some(keys) = tr.get("keys").and_then(|v| v.as_array()) {
-                                for (idx, k) in keys.iter().enumerate() {
-                                    let t = k.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                                    let v = k.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                                    if idx == 0 {
-                                        segs.push(t);
-                                        segs.push(v);
+    // (<<<motion { ... } >>> is extracted on the FULL accumulated reply via extract_and_save_custom_motions)
+}
+
+/// Extract & save `<<<motion { ... } >>>` blocks from the FULL reply string,
+/// sorting keyframes by time and honoring `"linear"`, `"stepped"`, and `"smooth"` easing.
+pub(crate) fn extract_and_save_custom_motions(
+    app: &AppHandle,
+    data_dir: &std::path::Path,
+    raw_full_reply: &str,
+) {
+    let active_model = crate::commands::live2d_studio::get_active_model_id().unwrap_or_default();
+    if active_model.is_empty() {
+        return;
+    }
+    let mode = crate::commands::live2d_studio::get_choreography_mode(data_dir, &active_model);
+    if mode != "auto" {
+        return;
+    }
+
+    for cap in motion_block_re().captures_iter(raw_full_reply) {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&cap[1]) {
+            let name = json
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("custom_clip")
+                .to_string();
+            let motion_doc = if json.get("Version").is_some() {
+                json.clone()
+            } else {
+                let duration = json
+                    .get("duration")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1.5)
+                    .clamp(0.1, 30.0);
+                let mut curves = Vec::new();
+                if let Some(tracks) = json.get("tracks").and_then(|v| v.as_array()) {
+                    for tr in tracks {
+                        let id = tr.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                        let target = tr
+                            .get("target")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Parameter");
+                        if id.is_empty() {
+                            continue;
+                        }
+                        let mut segs: Vec<f64> = Vec::new();
+                        if let Some(keys_val) = tr.get("keys").and_then(|v| v.as_array()) {
+                            let mut sorted: Vec<&serde_json::Value> = keys_val.iter().collect();
+                            sorted.sort_by(|a, b| {
+                                let ta = a.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                let tb = b.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                ta.partial_cmp(&tb).unwrap_or(std::cmp::Ordering::Equal)
+                            });
+                            let mut prev_t = 0.0;
+                            let mut prev_v = 0.0;
+                            for (idx, k) in sorted.iter().enumerate() {
+                                let t = k.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                let v = k.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                if idx == 0 {
+                                    segs.push(t);
+                                    segs.push(v);
+                                } else {
+                                    let easing = k
+                                        .get("easing")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("smooth");
+                                    if easing == "linear" {
+                                        segs.extend([0.0, t, v]);
+                                    } else if easing == "stepped" {
+                                        segs.extend([2.0, t, v]);
                                     } else {
-                                        segs.push(0.0);
-                                        segs.push(t);
-                                        segs.push(v);
+                                        let dt = t - prev_t;
+                                        segs.extend([
+                                            1.0,
+                                            prev_t + dt / 3.0,
+                                            prev_v,
+                                            t - dt / 3.0,
+                                            v,
+                                            t,
+                                            v,
+                                        ]);
                                     }
                                 }
-                            }
-                            if segs.len() >= 2 {
-                                curves.push(serde_json::json!({
-                                    "Target": target,
-                                    "Id": id,
-                                    "Segments": segs,
-                                }));
+                                prev_t = t;
+                                prev_v = v;
                             }
                         }
+                        if segs.len() >= 2 {
+                            curves.push(serde_json::json!({
+                                "Target": target,
+                                "Id": id,
+                                "Segments": segs,
+                            }));
+                        }
                     }
-                    serde_json::json!({
-                        "Version": 3,
-                        "Meta": { "Duration": duration, "Fps": 30, "Loop": false, "FadeInTime": 0.15, "FadeOutTime": 0.2 },
-                        "Curves": curves,
-                    })
-                };
-                if crate::commands::live2d_studio::save_custom_motion_raw(
-                    data_dir,
-                    &active_model,
-                    &name,
-                    &motion_doc,
-                )
-                .is_ok()
-                {
-                    let _ = app.emit(
-                        "asuna:custom-motion-created",
-                        serde_json::json!({ "name": name, "json": motion_doc }),
-                    );
                 }
+                serde_json::json!({
+                    "Version": 3,
+                    "Meta": { "Duration": duration, "Fps": 30, "Loop": false, "FadeInTime": 0.15, "FadeOutTime": 0.2 },
+                    "Curves": curves,
+                })
+            };
+            if crate::commands::live2d_studio::save_custom_motion_raw(
+                data_dir,
+                &active_model,
+                &name,
+                &motion_doc,
+            )
+            .is_ok()
+            {
+                let _ = app.emit(
+                    "asuna:custom-motion-created",
+                    serde_json::json!({ "name": name, "json": motion_doc }),
+                );
             }
         }
     }
@@ -1075,6 +1124,7 @@ async fn run_mobile_llm_chat_stream(
         );
     }
 
+    extract_and_save_custom_motions(&app, &state.data_dir, &reply);
     let clean_reply = clean_text_for_memory(&reply);
     let _ = state.sessions.append_messages(
         &character_id,
