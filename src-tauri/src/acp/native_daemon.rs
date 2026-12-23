@@ -1741,6 +1741,41 @@ fn run_native_ui_sync(j: &Value, started: std::time::Instant) -> Option<Result<S
         }
     }
 
+    if command == "system" && action.eq_ignore_ascii_case("volume") {
+        let amount = j["amount"].as_i64().unwrap_or(-1);
+        let res = if amount >= 0 {
+            crate::acp::native_system::native_set_volume(amount.min(100) as u32)
+        } else {
+            crate::acp::native_system::native_get_volume()
+        };
+        if let Ok(v) = res {
+            return Some(Ok(stamp_response(
+                v.to_string(),
+                "native-rust",
+                started.elapsed().as_millis() as u64,
+            )));
+        }
+        return None;
+    }
+
+    if command == "media" {
+        let act = action.trim().to_lowercase();
+        if matches!(
+            act.as_str(),
+            "set-volume" | "volume" | "get-volume" | "volume-get" | "mute-on" | "mute-off" | "unmute"
+        ) {
+            let amount = j["amount"].as_i64().unwrap_or(50);
+            if let Ok(v) = crate::acp::native_system::native_media(&act, amount) {
+                return Some(Ok(stamp_response(
+                    v.to_string(),
+                    "native-rust",
+                    started.elapsed().as_millis() as u64,
+                )));
+            }
+            return None;
+        }
+    }
+
     if command == "automate" || command == "skydive" {
         let workflow_res = run_workflow_sync(&command, j, target, started, &resolve_hwnd);
         return Some(Ok(workflow_res.to_string()));
@@ -2274,6 +2309,8 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
             | "ui-click"
             | "automate"
             | "skydive"
+            | "system"
+            | "media"
     );
     if is_native_ui_cmd {
         let (reply_tx, reply_rx) = oneshot::channel();

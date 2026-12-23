@@ -112,10 +112,117 @@ fn send_vk_tap(vk: u16, times: u32) -> Result<(), String> {
     }
 }
 
+/// 8.2b Native Core Audio (`IAudioEndpointVolume`) exact volume & mute (~2ms).
+#[cfg(windows)]
+fn with_endpoint_volume<F, R>(f: F) -> Result<R, String>
+where
+    F: FnOnce(&windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume) -> Result<R, String>,
+{
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{
+        eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+    };
+    unsafe {
+        // Safe to call if already initialized on this thread (returns S_FALSE)
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .map_err(|e| format!("CoCreateInstance(MMDeviceEnumerator): {e}"))?;
+        let device = enumerator
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .map_err(|e| format!("GetDefaultAudioEndpoint: {e}"))?;
+        let vol: IAudioEndpointVolume = device
+            .Activate(CLSCTX_ALL, None)
+            .map_err(|e| format!("Activate(IAudioEndpointVolume): {e}"))?;
+        f(&vol)
+    }
+}
+
+#[cfg(windows)]
+pub fn native_get_volume() -> Result<Value, String> {
+    with_endpoint_volume(|vol| unsafe {
+        let level = vol
+            .GetMasterVolumeLevelScalar()
+            .map_err(|e| format!("GetMasterVolumeLevelScalar: {e}"))?;
+        let muted = vol
+            .GetMute()
+            .map(|b| b.as_bool())
+            .unwrap_or(false);
+        let pct = (level * 100.0).round().clamp(0.0, 100.0) as u32;
+        Ok(json!({
+            "engine": "native-rust",
+            "method": "core-audio",
+            "volume": pct,
+            "muted": muted,
+            "status": "ok"
+        }))
+    })
+}
+
+#[cfg(windows)]
+pub fn native_set_volume(percent: u32) -> Result<Value, String> {
+    let pct = percent.min(100);
+    let scalar = (pct as f32) / 100.0;
+    with_endpoint_volume(|vol| unsafe {
+        vol.SetMasterVolumeLevelScalar(scalar, std::ptr::null())
+            .map_err(|e| format!("SetMasterVolumeLevelScalar: {e}"))?;
+        let muted = vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+        Ok(json!({
+            "engine": "native-rust",
+            "method": "core-audio",
+            "volume": pct,
+            "muted": muted,
+            "status": "ok"
+        }))
+    })
+}
+
+#[cfg(windows)]
+pub fn native_set_mute(mute: bool) -> Result<Value, String> {
+    with_endpoint_volume(|vol| unsafe {
+        vol.SetMute(mute, std::ptr::null())
+            .map_err(|e| format!("SetMute: {e}"))?;
+        let level = vol.GetMasterVolumeLevelScalar().unwrap_or(0.0);
+        let pct = (level * 100.0).round().clamp(0.0, 100.0) as u32;
+        Ok(json!({
+            "engine": "native-rust",
+            "method": "core-audio",
+            "volume": pct,
+            "muted": mute,
+            "status": "ok"
+        }))
+    })
+}
+
+#[cfg(not(windows))]
+pub fn native_get_volume() -> Result<Value, String> {
+    Err("Unsupported platform".into())
+}
+
+#[cfg(not(windows))]
+pub fn native_set_volume(_percent: u32) -> Result<Value, String> {
+    Err("Unsupported platform".into())
+}
+
+#[cfg(not(windows))]
+pub fn native_set_mute(_mute: bool) -> Result<Value, String> {
+    Err("Unsupported platform".into())
+}
+
 /// 8.2 Native media & volume control via WinRT SMTC (fallback to media VK codes).
 #[cfg(windows)]
 pub fn native_media(action: &str, amount: i64) -> Result<Value, String> {
     let act = action.trim().to_lowercase();
+    match act.as_str() {
+        "get-volume" | "volume-get" => return native_get_volume(),
+        "set-volume" | "volume" => return native_set_volume(amount.clamp(0, 100) as u32),
+        "mute-on" => return native_set_mute(true),
+        "mute-off" | "unmute" => return native_set_mute(false),
+        _ => {}
+    }
     let smtc_try = |a: &str| -> Result<bool, String> {
         use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
         let mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
