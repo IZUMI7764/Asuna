@@ -140,29 +140,66 @@ Check "Concurrent GET /status responds under 500ms" {
 if ($IncludeGui) {
     Check "Notepad typing starting with H/F/E does not trigger Alt keytips" {
         $np = Start-Process notepad.exe -PassThru
+        $npTarget = "pid:$($np.Id)"
         try {
-            Start-Sleep -Milliseconds 600
+            Start-Sleep -Milliseconds 650
             $sample = "Hey Izumii! First, Every line works."
-            $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath type -Target "notepad" -Text $sample
+            $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath type -Target $npTarget -Text $sample
             Start-Sleep -Milliseconds 250
-            $readJson = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath screen-read -Target "notepad" -Limit 20
+            $readJson = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath screen-read -Target $npTarget -Limit 20
             if (-not ($readJson -match "Hey|Izumii")) { throw "Expected typed text in Notepad OCR output" }
         } finally {
+            # Clear text cleanly so Windows 11 Notepad doesn't retain unsaved tab state
+            try {
+                $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath hotkey -Target $npTarget -Keys "^a"
+                $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath hotkey -Target $npTarget -Keys "{BACKSPACE}"
+            } catch { }
             Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
         }
     }
     Check "Multiline + emoji clipboard round-trip preserves previous clipboard" {
-        Set-Clipboard -Value "ASUNA_CLIP_SENTINEL_123"
-        $np = Start-Process notepad.exe -PassThru
+        Add-Type -AssemblyName System.Windows.Forms
+        $origFormats = @{}
+        $hadOrig = $false
         try {
-            Start-Sleep -Milliseconds 600
+            $dataObj = [System.Windows.Forms.Clipboard]::GetDataObject()
+            if ($null -ne $dataObj) {
+                foreach ($fmt in $dataObj.GetFormats($false)) {
+                    try {
+                        $val = $dataObj.GetData($fmt, $false)
+                        if ($null -ne $val) { $origFormats[$fmt] = $val }
+                    } catch { }
+                }
+                if ($origFormats.Count -gt 0) { $hadOrig = $true }
+            }
+        } catch { }
+
+        $np = Start-Process notepad.exe -PassThru
+        $npTarget = "pid:$($np.Id)"
+        try {
+            Set-Clipboard -Value "ASUNA_CLIP_SENTINEL_123"
+            Start-Sleep -Milliseconds 650
             $multi = "Line one`nLine two 😀"
-            $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath type -Target "notepad" -Text $multi
+            $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath type -Target $npTarget -Text $multi
             Start-Sleep -Milliseconds 400
             $after = Get-Clipboard -Raw
             if ($after -notmatch "ASUNA_CLIP_SENTINEL_123") { throw "Clipboard was not restored (got: $after)" }
         } finally {
+            try {
+                $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath hotkey -Target $npTarget -Keys "^a"
+                $null = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath hotkey -Target $npTarget -Keys "{BACKSPACE}"
+            } catch { }
             Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
+            # Restore original pre-existing clipboard contents
+            if ($hadOrig) {
+                try {
+                    $restored = New-Object System.Windows.Forms.DataObject
+                    foreach ($k in $origFormats.Keys) {
+                        try { $restored.SetData($k, $false, $origFormats[$k]) } catch { }
+                    }
+                    [System.Windows.Forms.Clipboard]::SetDataObject($restored, $true)
+                } catch { }
+            }
         }
     }
 }
