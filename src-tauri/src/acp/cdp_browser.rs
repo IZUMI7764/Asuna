@@ -7,7 +7,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -21,8 +21,8 @@ struct CachedWs {
     next_id: u64,
 }
 
-fn ws_pool() -> &'static Mutex<HashMap<String, CachedWs>> {
-    static POOL: OnceLock<Mutex<HashMap<String, CachedWs>>> = OnceLock::new();
+fn ws_pool() -> &'static Mutex<HashMap<String, Arc<Mutex<CachedWs>>>> {
+    static POOL: OnceLock<Mutex<HashMap<String, Arc<Mutex<CachedWs>>>>> = OnceLock::new();
     POOL.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -216,68 +216,88 @@ async fn connect_ws(ws_url: &str) -> Result<TcpStream, String> {
     Ok(stream)
 }
 
-/// 7.1 Send any CDP command over a cached WebSocket session (auto-reconnects once on drop).
+/// 7.1 Send any CDP command over a cached WebSocket session (per-tab lock, auto-reconnects once on drop).
 pub async fn cdp_send_cmd(
     ws_url: &str,
     method: &str,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let mut pool = ws_pool().lock().await;
     for attempt in 0..2 {
-        if !pool.contains_key(ws_url) {
-            let stream = connect_ws(ws_url).await?;
-            pool.insert(ws_url.to_string(), CachedWs { stream, next_id: 1 });
-        }
-        let entry = pool.get_mut(ws_url).unwrap();
-        let req_id = entry.next_id;
-        entry.next_id = entry.next_id.wrapping_add(1).max(1);
-        let msg = serde_json::json!({
-            "id": req_id,
-            "method": method,
-            "params": params,
-        });
-        let frame = build_ws_client_frame(msg.to_string().as_bytes());
-        let io_res: Result<serde_json::Value, String> = async {
-            entry
-                .stream
-                .write_all(&frame)
-                .await
-                .map_err(|e| e.to_string())?;
-            for _ in 0..24 {
-                let (opcode, data) =
-                    tokio::time::timeout(Duration::from_secs(6), read_ws_frame(&mut entry.stream))
-                        .await
-                        .map_err(|_| "CDP command timeout".to_string())??;
-                if opcode == 0x09 {
-                    // Ping -> Pong heartbeat reply
-                    let pong = build_ws_frame(0x0A, &data);
-                    let _ = entry.stream.write_all(&pong).await;
-                    continue;
-                }
-                if opcode == 0x08 {
-                    return Err("CDP WebSocket closed".into());
-                }
-                if opcode == 0x01 {
-                    if let Ok(text) = String::from_utf8(data) {
-                        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) {
-                            if parsed["id"].as_u64() == Some(req_id) {
-                                if let Some(err) = parsed.get("error") {
-                                    return Err(err["message"].as_str().unwrap_or("CDP error").to_string());
+        // Grab or create the per-tab Arc<Mutex<CachedWs>>, releasing the global map lock immediately
+        let existing = {
+            let pool = ws_pool().lock().await;
+            pool.get(ws_url).cloned()
+        };
+        let ws_arc = match existing {
+            Some(arc) => arc,
+            None => {
+                let stream = connect_ws(ws_url).await?;
+                let created = Arc::new(Mutex::new(CachedWs { stream, next_id: 1 }));
+                let mut pool = ws_pool().lock().await;
+                pool.entry(ws_url.to_string())
+                    .or_insert_with(|| created.clone())
+                    .clone()
+            }
+        };
+
+        let io_res: Result<serde_json::Value, String> = {
+            let mut entry = ws_arc.lock().await;
+            let req_id = entry.next_id;
+            entry.next_id = entry.next_id.wrapping_add(1).max(1);
+            let msg = serde_json::json!({
+                "id": req_id,
+                "method": method,
+                "params": params,
+            });
+            let frame = build_ws_client_frame(msg.to_string().as_bytes());
+            async {
+                entry
+                    .stream
+                    .write_all(&frame)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                for _ in 0..24 {
+                    let (opcode, data) =
+                        tokio::time::timeout(Duration::from_secs(6), read_ws_frame(&mut entry.stream))
+                            .await
+                            .map_err(|_| "CDP command timeout".to_string())??;
+                    if opcode == 0x09 {
+                        // Ping -> Pong heartbeat reply
+                        let pong = build_ws_frame(0x0A, &data);
+                        let _ = entry.stream.write_all(&pong).await;
+                        continue;
+                    }
+                    if opcode == 0x08 {
+                        return Err("CDP WebSocket closed".into());
+                    }
+                    if opcode == 0x01 {
+                        if let Ok(text) = String::from_utf8(data) {
+                            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) {
+                                if parsed["id"].as_u64() == Some(req_id) {
+                                    if let Some(err) = parsed.get("error") {
+                                        return Err(err["message"].as_str().unwrap_or("CDP error").to_string());
+                                    }
+                                    return Ok(parsed["result"].clone());
                                 }
-                                return Ok(parsed["result"].clone());
                             }
                         }
                     }
                 }
+                Err("No matching CDP response received".into())
             }
-            Err("No matching CDP response received".into())
-        }
-        .await;
+            .await
+        };
 
         match io_res {
             Ok(v) => return Ok(v),
             Err(e) => {
-                pool.remove(ws_url);
+                let mut pool = ws_pool().lock().await;
+                if pool
+                    .get(ws_url)
+                    .is_some_and(|cur| Arc::ptr_eq(cur, &ws_arc))
+                {
+                    pool.remove(ws_url);
+                }
                 if attempt == 1 {
                     return Err(e);
                 }
