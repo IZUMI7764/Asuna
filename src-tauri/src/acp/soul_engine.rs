@@ -287,7 +287,7 @@ pub fn soul_save_snapshot(
     save_soul(&state.data_dir, &s)
 }
 
-/// 12.6 Daemon self-heal watchdog: verifies daemon responds, otherwise restarts it silently.
+/// 12.6 / 2.2b Daemon self-heal watchdog: verifies native Rust daemon responds, otherwise restarts it silently.
 #[tauri::command]
 pub async fn soul_ensure_daemon(state: State<'_, Arc<AppState>>) -> Result<bool, String> {
     #[cfg(not(windows))]
@@ -297,34 +297,14 @@ pub async fn soul_ensure_daemon(state: State<'_, Arc<AppState>>) -> Result<bool,
     }
     #[cfg(windows)]
     {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(2))
-            .build()
-            .map_err(|e| e.to_string())?;
-        if let Ok(resp) = client.get("http://127.0.0.1:47891/status").send().await {
-            if resp.status().is_success() {
+        if let Some(st) = crate::acp::daemon_client::get_daemon_status().await {
+            if st["version"].as_str() == Some(crate::acp::native_daemon::NATIVE_DAEMON_VERSION) {
                 return Ok(true);
             }
         }
-        let script = crate::acp::run::companion_home_dir(&state.data_dir)
-            .join("tools")
-            .join("win-control.ps1");
-        if script.exists() {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            let _ = std::process::Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    &script.to_string_lossy(),
-                    "-Daemon",
-                ])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn();
-            return Ok(true);
-        }
-        Ok(false)
+        let home = crate::acp::run::companion_home_dir(&state.data_dir);
+        let script = home.join("tools").join("win-control.ps1");
+        crate::acp::native_daemon::ensure_native_daemon_started(&home, &script);
+        Ok(true)
     }
 }

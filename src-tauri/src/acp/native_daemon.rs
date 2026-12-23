@@ -7,7 +7,8 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -580,17 +581,17 @@ async fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
     write_response(&mut stream, 404, "Not Found", r#"{"error":"Not found"}"#).await;
 }
 
-/// Start the native async Rust daemon on `127.0.0.1:47891` once per process.
-/// Shuts down any outdated PowerShell daemon listening on port 47891 first.
+/// 2.2b Start the native async Rust daemon on `127.0.0.1:47891`.
+/// Uses an AtomicBool guard so if binding fails or the daemon exits later, it can self-heal.
 pub fn ensure_native_daemon_started(companion_home: &Path, script_path: &Path) {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    if STARTED.get().is_some() {
+    static DAEMON_RUNNING: AtomicBool = AtomicBool::new(false);
+    if DAEMON_RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        DAEMON_RUNNING.store(false, Ordering::SeqCst);
         return;
     };
-    let _ = STARTED.set(());
     let home = companion_home.to_path_buf();
     let script = script_path.to_path_buf();
 
@@ -604,7 +605,10 @@ pub fn ensure_native_daemon_started(companion_home: &Path, script_path: &Path) {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 match TcpListener::bind(NATIVE_DAEMON_ADDR).await {
                     Ok(l) => l,
-                    Err(_) => return,
+                    Err(_) => {
+                        DAEMON_RUNNING.store(false, Ordering::SeqCst);
+                        return;
+                    }
                 }
             }
         };
@@ -633,5 +637,6 @@ pub fn ensure_native_daemon_started(companion_home: &Path, script_path: &Path) {
                 }
             }
         }
+        DAEMON_RUNNING.store(false, Ordering::SeqCst);
     });
 }

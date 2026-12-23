@@ -87,6 +87,19 @@ public static class MeuxeWin32 {
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
 
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmGetWindowAttribute(IntPtr hWnd, uint dwAttribute, out uint pvAttribute, uint cbAttribute);
+
+    public static bool IsWindowCloaked(IntPtr hWnd) {
+        try {
+            uint cloaked = 0;
+            if (DwmGetWindowAttribute(hWnd, 14, out cloaked, 4) == 0) {
+                return cloaked != 0;
+            }
+        } catch { }
+        return false;
+    }
+
     [DllImport("user32.dll")]
     public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
@@ -374,7 +387,7 @@ public static class MeuxeWin32 {
 "@
 
 $cacheDir = Join-Path $env:LOCALAPPDATA "Asuna"
-$win32Dll = Join-Path $cacheDir "MeuxeWin32_v9.dll"
+$win32Dll = Join-Path $cacheDir "MeuxeWin32_v10.dll"
 if (-not ("MeuxeWin32" -as [type])) {
     try {
         if (Test-Path $win32Dll -ErrorAction SilentlyContinue) {
@@ -412,9 +425,28 @@ if ($needsOcr) {
 $script:WindowHandleCache = @{}
 
 function Get-WindowProcesses {
+    # 2.6b Filter cloaked UWP / virtual-desktop windows using DWMWA_CLOAKED
     Get-Process | Where-Object {
-        $_.MainWindowHandle -ne [IntPtr]::Zero -and -not [string]::IsNullOrWhiteSpace($_.MainWindowTitle)
+        $_.MainWindowHandle -ne [IntPtr]::Zero -and
+        -not [string]::IsNullOrWhiteSpace($_.MainWindowTitle) -and
+        -not [MeuxeWin32]::IsWindowCloaked($_.MainWindowHandle)
     }
+}
+
+function Get-DefaultBrowserName {
+    # 2.8b Prefer an already-open Chromium browser before falling back to system default
+    foreach ($b in @("brave", "chrome", "msedge")) {
+        if (Get-Process -Name $b -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero }) {
+            return $b
+        }
+    }
+    try {
+        $progId = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice" -ErrorAction Stop).ProgId
+        if ($progId -match "Brave") { return "brave" }
+        if ($progId -match "Chrome") { return "chrome" }
+        if ($progId -match "MSEdge") { return "msedge" }
+    } catch { }
+    return "brave"
 }
 
 function Find-MatchingProcesses([string]$Pattern) {
@@ -422,15 +454,37 @@ function Find-MatchingProcesses([string]$Pattern) {
         throw "Target is required."
     }
     $needle = $Pattern.Trim()
+
+    # 2.6b Explicit pid:<id> or hwnd:<handle> disambiguation
+    if ($needle -match '^pid:(\d+)$') {
+        $p = Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue
+        if ($p -and $p.MainWindowHandle -ne [IntPtr]::Zero) { return @($p) }
+        throw "No open window found for $needle."
+    }
+    if ($needle -match '^hwnd:(\d+|0x[0-9a-fA-F]+)$') {
+        $hVal = if ($Matches[1].StartsWith("0x")) { [Convert]::ToInt64($Matches[1], 16) } else { [int64]$Matches[1] }
+        $hPtr = [IntPtr]$hVal
+        $ownerPid = [uint32]0
+        [void][MeuxeWin32]::GetWindowThreadProcessId($hPtr, [ref]$ownerPid)
+        if ($ownerPid -gt 0) {
+            $p = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue
+            if ($p) { return @($p) }
+        }
+        throw "No open window found for $needle."
+    }
+
     $cacheKey = $needle.ToLowerInvariant()
 
-    # Fast path: reuse validated cached window handle from this session
+    # Fast path: reuse validated cached window handle ONLY if title/process still matches $needle
     if ($script:WindowHandleCache.ContainsKey($cacheKey)) {
         $cached = $script:WindowHandleCache[$cacheKey]
-        if ($cached.hwnd -ne [IntPtr]::Zero -and [MeuxeWin32]::IsWindow($cached.hwnd) -and [MeuxeWin32]::IsWindowVisible($cached.hwnd)) {
+        if ($cached.hwnd -ne [IntPtr]::Zero -and [MeuxeWin32]::IsWindow($cached.hwnd) -and [MeuxeWin32]::IsWindowVisible($cached.hwnd) -and -not [MeuxeWin32]::IsWindowCloaked($cached.hwnd)) {
             $cachedProc = Get-Process -Id $cached.pid -ErrorAction SilentlyContinue
             if ($cachedProc -and $cachedProc.MainWindowHandle -ne [IntPtr]::Zero) {
-                return @($cachedProc)
+                $stillMatches = ($cachedProc.ProcessName -like "*$needle*") -or ($cachedProc.MainWindowTitle -like "*$needle*") -or ($cachedProc.Path -and $cachedProc.Path -like "*$needle*")
+                if ($stillMatches) {
+                    return @($cachedProc)
+                }
             }
         }
         $script:WindowHandleCache.Remove($cacheKey)
@@ -851,12 +905,15 @@ function Await-WinRT($AsyncOp, [Type]$ResultType) {
     return $task.Result
 }
 
-function Find-OcrElements([string]$WindowTarget, [string]$SearchQuery, [int]$MaxItems) {
+function Find-OcrElements([string]$WindowTarget, [string]$SearchQuery, [int]$MaxItems, [System.Diagnostics.Process]$AlreadyFocusedProc = $null) {
     $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
     $left = $vs.Left; $top = $vs.Top; $width = $vs.Width; $height = $vs.Height
-    if (-not [string]::IsNullOrWhiteSpace($WindowTarget)) {
+    $proc = $AlreadyFocusedProc
+    if ($null -eq $proc -and -not [string]::IsNullOrWhiteSpace($WindowTarget)) {
         $proc = Focus-TargetWindow $WindowTarget
         Start-Sleep -Milliseconds 150
+    }
+    if ($null -ne $proc) {
         $rect = New-Object MeuxeWin32+RECT
         if ([MeuxeWin32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)) {
             $rLeft = [Math]::Max($vs.Left, $rect.Left)
@@ -921,7 +978,9 @@ function Find-OcrElements([string]$WindowTarget, [string]$SearchQuery, [int]$Max
         $softwareBmp = Await-WinRT ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
         $ocrResult = Await-WinRT ($engine.RecognizeAsync($softwareBmp)) ([Windows.Media.Ocr.OcrResult])
     } finally {
+        # 2.4b Properly dispose WinRT decoder, softwareBitmap, and streams
         if ($null -ne $softwareBmp -and ($softwareBmp -is [IDisposable])) { $softwareBmp.Dispose() }
+        if ($null -ne $decoder -and ($decoder -is [IDisposable])) { $decoder.Dispose() }
         if ($null -ne $ras -and ($ras -is [IDisposable])) { $ras.Dispose() }
         $ms.Dispose()
     }
@@ -961,17 +1020,9 @@ function Find-OcrElements([string]$WindowTarget, [string]$SearchQuery, [int]$Max
         if ($maxX -le $minX -or $maxY -le $minY) { continue }
         $boxW = $maxX - $minX
         $boxH = $maxY - $minY
-        # For small UI items, target interactive text padding / left-top-left edge rather than raw geometric center
-        $clickOffsetX = if ($boxH -le 36 -or $boxW -le 120) {
-            $minX + [Math]::Min(16.0, $boxW * 0.30)
-        } else {
-            ($minX + $maxX) / 2.0
-        }
-        $clickOffsetY = if ($boxH -le 36 -or $boxW -le 120) {
-            $minY + ($boxH * 0.45)
-        } else {
-            ($minY + $maxY) / 2.0
-        }
+        # 2.4b Use geometric center so centered buttons/icons hit accurately
+        $clickOffsetX = ($minX + $maxX) / 2.0
+        $clickOffsetY = ($minY + $maxY) / 2.0
         $results += [PSCustomObject]@{
             name        = $text
             controlType = "OCR"
@@ -1601,7 +1652,7 @@ switch ($Command) {
             throw "Both -Query (recipient) and -Text (message) are required for send-dm."
         }
         $appTarget = if ([string]::IsNullOrWhiteSpace($Target)) { "instagram" } else { $Target.Trim().ToLowerInvariant() }
-        $browser = "brave"
+        $browser = Get-DefaultBrowserName
         $dmUrl = $null
         $nativeFound = $false
         if ($appTarget -notmatch 'insta') {
@@ -1656,6 +1707,8 @@ switch ($Command) {
             if ($needNav) {
                 [MeuxeWin32]::SendKeyVk(0x54, $true, $false, $false) # Ctrl+T
                 Start-Sleep -Milliseconds 140
+                [MeuxeWin32]::SendKeyVk(0x4C, $true, $false, $false) # Ctrl+L to confirm address bar focus
+                Start-Sleep -Milliseconds 60
                 [MeuxeWin32]::SendTextUnicode($dmUrl)
                 Start-Sleep -Milliseconds 50
                 [MeuxeWin32]::SendKeyVk(0x0D, $false, $false, $false) # Enter
@@ -1818,16 +1871,21 @@ switch ($Command) {
     "check-dm" {
         $appTarget = if ([string]::IsNullOrWhiteSpace($Target)) { "instagram" } else { $Target.Trim().ToLowerInvariant() }
         $winTarget = if ($appTarget -match 'insta|whatsapp|messenger|telegram') {
-            try { [void](Find-MatchingProcesses $appTarget); $Target.Trim() } catch { "brave" }
+            try { [void](Find-MatchingProcesses $appTarget); $Target.Trim() } catch { Get-DefaultBrowserName }
         } else { $Target.Trim() }
 
         $proc = (Find-MatchingProcesses $winTarget)[0]
+        # 2.8b Guard minimized windows (rect -32000) before computing capture rectangles
+        if ([MeuxeWin32]::IsIconic($proc.MainWindowHandle)) {
+            [void][MeuxeWin32]::ShowWindow($proc.MainWindowHandle, 9)
+            Start-Sleep -Milliseconds 180
+        }
         $rect = New-Object MeuxeWin32+RECT
         [void][MeuxeWin32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)
         $winW = $rect.Right - $rect.Left
         $winH = $rect.Bottom - $rect.Top
 
-        $ocr = @(Find-OcrElements $winTarget "" 60 | Sort-Object y, x)
+        $ocr = @(Find-OcrElements $winTarget "" 60 $proc | Sort-Object y, x)
         $chatLines = @($ocr | Where-Object {
             $_.x -gt ($rect.Left + $winW * 0.28) -and $_.y -gt ($rect.Top + 110) -and $_.y -lt ($rect.Bottom - 85)
         } | ForEach-Object { $_.name })
@@ -1846,21 +1904,23 @@ switch ($Command) {
     "screen-read" {
         $winTarget = $Target
         $winInfo = $null
+        $focusedProc = $null
         if (-not [string]::IsNullOrWhiteSpace($winTarget)) {
-            $proc = Focus-TargetWindow $winTarget
+            $focusedProc = Focus-TargetWindow $winTarget
             Start-Sleep -Milliseconds 150
             $rect = New-Object MeuxeWin32+RECT
-            [void][MeuxeWin32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)
+            [void][MeuxeWin32]::GetWindowRect($focusedProc.MainWindowHandle, [ref]$rect)
             $winInfo = [PSCustomObject]@{
-                process = $proc.ProcessName
-                title   = $proc.MainWindowTitle
+                process = $focusedProc.ProcessName
+                title   = $focusedProc.MainWindowTitle
                 left    = $rect.Left
                 top     = $rect.Top
                 width   = ($rect.Right - $rect.Left)
                 height  = ($rect.Bottom - $rect.Top)
             }
         }
-        $ocrItems = @(Find-OcrElements $winTarget $Query $Limit | Sort-Object y, x)
+        # 2.4b Reuse already-focused process to avoid double Focus-TargetWindow call
+        $ocrItems = @(Find-OcrElements $winTarget $Query $Limit $focusedProc | Sort-Object y, x)
         $uiItems = @(Find-UIElements $winTarget $Query ([Math]::Min($Limit, 30)) | Sort-Object y, x)
         [PSCustomObject]@{
             window      = $winInfo
@@ -1890,8 +1950,10 @@ switch ($Command) {
             $app = $matched[0]
             $cmdStr = if (-not [string]::IsNullOrWhiteSpace($app.quietUninstall)) { $app.quietUninstall } else { $app.uninstallString }
             if (-not [string]::IsNullOrWhiteSpace($cmdStr)) {
-                Start-Process "cmd.exe" -ArgumentList "/C $cmdStr" -WindowStyle Hidden
-                [PSCustomObject]@{ app = $app.name; method = "registry"; command = $cmdStr; status = "started" } | ConvertTo-Json -Depth 2
+                # 2.9b Run registry uninstaller visibly with bounded wait so interactive dialogs never hang hidden
+                $uninstProc = Start-Process "cmd.exe" -ArgumentList "/C $cmdStr" -PassThru
+                $finished = $uninstProc.WaitForExit(120000)
+                [PSCustomObject]@{ app = $app.name; method = "registry"; command = $cmdStr; timedOut = (-not $finished); status = $(if ($finished) { "completed" } else { "running_timeout" }) } | ConvertTo-Json -Depth 2
                 break
             }
         }
@@ -1914,17 +1976,35 @@ switch ($Command) {
             $op = [string]$step.op
             switch ($op.ToLowerInvariant()) {
                 "wait"       { $ms = if ($null -ne $step.ms) { [int]$step.ms } else { 300 }; Start-Sleep -Milliseconds $ms }
-                "open"       { Start-Process -FilePath ([string]$step.target) }
+                "open"       {
+                    $resApp = Resolve-AppExecutable ([string]$step.target)
+                    if ($resApp -and $resApp.target) {
+                        Start-Process -FilePath $resApp.target
+                    } else {
+                        Start-Process -FilePath ([string]$step.target)
+                    }
+                    Start-Sleep -Milliseconds 500
+                }
                 "focus"      { [void](Focus-TargetWindow ([string]$step.target)) }
                 "hover"      { [void](Invoke-MouseAction "hover" ([int]$step.x) ([int]$step.y) -1 -1 0) }
                 "move"       { [void](Invoke-MouseAction "move" ([int]$step.x) ([int]$step.y) -1 -1 0) }
                 "click"      {
+                    $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
+                    if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
                     $cx = if ($null -ne $step.x) { [int]$step.x } else { -1 }
                     $cy = if ($null -ne $step.y) { [int]$step.y } else { -1 }
                     [void](Invoke-MouseAction "click" $cx $cy -1 -1 0)
                 }
-                "double-click" { [void](Invoke-MouseAction "double-click" ([int]$step.x) ([int]$step.y) -1 -1 0) }
-                "right-click"  { [void](Invoke-MouseAction "right-click" ([int]$step.x) ([int]$step.y) -1 -1 0) }
+                "double-click" {
+                    $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
+                    if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
+                    [void](Invoke-MouseAction "double-click" ([int]$step.x) ([int]$step.y) -1 -1 0)
+                }
+                "right-click"  {
+                    $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
+                    if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
+                    [void](Invoke-MouseAction "right-click" ([int]$step.x) ([int]$step.y) -1 -1 0)
+                }
                 "scroll"     {
                     $sx = if ($null -ne $step.x) { [int]$step.x } else { -1 }
                     $sy = if ($null -ne $step.y) { [int]$step.y } else { -1 }
@@ -1932,14 +2012,10 @@ switch ($Command) {
                     [void](Invoke-MouseAction "scroll" $sx $sy -1 -1 $amt)
                 }
                 "ui-click"   {
+                    # 2.7b Route through verified click helper with retry & effect detection
                     $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
                     if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
-                    $items = @(Find-UIElements $stepTarget ([string]$step.query) 1)
-                    if ($items.Count -eq 0) {
-                        $items = @(Find-OcrElements $stepTarget ([string]$step.query) 1)
-                    }
-                    if ($items.Count -eq 0) { throw "automate ui-click: '$($step.query)' not found" }
-                    [void](Invoke-MouseAction "click" $items[0].x $items[0].y -1 -1 0)
+                    [void](Invoke-VerifiedClick $stepTarget ([string]$step.query) $false)
                 }
                 "type"       {
                     $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
@@ -1949,7 +2025,14 @@ switch ($Command) {
                 "hotkey"     {
                     $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
                     if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
-                    [System.Windows.Forms.SendKeys]::SendWait(([string]$step.keys))
+                    $kRaw = ([string]$step.keys)
+                    $useCtrl = $kRaw.Contains("^"); $useShift = $kRaw.Contains("+"); $useAlt = $kRaw.Contains("%")
+                    $keyChar = ($kRaw -replace '[\^\+%]', '').Trim()
+                    if ($keyChar.Length -eq 1) {
+                        [MeuxeWin32]::SendKeyVk([int][char]$keyChar.ToUpperInvariant(), $useCtrl, $useShift, $useAlt)
+                    } else {
+                        [System.Windows.Forms.SendKeys]::SendWait($kRaw)
+                    }
                 }
                 default      { throw "Unknown automate step op '$op'." }
             }
@@ -2063,9 +2146,13 @@ switch ($Command) {
         switch ($Action.ToLowerInvariant()) {
             "brightness" {
                 $level = [Math]::Max(0, [Math]::Min(100, $Amount))
-                $monitor = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop
-                Invoke-CimMethod -InputObject $monitor -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]1; Brightness = [byte]$level } | Out-Null
-                [PSCustomObject]@{ setting = "brightness"; level = $level; status = "ok" } | ConvertTo-Json -Depth 2
+                try {
+                    $monitor = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop
+                    Invoke-CimMethod -InputObject $monitor -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]1; Brightness = [byte]$level } | Out-Null
+                    [PSCustomObject]@{ setting = "brightness"; level = $level; method = "wmi"; status = "ok" } | ConvertTo-Json -Depth 2
+                } catch {
+                    throw "WMI brightness unavailable (external monitors require DDC/CI utility such as ControlMyMonitor/Twinkle Tray)."
+                }
             }
             "volume" {
                 if ($Amount -lt 0) {
@@ -2084,9 +2171,14 @@ switch ($Command) {
                 [PSCustomObject]@{ setting = "theme"; mode = $(if ($val -eq 1) { "light" } else { "dark" }); status = "ok" } | ConvertTo-Json -Depth 2
             }
             "wifi" {
+                # 2.9b Discover Wi-Fi adapter dynamically via Get-NetAdapter
                 $state = if ($Target -eq "off") { "disabled" } else { "enabled" }
-                netsh interface set interface name="Wi-Fi" admin=$state | Out-Null
-                [PSCustomObject]@{ setting = "wifi"; state = $state; status = "ok" } | ConvertTo-Json -Depth 2
+                $adapter = Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object {
+                    $_.InterfaceDescription -match 'Wi-?Fi|Wireless|802\.11|WLAN' -or $_.Name -match 'Wi-?Fi|Wireless|WLAN'
+                } | Select-Object -First 1
+                $ifName = if ($adapter) { $adapter.Name } else { "Wi-Fi" }
+                netsh interface set interface name="$ifName" admin=$state | Out-Null
+                [PSCustomObject]@{ setting = "wifi"; adapter = $ifName; state = $state; status = "ok" } | ConvertTo-Json -Depth 2
             }
             "wallpaper" {
                 if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path $Path)) {
@@ -2251,11 +2343,35 @@ switch ($Command) {
     "workspace" {
         $preset = if ([string]::IsNullOrWhiteSpace($Target)) { "dev" } else { $Target.Trim().ToLowerInvariant() }
         $launched = @()
+        # 2.9b Load custom workspace presets from %LOCALAPPDATA%\Asuna\workspaces.json if present
+        $wsConfigPath = Join-Path $env:LOCALAPPDATA "Asuna\workspaces.json"
+        $customPresets = $null
+        if (Test-Path $wsConfigPath) {
+            try { $customPresets = Get-Content $wsConfigPath -Raw | ConvertFrom-Json } catch { }
+        }
+        $defaultBrowser = Get-DefaultBrowserName
+        if ($customPresets -and $customPresets.PSObject.Properties[$preset]) {
+            $cfg = $customPresets.$preset
+            foreach ($a in @($cfg.apps)) {
+                try {
+                    [void](Focus-TargetWindow ([string]$a.name))
+                    if (-not [string]::IsNullOrWhiteSpace([string]$a.pos)) {
+                        [void](Invoke-WinControlCommand -Command "snap" -Target ([string]$a.name) -Position ([string]$a.pos))
+                    }
+                    $launched += [string]$a.name
+                } catch { $launched += "$([string]$a.name) (skipped)" }
+            }
+            if ($null -ne $cfg.volume) {
+                try { [void][MeuxeWin32]::SetMasterVolumePercent([int]$cfg.volume); $launched += "volume $($cfg.volume)%" } catch { }
+            }
+            [PSCustomObject]@{ workspace = $preset; source = "config"; items = $launched; status = "ready" } | ConvertTo-Json -Depth 3
+            break
+        }
         switch -Regex ($preset) {
             'dev|code|coding|work' {
                 $apps = @(
                     @{ name = "code"; pos = "left" },
-                    @{ name = "brave"; pos = "right" }
+                    @{ name = $defaultBrowser; pos = "right" }
                 )
                 foreach ($a in $apps) {
                     try {
@@ -2349,8 +2465,14 @@ switch ($Command) {
                         } catch { }
                     }
                     if (-not $hasJsonErr) {
-                        $stepOk = $true
-                        break
+                        # 2.7b Optional expect post-condition check (substring match on output)
+                        $expectStr = if ($null -ne $step.expect) { [string]$step.expect } else { "" }
+                        if (-not [string]::IsNullOrWhiteSpace($expectStr) -and -not $stepOut.Contains($expectStr)) {
+                            $stepErr = "Post-condition expect '$expectStr' not found in output."
+                        } else {
+                            $stepOk = $true
+                            break
+                        }
                     }
                 } catch {
                     $stepErr = $_.Exception.Message
@@ -2364,6 +2486,9 @@ switch ($Command) {
                 output  = $stepOut
                 error   = $stepErr
             }
+            # 2.7b stopOnError defaults to true so dependent steps don't cascade failures
+            $stopOnErr = if ($null -ne $step.stopOnError) { [bool]$step.stopOnError } else { $true }
+            if (-not $stepOk -and $stopOnErr) { break }
         }
         [PSCustomObject]@{
             mode    = "skydive"
