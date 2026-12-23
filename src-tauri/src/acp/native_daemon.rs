@@ -1061,6 +1061,260 @@ fn native_hotkey(_keys: &str, _repeat: u32, _delay_ms: u64) -> Result<Value, Str
     Err("Unsupported platform".into())
 }
 
+#[cfg(windows)]
+fn win32_get_clipboard_text() -> Option<String> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(hwnd: isize) -> i32;
+        fn CloseClipboard() -> i32;
+        fn GetClipboardData(format: u32) -> isize;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalLock(hmem: isize) -> *const u16;
+        fn GlobalUnlock(hmem: isize) -> i32;
+    }
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe {
+        if OpenClipboard(0) == 0 {
+            return None;
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT);
+        let result = if handle != 0 {
+            let ptr = GlobalLock(handle);
+            if !ptr.is_null() {
+                let mut len = 0usize;
+                while *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let s = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+                let _ = GlobalUnlock(handle);
+                Some(s)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let _ = CloseClipboard();
+        result
+    }
+}
+
+#[cfg(windows)]
+fn win32_set_clipboard_text(text: &str) -> Result<(), String> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(hwnd: isize) -> i32;
+        fn CloseClipboard() -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, hmem: isize) -> isize;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> isize;
+        fn GlobalLock(hmem: isize) -> *const u16;
+        fn GlobalUnlock(hmem: isize) -> i32;
+        fn GlobalFree(hmem: isize) -> isize;
+    }
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = utf16.len() * 2;
+    unsafe {
+        if OpenClipboard(0) == 0 {
+            return Err("OpenClipboard failed".into());
+        }
+        if EmptyClipboard() == 0 {
+            let _ = CloseClipboard();
+            return Err("EmptyClipboard failed".into());
+        }
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+        if hmem == 0 {
+            let _ = CloseClipboard();
+            return Err("GlobalAlloc failed".into());
+        }
+        let dst = GlobalLock(hmem) as *mut u16;
+        if dst.is_null() {
+            let _ = GlobalFree(hmem);
+            let _ = CloseClipboard();
+            return Err("GlobalLock failed".into());
+        }
+        std::ptr::copy_nonoverlapping(utf16.as_ptr(), dst, utf16.len());
+        let _ = GlobalUnlock(hmem);
+        let set_res = SetClipboardData(CF_UNICODETEXT, hmem);
+        let _ = CloseClipboard();
+        if set_res == 0 {
+            let _ = GlobalFree(hmem);
+            return Err("SetClipboardData failed".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn native_type(
+    text: &str,
+    press_enter: bool,
+    paste_mode: bool,
+    newline_mode: &str,
+) -> Result<Value, String> {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct KeybdInput {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+        _pad: [u8; 8], // match union size with MOUSEINPUT (28 bytes on x64)
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Input {
+        input_type: u32,
+        ki: KeybdInput,
+    }
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const KEYEVENTF_UNICODE: u32 = 0x0004;
+    const VK_RETURN: u16 = 0x0D;
+    const VK_SHIFT: u16 = 0x10;
+    const VK_CONTROL: u16 = 0x11;
+    const VK_V: u16 = 0x56;
+
+    let mk_vk = |vk: u16, up: bool| Input {
+        input_type: 1,
+        ki: KeybdInput {
+            w_vk: vk,
+            w_scan: 0,
+            dw_flags: if up { KEYEVENTF_KEYUP } else { 0 },
+            time: 0,
+            dw_extra_info: 0,
+            _pad: [0u8; 8],
+        },
+    };
+    let mk_uni = |unit: u16, up: bool| Input {
+        input_type: 1,
+        ki: KeybdInput {
+            w_vk: 0,
+            w_scan: unit,
+            dw_flags: if up {
+                KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+            } else {
+                KEYEVENTF_UNICODE
+            },
+            time: 0,
+            dw_extra_info: 0,
+            _pad: [0u8; 8],
+        },
+    };
+    let flush_batch = |batch: &mut Vec<Input>| -> Result<(), String> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let sent = unsafe {
+            win32_send_input(
+                batch.len() as u32,
+                batch.as_ptr() as *const std::ffi::c_void,
+                std::mem::size_of::<Input>() as i32,
+            )
+        };
+        let expected = batch.len() as u32;
+        batch.clear();
+        if sent != expected {
+            return Err("SendInput unicode event blocked or dropped (e.g. elevated window UIPI)".into());
+        }
+        Ok(())
+    };
+
+    let utf16_len = text.encode_utf16().count();
+    let use_clipboard = paste_mode || utf16_len > 300;
+    let use_shift_enter = newline_mode.eq_ignore_ascii_case("shift-enter");
+    let method = if use_clipboard { "clipboard" } else { "unicode" };
+
+    if !text.is_empty() {
+        if use_clipboard {
+            let prev = win32_get_clipboard_text();
+            win32_set_clipboard_text(text)?;
+            let mut batch = vec![
+                mk_vk(VK_CONTROL, false),
+                mk_vk(VK_V, false),
+                mk_vk(VK_V, true),
+                mk_vk(VK_CONTROL, true),
+            ];
+            let paste_res = flush_batch(&mut batch);
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            if let Some(old_text) = prev {
+                let _ = win32_set_clipboard_text(&old_text);
+            }
+            paste_res?;
+        } else {
+            let mut batch: Vec<Input> = Vec::with_capacity(64);
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let mut i = 0usize;
+            while i < units.len() {
+                let u = units[i];
+                if u == b'\r' as u16 {
+                    // Collapse CRLF into a single newline key
+                    if i + 1 < units.len() && units[i + 1] == b'\n' as u16 {
+                        i += 1;
+                    }
+                    if use_shift_enter {
+                        batch.push(mk_vk(VK_SHIFT, false));
+                        batch.push(mk_vk(VK_RETURN, false));
+                        batch.push(mk_vk(VK_RETURN, true));
+                        batch.push(mk_vk(VK_SHIFT, true));
+                    } else {
+                        batch.push(mk_vk(VK_RETURN, false));
+                        batch.push(mk_vk(VK_RETURN, true));
+                    }
+                } else if u == b'\n' as u16 {
+                    if use_shift_enter {
+                        batch.push(mk_vk(VK_SHIFT, false));
+                        batch.push(mk_vk(VK_RETURN, false));
+                        batch.push(mk_vk(VK_RETURN, true));
+                        batch.push(mk_vk(VK_SHIFT, true));
+                    } else {
+                        batch.push(mk_vk(VK_RETURN, false));
+                        batch.push(mk_vk(VK_RETURN, true));
+                    }
+                } else {
+                    batch.push(mk_uni(u, false));
+                    batch.push(mk_uni(u, true));
+                }
+                if batch.len() >= 60 && !matches!(u, 0xD800..=0xDBFF) {
+                    flush_batch(&mut batch)?;
+                }
+                i += 1;
+            }
+            flush_batch(&mut batch)?;
+        }
+    }
+
+    if press_enter {
+        let mut enter_batch = vec![mk_vk(VK_RETURN, false), mk_vk(VK_RETURN, true)];
+        flush_batch(&mut enter_batch)?;
+    }
+
+    Ok(json!({
+        "engine": "native-rust",
+        "method": method,
+        "typedLen": utf16_len,
+        "enter": press_enter,
+        "status": "typed"
+    }))
+}
+
+#[cfg(not(windows))]
+fn native_type(
+    _text: &str,
+    _press_enter: bool,
+    _paste_mode: bool,
+    _newline_mode: &str,
+) -> Result<Value, String> {
+    Err("Unsupported platform".into())
+}
+
 fn stamp_response(raw: String, default_engine: &str, elapsed_ms: u64) -> String {
     if let Ok(mut v) = serde_json::from_str::<Value>(&raw) {
         if let Some(obj) = v.as_object_mut() {
@@ -1255,6 +1509,23 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         if fg_ok {
             if let Ok(hk_res) = native_hotkey(keys, repeat, delay_ms) {
                 let out = stamp_response(hk_res.to_string(), "native-rust", started.elapsed().as_millis() as u64);
+                append_audit_log(&command, action, target, true);
+                return Ok(out);
+            }
+        }
+    }
+    if command == "type" {
+        let text = j["text"].as_str().unwrap_or("");
+        let press_enter = j["pressEnter"].as_bool().unwrap_or(false);
+        let paste_mode = j["pasteMode"].as_bool().unwrap_or(false);
+        let newline_mode = j["newlineMode"].as_str().unwrap_or("enter");
+        #[cfg(windows)]
+        let fg_ok = ensure_foreground_native(target).is_ok();
+        #[cfg(not(windows))]
+        let fg_ok = true;
+        if fg_ok {
+            if let Ok(t_res) = native_type(text, press_enter, paste_mode, newline_mode) {
+                let out = stamp_response(t_res.to_string(), "native-rust", started.elapsed().as_millis() as u64);
                 append_audit_log(&command, action, target, true);
                 return Ok(out);
             }
