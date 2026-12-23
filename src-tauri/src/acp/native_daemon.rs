@@ -1513,10 +1513,20 @@ fn run_native_ui_sync(j: &Value, started: std::time::Instant) -> Option<Result<S
             }
         }
         if fg_check.is_ok() {
-            let sig_before = crate::acp::wgc_capture::hash_window_region(0, None);
+            #[cfg(windows)]
+            let fg_hwnd = unsafe {
+                #[link(name = "user32")]
+                extern "system" {
+                    fn GetForegroundWindow() -> isize;
+                }
+                GetForegroundWindow()
+            };
+            #[cfg(not(windows))]
+            let fg_hwnd: isize = 0;
+            let sig_before = crate::acp::wgc_capture::hash_window_region(fg_hwnd, None);
             if let Ok(mut hk_res) = native_hotkey(keys, repeat, delay_ms) {
                 if let Some(before) = sig_before {
-                    if let Some(after) = crate::acp::wgc_capture::hash_window_region(0, None) {
+                    if let Some(after) = crate::acp::wgc_capture::hash_window_region(fg_hwnd, None) {
                         let (changed, diff_pct) = before.diff(&after);
                         hk_res["changed"] = json!(changed);
                         hk_res["diffPct"] = json!(diff_pct);
@@ -1548,11 +1558,21 @@ fn run_native_ui_sync(j: &Value, started: std::time::Instant) -> Option<Result<S
             }
         }
         if fg_check.is_ok() {
-            let sig_before = crate::acp::wgc_capture::hash_window_region(0, None);
+            #[cfg(windows)]
+            let fg_hwnd = unsafe {
+                #[link(name = "user32")]
+                extern "system" {
+                    fn GetForegroundWindow() -> isize;
+                }
+                GetForegroundWindow()
+            };
+            #[cfg(not(windows))]
+            let fg_hwnd: isize = 0;
+            let sig_before = crate::acp::wgc_capture::hash_window_region(fg_hwnd, None);
             if let Ok(mut t_res) = native_type(text, press_enter, paste_mode, newline_mode) {
                 if let Some(before) = sig_before {
                     std::thread::sleep(std::time::Duration::from_millis(50));
-                    if let Some(after) = crate::acp::wgc_capture::hash_window_region(0, None) {
+                    if let Some(after) = crate::acp::wgc_capture::hash_window_region(fg_hwnd, None) {
                         let (changed, diff_pct) = before.diff(&after);
                         t_res["changed"] = json!(changed);
                         t_res["diffPct"] = json!(diff_pct);
