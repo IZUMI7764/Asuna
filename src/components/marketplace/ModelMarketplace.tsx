@@ -182,7 +182,7 @@ function ListingCard({
             <Button
               variant="ghost"
               size="sm"
-              className="text-clay-600 hover:bg-clay-50 hover:text-clay-700"
+              className="text-clay-700 hover:bg-clay-50 hover:text-clay-700"
               loading={deleting}
               onClick={(event) => {
                 event.stopPropagation();

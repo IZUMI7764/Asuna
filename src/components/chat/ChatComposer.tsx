@@ -258,7 +258,7 @@ export function ChatComposer({
           onClick={showStop ? onStop : undefined}
           className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition ${
             showStop
-              ? "bg-clay-500 text-white hover:bg-clay-600"
+              ? "bg-clay-500 text-white hover:bg-clay-700"
               : "bg-ink text-white hover:bg-ink-2 disabled:opacity-30"
           }`}
         >

@@ -13,6 +13,7 @@ import { Button, ExpandIcon, IconButton, Pill } from "./ui";
 
 interface FreeroamPetProps {
   avatarComponent: ReactNode;
+  characterName?: string;
   listening: boolean;
   speaking: boolean;
   isStreaming: boolean;
@@ -24,6 +25,7 @@ interface FreeroamPetProps {
 
 export function FreeroamPet({
   avatarComponent,
+  characterName = "companion",
   listening,
   speaking,
   isStreaming,
@@ -250,7 +252,13 @@ export function FreeroamPet({
     >
       <div
         className="h-full w-full transition-transform duration-200"
-        style={{ transform: facing === "left" ? "scaleX(-1)" : "scaleX(1)" }}
+        style={{
+          transform: isWalking
+            ? facing === "left"
+              ? "rotate(-2deg)"
+              : "rotate(2deg)"
+            : "rotate(0deg)",
+        }}
       >
         <div
           className={`h-full w-full ${
@@ -277,7 +285,7 @@ export function FreeroamPet({
       {activeText && (
         <div
           data-pet-ui="true"
-          className="absolute bottom-14 left-2 right-2 z-20 rounded-card bg-surface-2/95 px-3 py-2 text-xs text-ink shadow-float backdrop-blur"
+          className="absolute bottom-14 left-2 right-2 z-20 rounded-card bg-surface-2/95 px-3 py-2 text-xs text-ink shadow-float"
         >
           <p className="leading-snug">{activeText}</p>
           {spottedItem && !caption && (
@@ -343,7 +351,7 @@ export function FreeroamPet({
               if (e.key === "Enter") submitChat();
               if (e.key === "Escape") setChatOpen(false);
             }}
-            placeholder="Ask Asuna..."
+            placeholder={`Ask ${characterName}...`}
             autoFocus
             className="min-w-0 flex-1 rounded-field bg-well px-2.5 py-1 text-xs text-ink outline-none"
           />
@@ -355,7 +363,7 @@ export function FreeroamPet({
 
       <div
         data-pet-ui="true"
-        className={`absolute bottom-2 left-1 right-1 z-20 flex items-center justify-center gap-0.5 rounded-full bg-surface-2/90 px-1.5 py-1 shadow-soft backdrop-blur transition-opacity ${
+        className={`absolute bottom-2 left-1 right-1 z-20 flex items-center justify-center gap-0.5 rounded-full bg-surface-2/90 px-1.5 py-1 shadow-soft transition-opacity ${
           hovered || chatOpen || actionsOpen ? "opacity-100" : "opacity-0 pointer-events-none"
         }`}
       >

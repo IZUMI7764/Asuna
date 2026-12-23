@@ -535,6 +535,7 @@ function App() {
     return (
       <FreeroamPet
         avatarComponent={avatarCanvas}
+        characterName={charName}
         listening={listening}
         speaking={speaking}
         isStreaming={isStreaming}
@@ -666,7 +667,7 @@ function App() {
             />
 
             <div className="pointer-events-auto absolute left-5 top-5 z-20 flex flex-col items-start gap-2">
-              <div className="flex items-center gap-2.5 rounded-full bg-surface-2/90 py-1.5 pl-1.5 pr-2.5 shadow-soft backdrop-blur">
+              <div className="flex items-center gap-2.5 rounded-full bg-surface-2/90 py-1.5 pl-1.5 pr-2.5 shadow-soft">
                 <div className="flex h-7 w-7 items-center justify-center rounded-full bg-accent-100 text-xs font-bold text-accent-700">
                   {charName.charAt(0).toUpperCase()}
                 </div>
@@ -690,7 +691,7 @@ function App() {
               </div>
 
               {actionsMenuOpen && (
-                <div className="flex flex-wrap gap-1.5 rounded-card bg-surface-2/95 p-2 shadow-float backdrop-blur">
+                <div className="flex flex-wrap gap-1.5 rounded-card bg-surface-2/95 p-2 shadow-float">
                   {COMPANION_ACTIONS.map((action) => (
                     <button
                       key={action.id}

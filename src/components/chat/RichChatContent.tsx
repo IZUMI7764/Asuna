@@ -4,20 +4,20 @@ import remarkGfm from "remark-gfm";
 import { mediaGenerateImage, mediaProxyUrl } from "../../api/tauri";
 
 const STICKER_MAP: Record<string, { emoji: string; label: string; bg: string }> = {
-  happy: { emoji: "😊", label: "Happy", bg: "from-amber-200/80 to-orange-200/70 text-amber-900" },
-  blush: { emoji: "😳", label: "Blush", bg: "from-pink-200/85 to-rose-200/75 text-rose-900" },
-  smirk: { emoji: "😏", label: "Hehe", bg: "from-violet-200/80 to-fuchsia-200/70 text-violet-900" },
-  wave: { emoji: "👋", label: "Hey!", bg: "from-sky-200/80 to-cyan-200/70 text-sky-900" },
-  sleepy: { emoji: "😴", label: "Sleepy", bg: "from-indigo-200/80 to-slate-200/70 text-indigo-900" },
-  love: { emoji: "💖", label: "Love", bg: "from-rose-200/90 to-pink-200/80 text-rose-900" },
-  hype: { emoji: "🔥", label: "Hype!", bg: "from-orange-200/85 to-amber-200/75 text-orange-900" },
-  bonk: { emoji: "🔨", label: "Bonk!", bg: "from-red-200/85 to-orange-200/75 text-red-900" },
-  pat: { emoji: "🫶", label: "Pat pat", bg: "from-emerald-200/80 to-teal-200/70 text-emerald-900" },
-  cry: { emoji: "😭", label: "Waa", bg: "from-blue-200/80 to-sky-200/70 text-blue-900" },
-  angry: { emoji: "😤", label: "Hmph!", bg: "from-red-200/85 to-rose-200/75 text-red-900" },
-  gg: { emoji: "🏆", label: "GG!", bg: "from-yellow-200/85 to-amber-200/75 text-yellow-900" },
-  tea: { emoji: "🍵", label: "Sip", bg: "from-lime-200/80 to-emerald-200/70 text-emerald-900" },
-  star: { emoji: "✨", label: "Sparkle", bg: "from-yellow-200/85 to-pink-200/70 text-amber-900" },
+  happy: { emoji: "😊", label: "Happy", bg: "bg-accent-100 text-accent-700" },
+  blush: { emoji: "😳", label: "Blush", bg: "bg-peach-100 text-peach-500" },
+  smirk: { emoji: "😏", label: "Hehe", bg: "bg-well-2 text-ink" },
+  wave: { emoji: "👋", label: "Hey!", bg: "bg-well-2 text-ink" },
+  sleepy: { emoji: "😴", label: "Sleepy", bg: "bg-well-2 text-ink" },
+  love: { emoji: "💖", label: "Love", bg: "bg-peach-100 text-peach-500" },
+  hype: { emoji: "🔥", label: "Hype!", bg: "bg-clay-100 text-clay-700" },
+  bonk: { emoji: "🔨", label: "Bonk!", bg: "bg-clay-100 text-clay-700" },
+  pat: { emoji: "🫶", label: "Pat pat", bg: "bg-sage-100 text-sage-700" },
+  cry: { emoji: "😭", label: "Waa", bg: "bg-well-2 text-ink" },
+  angry: { emoji: "😤", label: "Hmph!", bg: "bg-peach-100 text-peach-500" },
+  gg: { emoji: "🏆", label: "GG!", bg: "bg-accent-100 text-accent-700" },
+  tea: { emoji: "🍵", label: "Sip", bg: "bg-sage-100 text-sage-700" },
+  star: { emoji: "✨", label: "Sparkle", bg: "bg-accent-100 text-accent-700" },
 };
 
 const generatedImageCache = new Map<string, string>();
@@ -180,11 +180,11 @@ function StickerCard({ name }: { name: string }) {
   const s = STICKER_MAP[key] ?? {
     emoji: "✨",
     label: name,
-    bg: "from-pink-200/80 to-violet-200/70 text-ink",
+    bg: "bg-accent-100 text-accent-700",
   };
   return (
     <span
-      className={`my-1 inline-flex flex-col items-center justify-center rounded-2xl bg-gradient-to-br px-4 py-2 shadow-sm ${s.bg}`}
+      className={`my-1 inline-flex flex-col items-center justify-center rounded-2xl px-4 py-2 shadow-sm ${s.bg}`}
     >
       <span className="text-3xl leading-none">{s.emoji}</span>
       <span className="mt-1 text-[10px] font-semibold tracking-wide uppercase opacity-80">

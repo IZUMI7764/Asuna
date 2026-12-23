@@ -57,7 +57,7 @@ function ToggleRow({
         disabled={disabled}
         onClick={() => void onToggle(!checked)}
         className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-          checked ? "bg-accent-500" : "bg-surface-3"
+          checked ? "bg-accent-500" : "bg-well-2"
         } ${disabled ? "opacity-50" : ""}`}
       >
         <span
@@ -419,13 +419,13 @@ export function CompanionControlsSection() {
               <div className="flex flex-wrap gap-3 text-ink-2">
                 <span>
                   Quota:{" "}
-                  <strong className={usage.rate_limited ? "text-red-500" : "text-emerald-600"}>
+                  <strong className={usage.rate_limited ? "text-clay-700" : "text-sage-700"}>
                     {usage.rate_limited ? "Free limit reached" : "OK"}
                   </strong>
                 </span>
                 <span>
                   Daemon:{" "}
-                  <strong className={usage.daemon_online ? "text-emerald-600" : "text-amber-600"}>
+                  <strong className={usage.daemon_online ? "text-sage-700" : "text-honey-700"}>
                     {usage.daemon_online ? "Online" : "Offline"}
                   </strong>
                 </span>
@@ -450,7 +450,7 @@ export function CompanionControlsSection() {
                 </div>
               )}
               {usage.last_error && (
-                <p className="rounded-lg bg-surface-2 px-3 py-2 text-red-500">
+                <p className="rounded-lg bg-surface-2 px-3 py-2 text-clay-700">
                   Last error: {usage.last_error}
                 </p>
               )}
@@ -467,7 +467,7 @@ export function CompanionControlsSection() {
               <p className="text-sm font-medium text-ink">Chromium DOM Mode (port 9222)</p>
               <span
                 className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                  cdpActive ? "bg-emerald-500/15 text-emerald-500" : "bg-surface-2 text-ink-3"
+                  cdpActive ? "bg-sage-100 text-sage-700" : "bg-surface-2 text-ink-3"
                 }`}
               >
                 {cdpActive ? "Connected" : "Inactive"}

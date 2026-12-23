@@ -206,7 +206,7 @@ export function MiniWidget({
       {/* Spoken sentence subtitle */}
       {caption && !pendingTool && (
         <div className="pointer-events-none absolute bottom-[4.75rem] left-3 right-3 z-10">
-          <div className="rounded-card bg-surface-2/95 px-3.5 py-2.5 shadow-float backdrop-blur">
+          <div className="rounded-card bg-surface-2/95 px-3.5 py-2.5 shadow-float">
             {captionSpeaker && (
               <p className="mb-0.5 text-[11px] font-semibold text-ink-3">{captionSpeaker}</p>
             )}
@@ -221,7 +221,7 @@ export function MiniWidget({
           className="absolute bottom-[4.75rem] left-3 right-3 z-20"
           data-mini-interactive="true"
         >
-          <Surface tone="raised" elevation="float" className="bg-honey-50/95 px-3.5 py-3 backdrop-blur">
+          <Surface tone="raised" elevation="float" className="bg-honey-50/95 px-3.5 py-3">
             <div className="mb-2 flex items-center gap-2">
               <Pill tone="honey" dot pulse size="xs">
                 Needs approval
