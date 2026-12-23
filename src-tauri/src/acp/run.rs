@@ -60,7 +60,7 @@ pub fn render_agents_md(persona_context: &str) -> String {
     let platform_tools = if cfg!(windows) {
         "\n## Windows laptop control\n\
 You have full access to control the user's Windows laptop. IMPORTANT RULES:\n\
-1. **NATIVE FAST PATH (~1-20ms):** Use the warm native daemon at `http://127.0.0.1:47891/act` via `asuna-act '{\"command\":\"...\"}'` (or `asuna-act --stdio` for persistent keep-alive JSON lines). All native commands run on a dedicated STA thread with zero PowerShell startup and return `engine: \"native-rust\"` + `elapsedMs`.\n\
+1. **NATIVE FAST PATH (~1-20ms):** Use the warm native daemon at `http://127.0.0.1:47891/act` via `'{\"command\":\"...\"}' | asuna-act --stdio` (recommended on Windows PowerShell 5.1 so inner double quotes are never stripped; also supports `asuna-act --file req.json` and `asuna-act --status`). All native commands run on a dedicated STA thread with zero PowerShell startup and return `engine: \"native-rust\"` + `elapsedMs`.\n\
    - PowerShell fallback ONLY if the daemon returns an error: `powershell -NoProfile -ExecutionPolicy Bypass -File tools\\win-control.ps1 ...`. NEVER write inline `powershell -Command \"... $var ...\"`.\n\
 2. **BATCH FIRST:** Prefer **ONE** `automate` or `skydive` call over multiple LLM turns! Supported ops: `focus`, `click` (with pixel-hash `verifyDiff`), `scroll` (`repeat`/`delayMs`), `hotkey` (`repeat`/`delayMs`), `type` (`pasteMode`/`newlineMode`/`pressEnter`), `wait`, `wait-text`, `ocr-click`, `ui-click` (UIA first -> OCR fallback), `assert-text`, `screen-read`.\n\
    - Example: `{\"command\":\"automate\",\"steps\":[{\"op\":\"focus\",\"target\":\"brave\"},{\"op\":\"wait-text\",\"query\":\"Messages\",\"timeoutMs\":3000},{\"op\":\"ui-click\",\"query\":\"Search\"}]}`\n\

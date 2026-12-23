@@ -3,8 +3,10 @@
 //! (~1-2ms transport latency vs ~400-600ms cold PowerShell `Invoke-RestMethod`).
 //!
 //! Usage:
-//!   asuna-act '{"command":"idle-info"}'          # single JSON request
-//!   asuna-act --stdio                            # persistent newline-delimited JSON mode
+//!   '{"command":"idle-info"}' | asuna-act --stdio   # recommended on Windows PS 5.1
+//!   asuna-act --file request.json                   # zero shell escaping
+//!   asuna-act --status                              # GET /status telemetry in ~1ms
+//!   asuna-act '{"command":"idle-info"}'             # single JSON request (POSIX/bash)
 
 use std::io::{self, BufRead, Read, Write};
 use std::net::TcpStream;
@@ -32,7 +34,13 @@ fn connect_daemon() -> io::Result<TcpStream> {
     Ok(stream)
 }
 
-fn send_act(stream_opt: &mut Option<TcpStream>, token: &str, body: &str) -> Result<String, String> {
+fn send_http(
+    stream_opt: &mut Option<TcpStream>,
+    method: &str,
+    path: &str,
+    token: &str,
+    body: &str,
+) -> Result<String, String> {
     for attempt in 0..2 {
         if stream_opt.is_none() {
             *stream_opt = Some(
@@ -40,10 +48,16 @@ fn send_act(stream_opt: &mut Option<TcpStream>, token: &str, body: &str) -> Resu
             );
         }
         let stream = stream_opt.as_mut().unwrap();
-        let req = format!(
-            "POST /act HTTP/1.1\r\nHost: {DAEMON_ADDR}\r\nContent-Type: application/json\r\nX-Asuna-Token: {token}\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
-            body.len()
-        );
+        let req = if method == "GET" {
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: {DAEMON_ADDR}\r\nConnection: keep-alive\r\n\r\n"
+            )
+        } else {
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: {DAEMON_ADDR}\r\nContent-Type: application/json\r\nX-Asuna-Token: {token}\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                body.len()
+            )
+        };
         let io_res: io::Result<String> = (|| {
             stream.write_all(req.as_bytes())?;
             let mut buf = Vec::with_capacity(4096);
@@ -92,10 +106,47 @@ fn send_act(stream_opt: &mut Option<TcpStream>, token: &str, body: &str) -> Resu
     Err("Failed to communicate with daemon".into())
 }
 
+fn send_act(stream_opt: &mut Option<TcpStream>, token: &str, body: &str) -> Result<String, String> {
+    send_http(stream_opt, "POST", "/act", token, body)
+}
+
 fn main() {
     let token = read_token();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut stream_opt: Option<TcpStream> = None;
+
+    if args.first().map(|s| s.as_str()) == Some("--status") {
+        match send_http(&mut stream_opt, "GET", "/status", &token, "") {
+            Ok(resp) => println!("{resp}"),
+            Err(e) => {
+                eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::json!(e));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if args.first().map(|s| s.as_str()) == Some("--file") {
+        let Some(file_path) = args.get(1) else {
+            eprintln!("{{\"ok\":false,\"error\":\"Usage: asuna-act --file <path>\"}}");
+            std::process::exit(1);
+        };
+        let payload = match std::fs::read_to_string(file_path) {
+            Ok(s) => s.trim().to_string(),
+            Err(e) => {
+                eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::json!(format!("Failed to read {file_path}: {e}")));
+                std::process::exit(1);
+            }
+        };
+        match send_act(&mut stream_opt, &token, &payload) {
+            Ok(resp) => println!("{resp}"),
+            Err(e) => {
+                eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::json!(e));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     if args.is_empty() || args[0] == "--stdio" {
         let stdin = io::stdin();

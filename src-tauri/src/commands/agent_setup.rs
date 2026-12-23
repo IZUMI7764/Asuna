@@ -168,7 +168,15 @@ fn global_cli_search_dirs() -> Vec<PathBuf> {
 
 /// PATH with Meuxe's extra CLI search directories prepended.
 pub fn augmented_path_env() -> OsString {
-    let mut paths: Vec<PathBuf> = global_cli_search_dirs();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    #[cfg(windows)]
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let bin_dir = PathBuf::from(local).join("Asuna").join("bin");
+        if bin_dir.is_dir() {
+            paths.push(bin_dir);
+        }
+    }
+    paths.extend(global_cli_search_dirs());
     if let Some(path_var) = std::env::var_os("PATH") {
         paths.extend(std::env::split_paths(&path_var));
     }
