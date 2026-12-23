@@ -5,7 +5,7 @@
 
 use base64::Engine as _;
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -23,6 +23,7 @@ struct DaemonState {
     companion_home: PathBuf,
     events: Mutex<VecDeque<Value>>,
     queue: Mutex<VecDeque<Value>>,
+    confirm_tokens: Mutex<HashMap<String, (String, u64)>>,
     ui_mutex: Mutex<()>,
     shutdown: Notify,
 }
@@ -830,17 +831,41 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
     let action = j["action"].as_str().unwrap_or("");
     let target = j["target"].as_str().unwrap_or("");
 
-    // Destructive-action confirmation gate (BEFORE acquiring ui_mutex or spawning PowerShell)
-    let confirmed = j["confirmed"].as_bool() == Some(true);
-    if !confirmed {
-        if let Some((act_key, summary)) = destructive_action_summary(j) {
+    // Destructive-action confirmation gate with single-use 60s TTL confirmToken (prevents replay)
+    if let Some((act_key, summary)) = destructive_action_summary(j) {
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let confirmed = j["confirmed"].as_bool() == Some(true);
+        let provided_nonce = j["confirmToken"].as_str().unwrap_or("");
+        let mut nonce_valid = false;
+        {
+            let mut map = state.confirm_tokens.lock().await;
+            map.retain(|_, (_, exp)| *exp > now_secs);
+            if confirmed && !provided_nonce.is_empty() {
+                if let Some((bound_key, exp)) = map.remove(provided_nonce) {
+                    nonce_valid = bound_key == act_key && exp > now_secs;
+                }
+            }
+        }
+        if !nonce_valid {
+            let mut raw = [0u8; 16];
+            generate_os_random_bytes(&mut raw);
+            let nonce = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
+            {
+                let mut map = state.confirm_tokens.lock().await;
+                map.insert(nonce.clone(), (act_key.clone(), now_secs + 60));
+            }
             append_audit_log(&command, action, target, false);
             record_event(state, "confirmation_required", &summary).await;
             let body = json!({
                 "ok": false,
                 "needsConfirmation": true,
                 "action": act_key,
-                "summary": summary
+                "summary": summary,
+                "confirmToken": nonce,
+                "expiresInSecs": 60
             })
             .to_string();
             return Err(format!("__CONFIRM_409__:{body}"));
@@ -1231,6 +1256,7 @@ pub fn ensure_native_daemon_started(companion_home: &Path, script_path: &Path) {
             companion_home: home,
             events: Mutex::new(VecDeque::new()),
             queue: Mutex::new(VecDeque::new()),
+            confirm_tokens: Mutex::new(HashMap::new()),
             ui_mutex: Mutex::new(()),
             shutdown: Notify::new(),
         });
