@@ -843,3 +843,50 @@ export async function cdpGetStatus() {
 export async function cdpLaunchBrowser(url?: string) {
   return invoke<boolean>("cdp_launch_browser", { url: url ?? null });
 }
+
+// Live2D Studio (catalog, overrides, custom motions & expressions)
+export interface CustomAssetEntry {
+  name: string;
+  json: Record<string, unknown>;
+}
+
+export interface CustomAssetsList {
+  motions: CustomAssetEntry[];
+  expressions: CustomAssetEntry[];
+}
+
+export async function live2dSaveCatalog(modelId: string, catalogJson: unknown) {
+  return invoke<void>("live2d_save_catalog", { modelId, catalogJson });
+}
+
+export async function live2dGetCatalog(modelId: string) {
+  return invoke<Record<string, unknown> | null>("live2d_get_catalog", { modelId });
+}
+
+export async function live2dSaveOverrides(modelId: string, overridesJson: unknown) {
+  return invoke<void>("live2d_save_overrides", { modelId, overridesJson });
+}
+
+export async function live2dGetOverrides(modelId: string) {
+  return invoke<Record<string, unknown> | null>("live2d_get_overrides", { modelId });
+}
+
+export async function live2dListCustomAssets(modelId: string) {
+  return invoke<CustomAssetsList>("live2d_list_custom_assets", { modelId });
+}
+
+export async function live2dSaveCustomMotion(modelId: string, name: string, json: unknown) {
+  return invoke<void>("live2d_save_custom_motion", { modelId, name, json });
+}
+
+export async function live2dSaveCustomExpression(modelId: string, name: string, json: unknown) {
+  return invoke<void>("live2d_save_custom_expression", { modelId, name, json });
+}
+
+export async function live2dDeleteCustomAsset(
+  modelId: string,
+  kind: "motion" | "expression",
+  name: string,
+) {
+  return invoke<void>("live2d_delete_custom_asset", { modelId, kind, name });
+}

@@ -15,6 +15,7 @@ import {
   type Live2DClipCurve,
   type Live2DController,
 } from "../lib/live2dCatalog";
+import { LIVE2D_GESTURES } from "../lib/live2dGestures";
 import {
   createBlinkScheduler,
   createLipSyncDriver,
@@ -924,12 +925,17 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
 
   const playGesture = useCallback(
     (name: string) => {
-      const clip = BUILTIN_GESTURES[name.toLowerCase()];
+      const lower = name.toLowerCase();
+      const clip = LIVE2D_GESTURES[lower] ?? BUILTIN_GESTURES[lower];
       if (clip) {
         playClip(clip, { loop: false, speed: 1 });
       }
-      if (name === "headpat_melt") triggerImpulse("pat_melt");
-      else if (name === "surprised_jump") triggerImpulse("jolt");
+      if (lower === "headpat_melt") triggerImpulse("pat_melt");
+      else if (lower === "surprised_jump") triggerImpulse("jolt");
+      else if (lower === "error_wince") triggerImpulse("wince");
+      else if (lower === "victory_cheer" || lower === "excited_jump") triggerImpulse("bounce");
+      else if (lower === "nod" || lower === "double_nod") triggerImpulse("nod");
+      else if (lower === "head_shake") triggerImpulse("shake");
     },
     [playClip, triggerImpulse],
   );

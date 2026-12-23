@@ -1,4 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense, memo } from "react";
+import { listen } from "@tauri-apps/api/event";
+import type { Live2DController } from "./lib/live2dCatalog";
 import { ChatPanel } from "./components/ChatPanel";
 import { HistoryDrawer } from "./components/chat/HistoryDrawer";
 import { FloatingChatInput } from "./components/chat/FloatingChatInput";
@@ -85,6 +87,7 @@ type AvatarStageProps = {
     onZoomChange: (zoom: number) => void;
     onBackgroundChange: (bg: string) => void;
     onFramingChange: (framing: "full" | "half") => void;
+    onControllerReady?: (ctrl: Live2DController | null) => void;
     getAudioLevels: () => { volume: number; mouthOpen: number; mouthForm: number };
   };
   animations?: import("./types").AnimationInfo[];
@@ -183,6 +186,29 @@ function App() {
   const [activeAction, setActiveAction] = useState<CompanionActionId>("idle");
   const [stageReaction, setStageReaction] = useState<string | null>(null);
   const [cheatsheetOpen, setCheatsheetOpen] = useState(false);
+  const live2dCtrlRef = useRef<Live2DController | null>(null);
+  const handleLive2DControllerReady = useCallback((ctrl: Live2DController | null) => {
+    live2dCtrlRef.current = ctrl;
+  }, []);
+
+  // 2.5 Wire live backend `asuna:body-reaction` gestures & expressions
+  useEffect(() => {
+    const unlisten = listen<{ gesture?: string; expression?: string; message?: string; duration_ms?: number }>(
+      "asuna:body-reaction",
+      (event) => {
+        const { gesture, expression, message, duration_ms } = event.payload || {};
+        if (expression) setCurrentExpression(expression);
+        if (gesture) live2dCtrlRef.current?.playGesture(gesture);
+        if (message) {
+          setStageReaction(message);
+          window.setTimeout(() => setStageReaction(null), duration_ms ?? 3500);
+        }
+      },
+    );
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, []);
   const [patParticles, setPatParticles] = useState<Array<{ id: number; x: number; y: number; glyph: string }>>([]);
   const stageReactionTimerRef = useRef<number | null>(null);
   const stageTapRef = useRef<{ x: number; y: number } | null>(null);
@@ -639,6 +665,7 @@ function App() {
       onZoomChange: setZoom,
       onBackgroundChange: setBackground,
       onFramingChange: handleFramingChange,
+      onControllerReady: handleLive2DControllerReady,
       getAudioLevels,
     }),
     [modelPath, currentExpression, speaking, userTyping, listening, isStreaming, isMiniMode, background, zoom, framing, viewResetTick, getAudioLevels, handleFramingChange]

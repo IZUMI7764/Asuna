@@ -1,6 +1,7 @@
 import { useRef, useEffect, useState, memo, useMemo } from "react";
 import { useLive2D } from "../hooks/useLive2D";
 import type { Live2DCatalog, Live2DController } from "../lib/live2dCatalog";
+import { live2dGetOverrides, live2dListCustomAssets, live2dSaveCatalog } from "../api/tauri";
 import type { ModelMapping } from "../types";
 import { LoadingOverlay } from "./LoadingOverlay";
 import { Notice } from "./ui";
@@ -97,6 +98,32 @@ export const Live2DCanvas = memo(function Live2DCanvas({
       .then((catalog) => {
         if (cancelled) return;
         onCatalogReady?.(catalog ?? null);
+        if (catalog) {
+          const studioId = catalog.modelName || modelPath;
+          void live2dSaveCatalog(studioId, catalog).catch(() => {});
+          void live2dListCustomAssets(studioId)
+            .then((assets) => {
+              if (cancelled) return;
+              for (const m of assets.motions) {
+                controller.registerCustomMotion("Custom", m.name, m.json);
+              }
+              for (const ex of assets.expressions) {
+                controller.registerCustomExpression(ex.name, ex.json);
+              }
+            })
+            .catch(() => {});
+          void live2dGetOverrides(studioId)
+            .then((ov) => {
+              if (cancelled || !ov) return;
+              const props = ov.pinnedProps as Record<string, boolean> | undefined;
+              if (props && typeof props === "object") {
+                for (const [paramId, on] of Object.entries(props)) {
+                  controller.toggleProp(paramId, Boolean(on), 0);
+                }
+              }
+            })
+            .catch(() => {});
+        }
         setViewport(zoom, framing, dragOffset.x, dragOffset.y);
         const expr = expressionRef.current;
         if (expr) {
