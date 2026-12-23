@@ -1472,6 +1472,18 @@ function Get-InstalledAppsList([string]$FilterQuery) {
     $apps | Sort-Object name -Unique
 }
 
+function Get-ChatSidebarSplitX($OcrItems, $Rect, [int]$WinW) {
+    $landmarks = @($OcrItems | Where-Object {
+        $_.name -match '^(Search|Chats|Messages)$' -and
+        $_.x -lt ($Rect.Left + $WinW * 0.45) -and
+        $_.y -lt ($Rect.Top + 260)
+    })
+    if ($landmarks.Count -gt 0) {
+        return [int](($landmarks | Measure-Object -Property right -Maximum).Maximum + 28)
+    }
+    return [int]($Rect.Left + $WinW * 0.28)
+}
+
 function Invoke-WinControlCommand {
 param(
     [string]$Command,
@@ -1874,10 +1886,14 @@ switch ($Command) {
         $winW = $rect.Right - $rect.Left
         $winH = $rect.Bottom - $rect.Top
 
+        # Compute dynamic sidebar split X from OCR landmarks (Search / Chats / Messages)
+        $initOcr = @(Find-OcrElements $browser "" 40 $proc)
+        $splitX = Get-ChatSidebarSplitX $initOcr $rect $winW
+
         # Check if we are already on the target chat header (makes repeat DMs instant)
         $alreadyInChat = $false
-        $headerHits = @(Find-OcrElements $browser $Query 3 | Where-Object {
-            $_.x -gt ($rect.Left + $winW * 0.25) -and $_.y -gt ($rect.Top + 60) -and $_.y -lt ($rect.Top + 160)
+        $headerHits = @(Find-OcrElements $browser $Query 3 $proc | Where-Object {
+            $_.x -gt $splitX -and $_.y -gt ($rect.Top + 60) -and $_.y -lt ($rect.Top + 160)
         })
         if ($headerHits.Count -gt 0) {
             $alreadyInChat = $true
@@ -1939,15 +1955,15 @@ switch ($Command) {
             [void](Invoke-MouseAction "click" $chatHits[0].x $chatHits[0].y -1 -1 0)
             # Wait for chat pane / message input box to render via backoff polling
             [void](Wait-ForScreenCondition {
-                $hdr = @(Find-OcrElements $browser $Query 2 | Where-Object { $_.x -gt ($rect.Left + $winW * 0.25) -and $_.y -lt ($rect.Top + 180) })
+                $hdr = @(Find-OcrElements $browser $Query 2 | Where-Object { $_.x -gt $splitX -and $_.y -lt ($rect.Top + 180) })
                 if ($hdr.Count -gt 0) { return $hdr }
-                @(Find-OcrElements $browser "Message" 2 | Where-Object { $_.y -gt ($rect.Top + $winH * 0.60) -and $_.x -gt ($rect.Left + $winW * 0.25) })
+                @(Find-OcrElements $browser "Message" 2 | Where-Object { $_.y -gt ($rect.Top + $winH * 0.60) -and $_.x -gt $splitX })
             } 5000)
         }
 
         # Record prior occurrences of $Text so repeat identical messages verify cleanly
         $beforeCount = @(Find-OcrElements $browser $Text 20 | Where-Object {
-            $_.x -gt ($rect.Left + $winW * 0.30) -and $_.y -gt ($rect.Top + 100)
+            $_.x -gt $splitX -and $_.y -gt ($rect.Top + 100)
         }).Count
 
         # Step 2-4: Focus message box, type, send, and verify with autonomous retry
@@ -1956,18 +1972,26 @@ switch ($Command) {
             if ($sendAttempt -gt 1) {
                 [void](Focus-TargetWindow $browser)
             }
-            $msgBox = @(Find-UIElements $browser "Message" 5 | Where-Object {
-                $_.y -gt ($rect.Top + $winH * 0.65) -and $_.x -gt ($rect.Left + $winW * 0.25)
+            # Prefer UIA Edit/Document controls matching common chat input names before OCR/ratio fallback
+            $msgBox = @(Find-UIElements $browser "" 25 | Where-Object {
+                ($_.controlType -eq "Edit" -or $_.controlType -eq "Document") -and
+                $_.name -match 'Message|Type a message|Write a message' -and
+                $_.x -gt $splitX
             })
             if ($msgBox.Count -eq 0) {
+                $msgBox = @(Find-UIElements $browser "Message" 5 | Where-Object {
+                    $_.y -gt ($rect.Top + $winH * 0.65) -and $_.x -gt $splitX
+                })
+            }
+            if ($msgBox.Count -eq 0) {
                 $msgBox = @(Find-OcrElements $browser "Message" 5 | Where-Object {
-                    $_.y -gt ($rect.Top + $winH * 0.65) -and $_.x -gt ($rect.Left + $winW * 0.25)
+                    $_.y -gt ($rect.Top + $winH * 0.65) -and $_.x -gt $splitX
                 })
             }
             if ($msgBox.Count -gt 0) {
                 [void](Invoke-MouseAction "click" $msgBox[0].x $msgBox[0].y -1 -1 0)
             } else {
-                $fallbackX = [int]($rect.Left + $winW * 0.60)
+                $fallbackX = [int](($splitX + $rect.Right) / 2)
                 $fallbackY = [int]($rect.Bottom - $(if ($sendAttempt -eq 1) { 62 } else { 48 }))
                 [void](Invoke-MouseAction "click" $fallbackX $fallbackY -1 -1 0)
             }
@@ -1978,7 +2002,7 @@ switch ($Command) {
 
             $verifyHits = @(Wait-ForScreenCondition {
                 $hits = @(Find-OcrElements $browser $Text 20 | Where-Object {
-                    $_.x -gt ($rect.Left + $winW * 0.30) -and $_.y -gt ($rect.Top + 100)
+                    $_.x -gt $splitX -and $_.y -gt ($rect.Top + 100)
                 })
                 if (($hits.Count -gt $beforeCount) -or ($beforeCount -eq 0 -and $hits.Count -gt 0)) { $hits } else { $null }
             } 3500)
@@ -2020,14 +2044,16 @@ switch ($Command) {
             }
         }
 
-        # Locate latest incoming message bubble (left/lower half of active chat pane)
-        $msgLines = @(Find-OcrElements $winTarget "" 60 | Where-Object {
-            $_.x -gt ($rect.Left + $winW * 0.30) -and
+        # Locate latest incoming message bubble using dynamic sidebar landmark split
+        $allReactOcr = @(Find-OcrElements $winTarget "" 60 $proc)
+        $splitX = Get-ChatSidebarSplitX $allReactOcr $rect $winW
+        $msgLines = @($allReactOcr | Where-Object {
+            $_.x -gt $splitX -and
             $_.x -lt ($rect.Left + $winW * 0.72) -and
             $_.y -gt ($rect.Top + 140) -and
             $_.y -lt ($rect.Bottom - 95)
         } | Sort-Object y -Descending)
-        $bubbleX = if ($msgLines.Count -gt 0) { $msgLines[0].x } else { [int]($rect.Left + $winW * 0.44) }
+        $bubbleX = if ($msgLines.Count -gt 0) { $msgLines[0].x } else { [int]($splitX + ($rect.Right - $splitX) * 0.30) }
         $bubbleY = if ($msgLines.Count -gt 0) { $msgLines[0].y } else { [int]($rect.Bottom - 140) }
 
         if ($appTarget -match 'insta' -and ($reactionName -match 'heart|love|❤️|❤')) {
@@ -2084,15 +2110,7 @@ switch ($Command) {
         $winH = $rect.Bottom - $rect.Top
 
         $ocr = @(Find-OcrElements $winTarget "" 60 $proc | Sort-Object y, x)
-        # Dynamic sidebar split X from OCR landmarks (Search / Chats / Messages) instead of fixed 0.28/0.30
-        $landmarks = @($ocr | Where-Object {
-            $_.name -match '^(Search|Chats|Messages)$' -and $_.x -lt ($rect.Left + $winW * 0.45) -and $_.y -lt ($rect.Top + 260)
-        })
-        $splitX = if ($landmarks.Count -gt 0) {
-            [int](($landmarks | Measure-Object -Property right -Maximum).Maximum + 28)
-        } else {
-            [int]($rect.Left + $winW * 0.28)
-        }
+        $splitX = Get-ChatSidebarSplitX $ocr $rect $winW
         $chatLines = @($ocr | Where-Object {
             $_.x -gt $splitX -and $_.y -gt ($rect.Top + 110) -and $_.y -lt ($rect.Bottom - 85)
         } | ForEach-Object { $_.name })
