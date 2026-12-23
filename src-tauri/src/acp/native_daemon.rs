@@ -912,6 +912,18 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         }
     }
 
+    // Keep mouse position read lock-free (<1ms)
+    if command == "mouse" && target.trim().is_empty() && action.eq_ignore_ascii_case("position") {
+        if let Ok(m_res) = native_mouse_action(action, -1, -1, 0) {
+            let out = m_res.to_string();
+            append_audit_log(&command, action, target, true);
+            return Ok(out);
+        }
+    }
+
+    // Serialize all GUI-mutating actions so clicks/window moves/held modifiers never interleave
+    let _guard = state.ui_mutex.lock().await;
+
     // 4.6b Native Win32 window, snap, mouse, and hotkey paths (<3ms)
     if command == "window" {
         if let Ok(win_res) = native_window_action(target, action) {
@@ -946,9 +958,6 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
             return Ok(out);
         }
     }
-
-    // Serialize GUI-mutating actions so mouse/keyboard never collide while /status stays instant
-    let _guard = state.ui_mutex.lock().await;
 
     // 2.8 / 4.5b CDP-first DOM automation for DMs (send-dm, check-dm, react-dm)
     if command == "send-dm" {

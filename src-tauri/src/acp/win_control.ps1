@@ -2961,13 +2961,25 @@ switch ($Command) {
     "workspace" {
         $preset = if ([string]::IsNullOrWhiteSpace($Target)) { "dev" } else { $Target.Trim().ToLowerInvariant() }
         $launched = @()
-        # 2.9b Load custom workspace presets from %LOCALAPPDATA%\Asuna\workspaces.json if present
-        $wsConfigPath = Join-Path $env:LOCALAPPDATA "Asuna\workspaces.json"
+        # 2.9b Load custom workspace presets from %LOCALAPPDATA%\Asuna\workspaces.json (auto-create starter if missing)
+        $wsDir = Join-Path $env:LOCALAPPDATA "Asuna"
+        $wsConfigPath = Join-Path $wsDir "workspaces.json"
+        $defaultBrowser = Get-DefaultBrowserName
+        if (-not (Test-Path $wsConfigPath)) {
+            try {
+                if (-not (Test-Path $wsDir)) { New-Item -ItemType Directory -Path $wsDir -Force | Out-Null }
+                $starter = [ordered]@{
+                    dev    = @{ apps = @(@{ name = "code"; pos = "left" }, @{ name = $defaultBrowser; pos = "right" }); volume = $null }
+                    gaming = @{ apps = @(@{ name = "discord"; pos = "left" }, @{ name = "steam"; pos = "right" }); volume = 65 }
+                    focus  = @{ apps = @(@{ name = "notepad"; pos = "" }, @{ name = $defaultBrowser; pos = "" }); volume = 25 }
+                }
+                $starter | ConvertTo-Json -Depth 5 | Set-Content -Path $wsConfigPath -Encoding UTF8
+            } catch { }
+        }
         $customPresets = $null
         if (Test-Path $wsConfigPath) {
             try { $customPresets = Get-Content $wsConfigPath -Raw | ConvertFrom-Json } catch { }
         }
-        $defaultBrowser = Get-DefaultBrowserName
         if ($customPresets -and $customPresets.PSObject.Properties[$preset]) {
             $cfg = $customPresets.$preset
             foreach ($a in @($cfg.apps)) {
@@ -3009,7 +3021,7 @@ switch ($Command) {
                 }
             }
             'gaming|game|play' {
-                foreach ($a in @(@{ name = "discord"; pos = "left" }, @{ name = "steam"; pos = "right" }, @{ name = "hoyoplay"; pos = "right" })) {
+                foreach ($a in @(@{ name = "discord"; pos = "left" }, @{ name = "steam"; pos = "right" })) {
                     try {
                         [void](Focus-TargetWindow $a.name)
                         [void](Invoke-WinControlCommand -Command "snap" -Target $a.name -Position $a.pos)
