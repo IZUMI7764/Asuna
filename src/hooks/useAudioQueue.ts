@@ -89,6 +89,7 @@ export function useAudioQueue() {
   const queueRef = useRef(new OrderedAudioQueue());
   const playingRef = useRef(false);
   const currentPlaybackRef = useRef<CurrentPlayback | null>(null);
+  const fadeRafRef = useRef<number | null>(null);
   const onExpressionChangeRef = useRef<((expr: string) => void) | null>(null);
   const onAudioDoneRef = useRef<((requestId: string) => void) | null>(null);
   const neutralExpressionRef = useRef("neutral");
@@ -181,12 +182,16 @@ export function useAudioQueue() {
     });
   }, []);
 
-  const stopCurrentAudio = useCallback(() => {
+  const stopCurrentAudio = useCallback((immediate = false) => {
+    if (fadeRafRef.current !== null) {
+      cancelAnimationFrame(fadeRafRef.current);
+      fadeRafRef.current = null;
+    }
     cancelSystemSpeech();
     const current = currentPlaybackRef.current;
     if (!current) return;
     const audio = current.audio;
-    if (audio && !audio.paused && audio.volume > 0.02) {
+    if (!immediate && audio && !audio.paused && audio.volume > 0.02) {
       // 3.5 Smooth 120ms barge-in fade-out to avoid harsh audio clicks
       const startVol = audio.volume;
       const startMs = performance.now();
@@ -194,14 +199,15 @@ export function useAudioQueue() {
       const step = () => {
         const elapsed = performance.now() - startMs;
         if (elapsed >= fadeMs || audio.paused) {
+          fadeRafRef.current = null;
           audio.pause();
           current.finish();
           return;
         }
         audio.volume = Math.max(0, startVol * (1 - elapsed / fadeMs));
-        requestAnimationFrame(step);
+        fadeRafRef.current = requestAnimationFrame(step);
       };
-      requestAnimationFrame(step);
+      fadeRafRef.current = requestAnimationFrame(step);
     } else {
       audio?.pause();
       current.finish();
@@ -284,7 +290,7 @@ export function useAudioQueue() {
   }, []);
 
   const beginRequest = useCallback((requestId: string) => {
-    stopCurrentAudio();
+    stopCurrentAudio(true);
     queueRef.current.begin(requestId);
     setSpeaking(false);
     setSpeakingSentence(null);
@@ -331,7 +337,7 @@ export function useAudioQueue() {
   }, [stopCurrentAudio]);
 
   useEffect(() => () => {
-    stopCurrentAudio();
+    stopCurrentAudio(true);
     queueRef.current.clear();
   }, [stopCurrentAudio]);
 
