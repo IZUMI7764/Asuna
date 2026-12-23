@@ -3,8 +3,79 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::State;
+
+fn active_model_slot() -> &'static Mutex<String> {
+    static SLOT: OnceLock<Mutex<String>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(String::new()))
+}
+
+#[tauri::command]
+pub fn live2d_set_active_model(model_id: String) -> Result<(), String> {
+    if let Ok(mut guard) = active_model_slot().lock() {
+        *guard = model_id;
+    }
+    Ok(())
+}
+
+pub fn get_active_model_id() -> Option<String> {
+    active_model_slot()
+        .lock()
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn get_choreography_mode(data_dir: &Path, model_id: &str) -> String {
+    let Ok(dir) = studio_model_dir(data_dir, model_id) else {
+        return "auto".into();
+    };
+    let path = dir.join("overrides.json");
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return "auto".into();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return "auto".into();
+    };
+    match val
+        .get("choreographyMode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto")
+    {
+        "subtle" => "subtle".into(),
+        "manual" => "manual".into(),
+        _ => "auto".into(),
+    }
+}
+
+pub fn save_custom_motion_raw(
+    data_dir: &Path,
+    model_id: &str,
+    name: &str,
+    json: &Value,
+) -> Result<(), String> {
+    let version = json.get("Version").and_then(|v| v.as_i64()).unwrap_or(0);
+    if version != 3 {
+        return Err("Custom motion must have Version == 3".into());
+    }
+    if !json.get("Curves").is_some_and(|v| v.is_array()) {
+        return Err("Custom motion must include a Curves array".into());
+    }
+    let duration = json
+        .get("Meta")
+        .and_then(|m| m.get("Duration"))
+        .and_then(|d| d.as_f64())
+        .unwrap_or(0.0);
+    if !(duration > 0.0 && duration <= 30.0) {
+        return Err("Custom motion Duration must be between 0 and 30 seconds".into());
+    }
+    let safe_name = sanitize_segment(name)?;
+    let dir = studio_model_dir(data_dir, model_id)?.join("motions");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let body = serde_json::to_string_pretty(json).map_err(|e| e.to_string())?;
+    fs::write(dir.join(format!("{safe_name}.motion3.json")), body).map_err(|e| e.to_string())
+}
 
 fn sanitize_segment(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
@@ -213,8 +284,11 @@ pub fn live2d_delete_custom_asset(
 }
 
 /// Compact token-friendly Live2D context string for `chat.rs` system prompt injection.
-#[allow(dead_code)]
 pub fn format_live2d_context(data_dir: &Path, active_model_id: &str) -> String {
+    let mode = get_choreography_mode(data_dir, active_model_id);
+    if mode == "manual" {
+        return String::new();
+    }
     let Ok(dir) = studio_model_dir(data_dir, active_model_id) else {
         return String::new();
     };
@@ -226,10 +300,11 @@ pub fn format_live2d_context(data_dir: &Path, active_model_id: &str) -> String {
         return String::new();
     };
 
-    let mut lines = Vec::new();
-    if let Some(name) = cat.get("modelName").and_then(|v| v.as_str()) {
-        lines.push(format!("Active Live2D model: {name}"));
-    }
+    let model_name = cat
+        .get("modelName")
+        .and_then(|v| v.as_str())
+        .unwrap_or(active_model_id);
+    let mut lines = vec![format!("## Live2D Body Controls (active model: {model_name}, mode: {mode})")];
     if let Some(exprs) = cat.get("expressions").and_then(|v| v.as_array()) {
         let names: Vec<&str> = exprs
             .iter()
@@ -240,15 +315,42 @@ pub fn format_live2d_context(data_dir: &Path, active_model_id: &str) -> String {
             lines.push(format!("Expressions: {}", names.join(", ")));
         }
     }
-    if let Some(props) = cat.get("detectedProps").and_then(|v| v.as_array()) {
-        let ids: Vec<&str> = props
+    if let Some(groups) = cat.get("motionGroups").and_then(|v| v.as_object()) {
+        let parts: Vec<String> = groups
             .iter()
-            .filter_map(|p| p.get("id").and_then(|s| s.as_str()))
+            .take(16)
+            .map(|(k, v)| format!("{k}({})", v.as_u64().unwrap_or(0)))
+            .collect();
+        if !parts.is_empty() {
+            lines.push(format!("Motions: {}", parts.join(", ")));
+        }
+    }
+    lines.push("Built-in gestures: wave, nod, double_nod, head_shake, curious_tilt, shy_lookaway, pout, smirk_lean, laugh_bounce, excited_jump, sleepy_droop, yawn_stretch, surprised_jump, headpat_melt, angry_huff, happy_sway, victory_cheer, error_wince, glance_camera, thinking_chin".into());
+    let custom_motions = read_asset_folder(&dir.join("motions"), ".motion3.json");
+    if !custom_motions.is_empty() {
+        let names: Vec<&str> = custom_motions.iter().map(|m| m.name.as_str()).take(16).collect();
+        lines.push(format!("Custom motions you saved: {}", names.join(", ")));
+    }
+    if let Some(props) = cat.get("detectedProps").and_then(|v| v.as_array()) {
+        let ids: Vec<String> = props
+            .iter()
+            .filter_map(|p| {
+                let id = p.get("id").and_then(|s| s.as_str())?;
+                let min = p.get("min").and_then(|n| n.as_f64()).unwrap_or(0.0);
+                let max = p.get("max").and_then(|n| n.as_f64()).unwrap_or(1.0);
+                Some(format!("{id} ({min}..{max})"))
+            })
             .take(16)
             .collect();
         if !ids.is_empty() {
-            lines.push(format!("Props/toggles: {}", ids.join(", ")));
+            lines.push(format!("Toggleable props: {}", ids.join(", ")));
         }
+    }
+    lines.push("Control tags (hidden from voice/chat): [gesture: name]  [motion: group] or [motion: group:idx]  [toggle: paramId=on|off]  [param: paramId=value]  [part: partId=0..1]".into());
+    if mode == "auto" {
+        lines.push("To invent a brand-new animation, append <<<motion {json} >>> at the end. Keep choreography natural: 0-2 gestures per reply, match emotional beats, do not spam every sentence.".into());
+    } else {
+        lines.push("Subtle mode is active: use only gentle gestures (nod, curious_tilt, shy_lookaway, happy_sway) and avoid prop toggles.".into());
     }
     lines.join("\n")
 }

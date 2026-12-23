@@ -890,3 +890,7 @@ export async function live2dDeleteCustomAsset(
 ) {
   return invoke<void>("live2d_delete_custom_asset", { modelId, kind, name });
 }
+
+export async function live2dSetActiveModel(modelId: string) {
+  return invoke<void>("live2d_set_active_model", { modelId });
+}

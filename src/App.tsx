@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense, memo } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { Live2DController } from "./lib/live2dCatalog";
+import { motion3JsonToLive2DClip, type Motion3Json } from "./lib/live2dClipEngine";
 import { ChatPanel } from "./components/ChatPanel";
 import { HistoryDrawer } from "./components/chat/HistoryDrawer";
 import { FloatingChatInput } from "./components/chat/FloatingChatInput";
@@ -207,6 +208,50 @@ function App() {
     );
     return () => {
       void unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  // 3.1 Listen to AI `asuna:avatar-command` and `asuna:custom-motion-created`
+  useEffect(() => {
+    const unlistenCmd = listen<{
+      request_id: string;
+      sentence_index: number;
+      kind: "motion" | "gesture" | "param" | "toggle" | "part";
+      target: string;
+      value?: number | null;
+      index?: number | null;
+      blend_ms?: number | null;
+    }>("asuna:avatar-command", (event) => {
+      const ctrl = live2dCtrlRef.current;
+      if (!ctrl) return;
+      const { kind, target, value, index, blend_ms } = event.payload;
+      if (kind === "gesture") {
+        ctrl.playGesture(target);
+      } else if (kind === "motion") {
+        ctrl.playMotion(target, index ?? undefined, 2);
+      } else if (kind === "toggle") {
+        ctrl.toggleProp(target, (value ?? 1) >= 0.5, blend_ms ?? 220);
+      } else if (kind === "param") {
+        ctrl.setParameter(target, value ?? 0, blend_ms ?? 200);
+      } else if (kind === "part") {
+        ctrl.setPartOpacity(target, value ?? 1, blend_ms ?? 200);
+      }
+    });
+
+    const unlistenCustom = listen<{ name: string; json: Motion3Json }>(
+      "asuna:custom-motion-created",
+      (event) => {
+        const ctrl = live2dCtrlRef.current;
+        if (!ctrl || !event.payload?.json) return;
+        const { name, json } = event.payload;
+        ctrl.registerCustomMotion("Custom", name, json);
+        ctrl.playClip(motion3JsonToLive2DClip(name, json, "additive"), { loop: false, speed: 1 });
+      },
+    );
+
+    return () => {
+      void unlistenCmd.then((fn) => fn());
+      void unlistenCustom.then((fn) => fn());
     };
   }, []);
   const [patParticles, setPatParticles] = useState<Array<{ id: number; x: number; y: number; glyph: string }>>([]);

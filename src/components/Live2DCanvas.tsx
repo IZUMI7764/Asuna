@@ -1,7 +1,12 @@
 import { useRef, useEffect, useState, memo, useMemo } from "react";
 import { useLive2D } from "../hooks/useLive2D";
 import type { Live2DCatalog, Live2DController } from "../lib/live2dCatalog";
-import { live2dGetOverrides, live2dListCustomAssets, live2dSaveCatalog } from "../api/tauri";
+import {
+  live2dGetOverrides,
+  live2dListCustomAssets,
+  live2dSaveCatalog,
+  live2dSetActiveModel,
+} from "../api/tauri";
 import type { ModelMapping } from "../types";
 import { LoadingOverlay } from "./LoadingOverlay";
 import { Notice } from "./ui";
@@ -100,6 +105,7 @@ export const Live2DCanvas = memo(function Live2DCanvas({
         onCatalogReady?.(catalog ?? null);
         if (catalog) {
           const studioId = catalog.modelName || modelPath;
+          void live2dSetActiveModel(studioId).catch(() => {});
           void live2dSaveCatalog(studioId, catalog).catch(() => {});
           void live2dListCustomAssets(studioId)
             .then((assets) => {
@@ -120,6 +126,10 @@ export const Live2DCanvas = memo(function Live2DCanvas({
                 for (const [paramId, on] of Object.entries(props)) {
                   controller.toggleProp(paramId, Boolean(on), 0);
                 }
+              }
+              const choreo = ov.choreographyMode;
+              if (choreo === "auto" || choreo === "subtle" || choreo === "manual") {
+                controller.setChoreographyMode(choreo);
               }
             })
             .catch(() => {});

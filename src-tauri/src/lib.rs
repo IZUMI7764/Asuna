@@ -425,6 +425,7 @@ pub fn run() {
             commands::live2d_studio::live2d_save_custom_motion,
             commands::live2d_studio::live2d_save_custom_expression,
             commands::live2d_studio::live2d_delete_custom_asset,
+            commands::live2d_studio::live2d_set_active_model,
             get_data_dir,
             broadcast_event,
             resolve_asset_path,

@@ -17,9 +17,180 @@ const TTS_SENTENCE_TIMEOUT: Duration = Duration::from_secs(30);
 fn expression_clean_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(<</?[^>]*>>)|(\[expression:\s*[^\]]+\])|(\[[a-zA-Z0-9_\-]+\])")
-            .expect("invalid regex")
+        Regex::new(
+            r"(?s)(<<<motion\b.*?>>>)|(<</?[^>]*>>)|(\[(?:expression|motion|gesture|toggle|param|part):\s*[^\]]+\])|(\[[a-zA-Z0-9_\-]+\])",
+        )
+        .expect("invalid regex")
     })
+}
+
+fn avatar_tag_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"\[(motion|gesture|toggle|param|part):\s*([^\]]+)\]").expect("invalid regex")
+    })
+}
+
+fn motion_block_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?s)<<<motion\s*(\{.*?\})\s*>>>").expect("invalid regex"))
+}
+
+#[derive(Clone, serde::Serialize)]
+struct AvatarCommandEvent {
+    request_id: String,
+    sentence_index: u32,
+    kind: String,
+    target: String,
+    value: Option<f64>,
+    index: Option<u32>,
+    blend_ms: Option<u32>,
+}
+
+const SUBTLE_GESTURES: &[&str] = &["nod", "curious_tilt", "shy_lookaway", "happy_sway"];
+
+fn extract_and_emit_avatar_commands(
+    app: &AppHandle,
+    data_dir: &std::path::Path,
+    request_id: &str,
+    sentence_index: u32,
+    raw_text: &str,
+) {
+    let active_model = crate::commands::live2d_studio::get_active_model_id().unwrap_or_default();
+    let mode = if active_model.is_empty() {
+        "auto".to_string()
+    } else {
+        crate::commands::live2d_studio::get_choreography_mode(data_dir, &active_model)
+    };
+    if mode == "manual" {
+        return;
+    }
+
+    for cap in avatar_tag_re().captures_iter(raw_text) {
+        let kind = cap[1].to_ascii_lowercase();
+        let body = cap[2].trim();
+        let mut ev = AvatarCommandEvent {
+            request_id: request_id.to_string(),
+            sentence_index,
+            kind: kind.clone(),
+            target: String::new(),
+            value: None,
+            index: None,
+            blend_ms: None,
+        };
+
+        if kind == "gesture" {
+            let g = body.to_ascii_lowercase();
+            if mode == "subtle" && !SUBTLE_GESTURES.contains(&g.as_str()) {
+                continue;
+            }
+            ev.target = g;
+        } else if kind == "motion" {
+            if mode == "subtle" {
+                continue;
+            }
+            let mut parts = body.splitn(2, ':');
+            ev.target = parts.next().unwrap_or("").trim().to_string();
+            ev.index = parts.next().and_then(|s| s.trim().parse::<u32>().ok());
+        } else if kind == "toggle" {
+            if mode == "subtle" {
+                continue;
+            }
+            let mut parts = body.splitn(2, '=');
+            ev.target = parts.next().unwrap_or("").trim().to_string();
+            let rhs = parts.next().unwrap_or("on").trim().to_ascii_lowercase();
+            ev.value = Some(if rhs == "off" || rhs == "0" || rhs == "false" {
+                0.0
+            } else {
+                1.0
+            });
+        } else if kind == "param" || kind == "part" {
+            if mode == "subtle" {
+                continue;
+            }
+            let mut parts = body.splitn(2, '=');
+            ev.target = parts.next().unwrap_or("").trim().to_string();
+            let rhs = parts.next().unwrap_or("0").trim();
+            let mut vparts = rhs.splitn(2, ':');
+            ev.value = vparts.next().and_then(|s| s.trim().parse::<f64>().ok());
+            ev.blend_ms = vparts
+                .next()
+                .and_then(|s| s.trim().trim_end_matches("ms").parse::<u32>().ok());
+        }
+
+        if !ev.target.is_empty() {
+            let _ = app.emit("asuna:avatar-command", ev);
+        }
+    }
+
+    // Handle optional <<<motion { ... } >>> creation block
+    if mode == "auto" && !active_model.is_empty() {
+        for cap in motion_block_re().captures_iter(raw_text) {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&cap[1]) {
+                let name = json
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("custom_clip")
+                    .to_string();
+                let motion_doc = if json.get("Version").is_some() {
+                    json.clone()
+                } else {
+                    // Convert simplified { name, duration, tracks } into Cubism 4 motion3 JSON
+                    let duration = json.get("duration").and_then(|v| v.as_f64()).unwrap_or(1.5).clamp(0.1, 30.0);
+                    let mut curves = Vec::new();
+                    if let Some(tracks) = json.get("tracks").and_then(|v| v.as_array()) {
+                        for tr in tracks {
+                            let id = tr.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                            let target = tr.get("target").and_then(|v| v.as_str()).unwrap_or("Parameter");
+                            if id.is_empty() {
+                                continue;
+                            }
+                            let mut segs: Vec<f64> = Vec::new();
+                            if let Some(keys) = tr.get("keys").and_then(|v| v.as_array()) {
+                                for (idx, k) in keys.iter().enumerate() {
+                                    let t = k.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                    let v = k.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                    if idx == 0 {
+                                        segs.push(t);
+                                        segs.push(v);
+                                    } else {
+                                        segs.push(0.0);
+                                        segs.push(t);
+                                        segs.push(v);
+                                    }
+                                }
+                            }
+                            if segs.len() >= 2 {
+                                curves.push(serde_json::json!({
+                                    "Target": target,
+                                    "Id": id,
+                                    "Segments": segs,
+                                }));
+                            }
+                        }
+                    }
+                    serde_json::json!({
+                        "Version": 3,
+                        "Meta": { "Duration": duration, "Fps": 30, "Loop": false, "FadeInTime": 0.15, "FadeOutTime": 0.2 },
+                        "Curves": curves,
+                    })
+                };
+                if crate::commands::live2d_studio::save_custom_motion_raw(
+                    data_dir,
+                    &active_model,
+                    &name,
+                    &motion_doc,
+                )
+                .is_ok()
+                {
+                    let _ = app.emit(
+                        "asuna:custom-motion-created",
+                        serde_json::json!({ "name": name, "json": motion_doc }),
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn expression_peel_re() -> &'static Regex {
@@ -456,6 +627,14 @@ struct EmitSentenceChunkParams<'a> {
 }
 
 fn emit_sentence_chunk(params: EmitSentenceChunkParams<'_>) {
+    let idx = *params.sentence_index;
+    extract_and_emit_avatar_commands(
+        params.app,
+        &params.state.data_dir,
+        params.request_id,
+        idx,
+        params.raw_text,
+    );
     let without_tag = peel_expression_prefix(params.raw_text, params.current_expression);
     let clean = clean_text(&without_tag).trim().to_string();
     if clean.is_empty() {
@@ -466,7 +645,6 @@ fn emit_sentence_chunk(params: EmitSentenceChunkParams<'_>) {
         .state
         .expressions
         .resolve(params.model_id, params.current_expression);
-    let idx = *params.sentence_index;
 
     let _ = params.app.emit(
         "chat:sentence",
@@ -690,6 +868,14 @@ async fn run_chat_stream(
     if !body_ctx.is_empty() {
         persona_context.push_str("\n\n");
         persona_context.push_str(&body_ctx);
+    }
+    if let Some(active_l2d) = crate::commands::live2d_studio::get_active_model_id() {
+        let live2d_ctx =
+            crate::commands::live2d_studio::format_live2d_context(&state.data_dir, &active_l2d);
+        if !live2d_ctx.is_empty() {
+            persona_context.push_str("\n\n");
+            persona_context.push_str(&live2d_ctx);
+        }
     }
     let moments_ctx = crate::acp::moments_engine::format_moments_context(&state.data_dir);
     if !moments_ctx.is_empty() {
