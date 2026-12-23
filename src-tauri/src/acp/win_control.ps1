@@ -1955,7 +1955,7 @@ switch ($Command) {
         $appTarget = if ([string]::IsNullOrWhiteSpace($Target)) { "instagram" } else { $Target.Trim().ToLowerInvariant() }
         $reactionName = if ([string]::IsNullOrWhiteSpace($Text)) { "heart" } else { $Text.Trim().ToLowerInvariant() }
         $winTarget = if ($appTarget -match 'insta|whatsapp|messenger|telegram') {
-            try { [void](Find-MatchingProcesses $appTarget); $Target.Trim() } catch { "brave" }
+            try { [void](Find-MatchingProcesses $appTarget); $Target.Trim() } catch { Get-DefaultBrowserName }
         } else { $Target.Trim() }
 
         $proc = Focus-TargetWindow $winTarget
@@ -2662,14 +2662,19 @@ switch ($Command) {
                 }
             }
             'gaming|game|play' {
-                foreach ($a in @(@{ name = "discord"; pos = "left" }, @{ name = "hoyoplay"; pos = "right" })) {
+                $skipped = @()
+                foreach ($a in @(@{ name = "discord"; pos = "left" }, @{ name = "steam"; pos = "right" }, @{ name = "hoyoplay"; pos = "right" })) {
                     try {
                         [void](Focus-TargetWindow $a.name)
                         [void](Invoke-WinControlCommand -Command "snap" -Target $a.name -Position $a.pos)
                         $launched += "$($a.name) ($($a.pos))"
-                    } catch { }
+                    } catch {
+                        $skipped += $a.name
+                    }
                 }
                 try { [void][MeuxeWin32]::SetMasterVolumePercent(65); $launched += "volume 65%" } catch { }
+                [PSCustomObject]@{ workspace = $preset; items = $launched; skipped = $skipped; status = "ready" } | ConvertTo-Json -Depth 3
+                break
             }
             'focus|study' {
                 foreach ($a in @("notepad", $defaultBrowser)) {
