@@ -1156,7 +1156,7 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
           if (existingCatIdx >= 0) {
             catalogRef.current.motions[existingCatIdx] = {
               group,
-              index: existingCatIdx,
+              index: existingIdx >= 0 ? existingIdx : defs[group].length - 1,
               file: url,
               label: name,
             };
