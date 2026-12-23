@@ -2499,13 +2499,31 @@ switch ($Command) {
         }
         $thumbBefore = Get-HotkeyThumb $fgBefore
 
-        $kRaw = $Keys
-        $useCtrl = $kRaw.Contains("^"); $useShift = $kRaw.Contains("+"); $useAlt = $kRaw.Contains("%")
-        $keyChar = ($kRaw -replace '[\^\+%]', '').Trim()
-        if ($keyChar.Length -eq 1) {
-            [MeuxeWin32]::SendKeyVk([int][char]$keyChar.ToUpperInvariant(), $useCtrl, $useShift, $useAlt)
-        } else {
-            [System.Windows.Forms.SendKeys]::SendWait($kRaw)
+        # Shared SendInput VK hotkey parser supporting modifiers (^ + %), braced tokens ({ENTER}, {TAB}, {F1}..{F12}, etc.),
+        # and whitespace-separated sequences like "^a {BACKSPACE}"
+        $vkMap = @{
+            "ENTER" = 0x0D; "RETURN" = 0x0D; "TAB" = 0x09; "ESC" = 0x1B; "ESCAPE" = 0x1B
+            "BACKSPACE" = 0x08; "BS" = 0x08; "DELETE" = 0x2E; "DEL" = 0x2E
+            "INSERT" = 0x2D; "INS" = 0x2D; "HOME" = 0x24; "END" = 0x23
+            "PGUP" = 0x21; "PGDN" = 0x22; "LEFT" = 0x25; "UP" = 0x26
+            "RIGHT" = 0x27; "DOWN" = 0x28; "SPACE" = 0x20
+            "F1" = 0x70; "F2" = 0x71; "F3" = 0x72; "F4" = 0x73; "F5" = 0x74; "F6" = 0x75
+            "F7" = 0x76; "F8" = 0x77; "F9" = 0x78; "F10" = 0x79; "F11" = 0x7A; "F12" = 0x7B
+        }
+        $tokens = @($Keys.Trim().Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries))
+        foreach ($tok in $tokens) {
+            $useCtrl = $tok.Contains("^")
+            $useShift = $tok.Contains("+")
+            $useAlt = $tok.Contains("%")
+            $clean = ($tok -replace '[\^\+%#{}]', '').Trim().ToUpperInvariant()
+            if ($vkMap.ContainsKey($clean)) {
+                [MeuxeWin32]::SendKeyVk([uint16]$vkMap[$clean], $useCtrl, $useShift, $useAlt)
+            } elseif ($clean.Length -eq 1) {
+                [MeuxeWin32]::SendKeyVk([uint16][char]$clean, $useCtrl, $useShift, $useAlt)
+            } else {
+                [System.Windows.Forms.SendKeys]::SendWait($tok)
+            }
+            if ($tokens.Count -gt 1) { Start-Sleep -Milliseconds 35 }
         }
         Start-Sleep -Milliseconds 160
 
