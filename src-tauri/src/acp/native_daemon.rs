@@ -656,24 +656,28 @@ fn native_mouse_action(action: &str, x: i64, y: i64, amount: i64) -> Result<Valu
         }
     }
 
-    let click_flags = |flags: u32, data: u32| {
-        send_mi(MouseInput { dx: 0, dy: 0, mouse_data: data, dw_flags: flags, time: 0, dw_extra_info: 0 })
+    let click_flags = |flags: u32, data: u32| -> Result<(), String> {
+        if send_mi(MouseInput { dx: 0, dy: 0, mouse_data: data, dw_flags: flags, time: 0, dw_extra_info: 0 }) {
+            Ok(())
+        } else {
+            Err("SendInput mouse event blocked or dropped (e.g. elevated window UIPI)".into())
+        }
     };
     match act.as_str() {
         "move" | "hover" => {}
-        "click" => { click_flags(0x0002, 0); click_flags(0x0004, 0); }
+        "click" => { click_flags(0x0002, 0)?; click_flags(0x0004, 0)?; }
         "double-click" => {
-            click_flags(0x0002, 0); click_flags(0x0004, 0);
+            click_flags(0x0002, 0)?; click_flags(0x0004, 0)?;
             std::thread::sleep(std::time::Duration::from_millis(50));
-            click_flags(0x0002, 0); click_flags(0x0004, 0);
+            click_flags(0x0002, 0)?; click_flags(0x0004, 0)?;
         }
-        "right-click" => { click_flags(0x0008, 0); click_flags(0x0010, 0); }
-        "middle-click" => { click_flags(0x0020, 0); click_flags(0x0040, 0); }
-        "mouse-down" => { click_flags(0x0002, 0); }
-        "mouse-up" => { click_flags(0x0004, 0); }
+        "right-click" => { click_flags(0x0008, 0)?; click_flags(0x0010, 0)?; }
+        "middle-click" => { click_flags(0x0020, 0)?; click_flags(0x0040, 0)?; }
+        "mouse-down" => { click_flags(0x0002, 0)?; }
+        "mouse-up" => { click_flags(0x0004, 0)?; }
         "scroll" => {
             let delta = if amount == 0 { -480 } else { amount as i32 };
-            click_flags(0x0800, delta as u32);
+            click_flags(0x0800, delta as u32)?;
         }
         _ => return Err(format!("Delegate mouse action '{act}' to fallback")),
     }
@@ -704,7 +708,28 @@ fn native_hotkey(keys: &str) -> Result<Value, String> {
         input_type: u32,
         ki: KeybdInput,
     }
-    let send_vk = |vk: u16, up: bool| unsafe {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> isize;
+        fn GetWindowTextW(hwnd: isize, lp_string: *mut u16, n_max_count: i32) -> i32;
+    }
+    let read_fg = || unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd == 0 {
+            return (0isize, String::new());
+        }
+        let mut buf = [0u16; 256];
+        let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        let title = if len > 0 {
+            String::from_utf16_lossy(&buf[..len as usize])
+        } else {
+            String::new()
+        };
+        (hwnd, title)
+    };
+    let (hwnd_before, title_before) = read_fg();
+
+    let send_vk = |vk: u16, up: bool| -> Result<(), String> {
         let inp = Input {
             input_type: 1,
             ki: KeybdInput {
@@ -713,7 +738,14 @@ fn native_hotkey(keys: &str) -> Result<Value, String> {
                 time: 0, dw_extra_info: 0, _pad: [0u8; 8],
             },
         };
-        win32_send_input(1, &inp as *const Input as *const std::ffi::c_void, std::mem::size_of::<Input>() as i32) == 1
+        let sent = unsafe {
+            win32_send_input(1, &inp as *const Input as *const std::ffi::c_void, std::mem::size_of::<Input>() as i32)
+        };
+        if sent == 1 {
+            Ok(())
+        } else {
+            Err("SendInput keyboard event blocked or dropped (e.g. elevated window UIPI)".into())
+        }
     };
 
     let tokens: Vec<&str> = keys.split_whitespace().collect();
@@ -752,19 +784,30 @@ fn native_hotkey(keys: &str) -> Result<Value, String> {
             s if s.len() == 1 => s.as_bytes()[0] as u16,
             _ => return Err(format!("Unsupported hotkey token '{tok}'")),
         };
-        if ctrl { send_vk(0x11, false); }
-        if shift { send_vk(0x10, false); }
-        if alt { send_vk(0x12, false); }
-        send_vk(vk, false);
-        send_vk(vk, true);
-        if alt { send_vk(0x12, true); }
-        if shift { send_vk(0x10, true); }
-        if ctrl { send_vk(0x11, true); }
+        if ctrl { send_vk(0x11, false)?; }
+        if shift { send_vk(0x10, false)?; }
+        if alt { send_vk(0x12, false)?; }
+        send_vk(vk, false)?;
+        send_vk(vk, true)?;
+        if alt { send_vk(0x12, true)?; }
+        if shift { send_vk(0x10, true)?; }
+        if ctrl { send_vk(0x11, true)?; }
         if i + 1 < tokens.len() {
             std::thread::sleep(std::time::Duration::from_millis(35));
         }
     }
-    Ok(json!({ "keys": keys, "engine": "native-rust", "status": "sent" }))
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    let (hwnd_after, title_after) = read_fg();
+    let focus_changed = hwnd_after != hwnd_before;
+    let title_changed = title_after != title_before;
+    Ok(json!({
+        "keys": keys,
+        "engine": "native-rust",
+        "status": "sent",
+        "verified": focus_changed || title_changed,
+        "focusChanged": focus_changed,
+        "titleChanged": title_changed
+    }))
 }
 
 #[cfg(not(windows))]
