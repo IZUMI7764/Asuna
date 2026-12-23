@@ -427,6 +427,89 @@ fn native_window_action(_target: &str, _action: &str) -> Result<Value, String> {
     Err("Unsupported platform".into())
 }
 
+#[cfg(windows)]
+fn native_snap_window(target: &str, position: &str) -> Result<Value, String> {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[repr(C)]
+    struct MonitorInfo {
+        cb_size: u32,
+        rc_monitor: Rect,
+        rc_work: Rect,
+        dw_flags: u32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+        fn MonitorFromWindow(hwnd: isize, dw_flags: u32) -> isize;
+        fn GetMonitorInfoW(hmon: isize, lpmi: *mut MonitorInfo) -> i32;
+        fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+        fn GetWindowRect(hwnd: isize, r: *mut Rect) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+    }
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    let needle = target.trim().to_lowercase();
+    let wins = native_list_windows();
+    let arr = wins.as_array().ok_or_else(|| "Failed to list windows".to_string())?;
+    let found = arr
+        .iter()
+        .find(|w| w["title"].as_str().unwrap_or("").to_lowercase().contains(&needle))
+        .ok_or_else(|| format!("No open window matched '{target}'"))?;
+    let hwnd = found["hwnd"].as_i64().unwrap_or(0) as isize;
+    let title = found["title"].as_str().unwrap_or("").to_string();
+    unsafe {
+        let _ = ShowWindow(hwnd, 9);
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            rc_monitor: Rect { left: 0, top: 0, right: 1920, bottom: 1080 },
+            rc_work: Rect { left: 0, top: 0, right: 1920, bottom: 1040 },
+            dw_flags: 0,
+        };
+        let _ = GetMonitorInfoW(hmon, &mut mi);
+        let wa = mi.rc_work;
+        let aw = wa.right - wa.left;
+        let ah = wa.bottom - wa.top;
+        let (x, y, w, h) = match position.trim().to_lowercase().as_str() {
+            "left" => (wa.left, wa.top, aw / 2, ah),
+            "right" => (wa.left + aw / 2, wa.top, aw / 2, ah),
+            "top" => (wa.left, wa.top, aw, ah / 2),
+            "bottom" => (wa.left, wa.top + ah / 2, aw, ah / 2),
+            "center" => {
+                let cw = (aw as f64 * 0.7) as i32;
+                let ch = (ah as f64 * 0.75) as i32;
+                (wa.left + (aw - cw) / 2, wa.top + (ah - ch) / 2, cw, ch)
+            }
+            "fullscreen" => (wa.left, wa.top, aw, ah),
+            other => return Err(format!("Unknown snap position '{other}'")),
+        };
+        let _ = SetWindowPos(hwnd, 0, x, y, w, h, 0x0040);
+        let _ = SetForegroundWindow(hwnd);
+        let mut chk = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        let verified = GetWindowRect(hwnd, &mut chk) != 0
+            && (chk.left - x).abs() <= 40
+            && (chk.top - y).abs() <= 40;
+        Ok(json!({
+            "window": title,
+            "position": position,
+            "bounds": { "x": x, "y": y, "width": w, "height": h },
+            "verified": verified,
+            "engine": "native-rust"
+        }))
+    }
+}
+
+#[cfg(not(windows))]
+fn native_snap_window(_target: &str, _position: &str) -> Result<Value, String> {
+    Err("Unsupported platform".into())
+}
+
 async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, String> {
     let command = j["command"].as_str().unwrap_or("").to_lowercase();
     let action = j["action"].as_str().unwrap_or("");
@@ -443,10 +526,18 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         append_audit_log(&command, action, target, true);
         return Ok(out);
     }
-    // 4.6b Native Win32 window control (<2ms)
+    // 4.6b Native Win32 window control & snap (<2ms)
     if command == "window" {
         if let Ok(win_res) = native_window_action(target, action) {
             let out = win_res.to_string();
+            append_audit_log(&command, action, target, true);
+            return Ok(out);
+        }
+    }
+    if command == "snap" {
+        let position = j["position"].as_str().unwrap_or("");
+        if let Ok(snap_res) = native_snap_window(target, position) {
+            let out = snap_res.to_string();
             append_audit_log(&command, action, target, true);
             return Ok(out);
         }

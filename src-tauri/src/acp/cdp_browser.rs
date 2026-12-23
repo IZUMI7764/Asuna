@@ -348,6 +348,12 @@ pub async fn try_cdp_react_dm(
         r#"(async () => {{
   const rec = {rec_json}.trim().toLowerCase();
   const reaction = {react_json}.trim().toLowerCase();
+  const emojiMap = {{
+    heart: '❤️', love: '❤️', like: '👍', thumb: '👍',
+    laugh: '😂', haha: '😂', wow: '😮', sad: '😢', cry: '😢', angry: '😡'
+  }};
+  const targetEmoji = emojiMap[reaction] || {react_json}.trim() || '❤️';
+  const isHeart = (reaction === 'heart' || reaction === 'love' || targetEmoji === '❤️');
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   if (rec) {{
     const match = Array.from(document.querySelectorAll('a, div[role="button"], span'))
@@ -357,8 +363,26 @@ pub async fn try_cdp_react_dm(
   const msgs = Array.from(document.querySelectorAll('div[dir="auto"], div[role="row"]'));
   const last = msgs[msgs.length - 1];
   if (!last) return {{ ok: false, error: 'No message element found in DOM' }};
-  last.dispatchEvent(new MouseEvent('dblclick', {{ bubbles: true }}));
-  return {{ ok: true, method: 'cdp-dom', status: 'reacted', reaction }};
+  // Hover message to reveal reaction picker button
+  last.dispatchEvent(new MouseEvent('mouseenter', {{ bubbles: true }}));
+  last.dispatchEvent(new MouseEvent('mouseover', {{ bubbles: true }}));
+  await sleep(300);
+  const reactBtn = document.querySelector('[aria-label*="React" i], [aria-label*="Add reaction" i], [aria-label*="reaction" i]');
+  if (reactBtn) {{
+    reactBtn.click();
+    await sleep(300);
+    const emojiEl = Array.from(document.querySelectorAll('button, div[role="button"], span'))
+      .find(el => (el.innerText || '').trim() === targetEmoji || (el.getAttribute('aria-label') || '').includes(targetEmoji));
+    if (emojiEl) {{
+      emojiEl.click();
+      return {{ ok: true, method: 'cdp-dom-picker', status: 'reacted', emoji: targetEmoji }};
+    }}
+  }}
+  if (isHeart) {{
+    last.dispatchEvent(new MouseEvent('dblclick', {{ bubbles: true }}));
+    return {{ ok: true, method: 'cdp-dom-dblclick', status: 'reacted', emoji: '❤️' }};
+  }}
+  return {{ ok: false, error: 'Reaction picker not found for requested emoji: ' + targetEmoji }};
 }})()"#
     );
     let val = cdp_eval_on_tab(&ws_url, &js).await?;

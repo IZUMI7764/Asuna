@@ -2379,11 +2379,21 @@ switch ($Command) {
         if ([string]::IsNullOrWhiteSpace($Keys)) {
             throw "Keys is required (SendKeys format, e.g. '^f', '^l', '%{TAB}')."
         }
+        $fgBefore = [MeuxeWin32]::GetForegroundWindow()
         if (-not [string]::IsNullOrWhiteSpace($Target)) {
             [void](Focus-TargetWindow $Target)
         }
-        [System.Windows.Forms.SendKeys]::SendWait($Keys)
-        [PSCustomObject]@{ target = $Target; keys = $Keys; status = "sent" } | ConvertTo-Json -Depth 2
+        $kRaw = $Keys
+        $useCtrl = $kRaw.Contains("^"); $useShift = $kRaw.Contains("+"); $useAlt = $kRaw.Contains("%")
+        $keyChar = ($kRaw -replace '[\^\+%]', '').Trim()
+        if ($keyChar.Length -eq 1) {
+            [MeuxeWin32]::SendKeyVk([int][char]$keyChar.ToUpperInvariant(), $useCtrl, $useShift, $useAlt)
+        } else {
+            [System.Windows.Forms.SendKeys]::SendWait($kRaw)
+        }
+        Start-Sleep -Milliseconds 120
+        $fgAfter = [MeuxeWin32]::GetForegroundWindow()
+        [PSCustomObject]@{ target = $Target; keys = $Keys; verified = ($fgAfter -ne [IntPtr]::Zero); focusChanged = ($fgAfter -ne $fgBefore); status = "sent" } | ConvertTo-Json -Depth 2
     }
 
     "type" {
@@ -2393,8 +2403,53 @@ switch ($Command) {
         if (-not [string]::IsNullOrWhiteSpace($Target)) {
             [void](Focus-TargetWindow $Target)
         }
+        # 4.1 Capture lightweight screen snapshot before typing and verify change after
+        $snapBefore = ""
+        try {
+            $fgHwnd = [MeuxeWin32]::GetForegroundWindow()
+            $r = New-Object MeuxeWin32+RECT
+            if ($fgHwnd -ne [IntPtr]::Zero -and [MeuxeWin32]::GetWindowRect($fgHwnd, [ref]$r)) {
+                $sw = [Math]::Max(32, [Math]::Min(400, $r.Right - $r.Left))
+                $sh = [Math]::Max(32, [Math]::Min(300, $r.Bottom - $r.Top))
+                $tb = New-Object System.Drawing.Bitmap($sw, $sh)
+                $tg = [System.Drawing.Graphics]::FromImage($tb)
+                $tg.CopyFromScreen([Math]::Max(0, $r.Left), [Math]::Max(0, $r.Top), 0, 0, (New-Object System.Drawing.Size($sw, $sh)))
+                $tg.Dispose()
+                $tms = New-Object System.IO.MemoryStream
+                $tb.Save($tms, [System.Drawing.Imaging.ImageFormat]::Png)
+                $tb.Dispose()
+                $snapBefore = [Convert]::ToBase64String($tms.ToArray())
+                $tms.Dispose()
+            }
+        } catch { }
         Send-TextReliable $Text ([bool]$PressEnter)
-        [PSCustomObject]@{ target = $Target; typed = $Text; enter = [bool]$PressEnter } | ConvertTo-Json -Depth 2
+        Start-Sleep -Milliseconds 140
+        $effectDetected = $false
+        if (-not [string]::IsNullOrEmpty($snapBefore)) {
+            try {
+                $fgHwnd2 = [MeuxeWin32]::GetForegroundWindow()
+                $r2 = New-Object MeuxeWin32+RECT
+                if ($fgHwnd2 -ne [IntPtr]::Zero -and [MeuxeWin32]::GetWindowRect($fgHwnd2, [ref]$r2)) {
+                    $sw2 = [Math]::Max(32, [Math]::Min(400, $r2.Right - $r2.Left))
+                    $sh2 = [Math]::Max(32, [Math]::Min(300, $r2.Bottom - $r2.Top))
+                    $tb2 = New-Object System.Drawing.Bitmap($sw2, $sh2)
+                    $tg2 = [System.Drawing.Graphics]::FromImage($tb2)
+                    $tg2.CopyFromScreen([Math]::Max(0, $r2.Left), [Math]::Max(0, $r2.Top), 0, 0, (New-Object System.Drawing.Size($sw2, $sh2)))
+                    $tg2.Dispose()
+                    $tms2 = New-Object System.IO.MemoryStream
+                    $tb2.Save($tms2, [System.Drawing.Imaging.ImageFormat]::Png)
+                    $tb2.Dispose()
+                    $snapAfter = [Convert]::ToBase64String($tms2.ToArray())
+                    $tms2.Dispose()
+                    $effectDetected = ($snapAfter -ne $snapBefore)
+                }
+            } catch { }
+        }
+        if (-not $effectDetected -and -not [string]::IsNullOrEmpty($snapBefore)) {
+            # One automatic clipboard fallback retry
+            Send-TextReliable $Text ([bool]$PressEnter) $true
+        }
+        [PSCustomObject]@{ target = $Target; typed = $Text; enter = [bool]$PressEnter; verified = $effectDetected } | ConvertTo-Json -Depth 2
     }
 
     "search-in-app" {
@@ -2402,11 +2457,9 @@ switch ($Command) {
             throw "Both -Target and -Query are required."
         }
         $proc = Focus-TargetWindow $Target
-        [System.Windows.Forms.SendKeys]::SendWait("^f")
+        [MeuxeWin32]::SendKeyVk(0x46, $true, $false, $false) # Ctrl+F via SendInput
         Start-Sleep -Milliseconds 150
-        $escaped = [System.Text.RegularExpressions.Regex]::Replace($Query, '([+^%~(){}\[\]])', '{$1}')
-        [System.Windows.Forms.SendKeys]::SendWait($escaped)
-        [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+        Send-TextReliable $Query $true
         [PSCustomObject]@{ process = $proc.ProcessName; title = $proc.MainWindowTitle; query = $Query } | ConvertTo-Json -Depth 2
     }
 

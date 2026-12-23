@@ -249,7 +249,31 @@ pub struct NowPlayingInfo {
 pub fn context_now_playing() -> Result<NowPlayingInfo, String> {
     #[cfg(windows)]
     {
+        // 1. Query Windows SMTC (GlobalSystemMediaTransportControlsSessionManager) first, fall back to window titles
         let script = r#"
+try {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime] | Out-Null
+    $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 })[0]
+    function Await-Op($op, [Type]$t) {
+        $task = $asTask.MakeGenericMethod($t).Invoke($null, @($op))
+        $task.Wait()
+        $task.Result
+    }
+    $mgr = Await-Op ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+    $sess = $mgr.GetCurrentSession()
+    if ($null -ne $sess) {
+        $props = Await-Op ($sess.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+        $src = [string]$sess.SourceAppUserModelId
+        $title = [string]$props.Title
+        $artist = [string]$props.Artist
+        if (-not [string]::IsNullOrWhiteSpace($title)) {
+            $display = if (-not [string]::IsNullOrWhiteSpace($artist)) { "$artist - $title" } else { $title }
+            "$src|||$display"
+            exit 0
+        }
+    }
+} catch { }
 $hits = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } | Where-Object {
     $_.ProcessName -match 'spotify|vlc|wmplayer' -or $_.MainWindowTitle -match 'YouTube Music|Spotify| - YouTube'
 } | Select-Object -First 1
