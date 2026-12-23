@@ -1,5 +1,6 @@
 import { useRef, useEffect, useState, memo, useMemo } from "react";
 import { useLive2D } from "../hooks/useLive2D";
+import type { Live2DCatalog, Live2DController } from "../lib/live2dCatalog";
 import type { ModelMapping } from "../types";
 import { LoadingOverlay } from "./LoadingOverlay";
 import { Notice } from "./ui";
@@ -21,6 +22,8 @@ interface Props {
   onZoomChange?: (zoom: number) => void;
   onFramingChange?: (framing: "full" | "half") => void;
   onBackgroundChange?: (bg: string) => void;
+  onControllerReady?: (ctrl: Live2DController | null) => void;
+  onCatalogReady?: (catalog: Live2DCatalog | null) => void;
   getAudioLevels?: () => { volume: number; mouthOpen: number; mouthForm: number };
 }
 
@@ -36,11 +39,28 @@ export const Live2DCanvas = memo(function Live2DCanvas({
   background,
   zoom,
   framing,
+  onControllerReady,
+  onCatalogReady,
   getAudioLevels,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const { loadModel, setExpression, startLipSync, stopLipSync, setViewport, setTypingReaction, setAttentionState } =
-    useLive2D(hostRef);
+  const {
+    loadModel,
+    setExpression,
+    startLipSync,
+    stopLipSync,
+    setViewport,
+    setTypingReaction,
+    setAttentionState,
+    controller,
+  } = useLive2D(hostRef);
+
+  useEffect(() => {
+    onControllerReady?.(controller);
+    return () => {
+      onControllerReady?.(null);
+    };
+  }, [controller, onControllerReady]);
   const prevModelPath = useRef<string | null>(null);
   const prevMappingKey = useRef<string>("");
 
@@ -74,8 +94,9 @@ export const Live2DCanvas = memo(function Live2DCanvas({
     setModelLoading(true);
     setLoadError(null);
     loadModel(modelPath, modelMapping || undefined)
-      .then(() => {
+      .then((catalog) => {
         if (cancelled) return;
+        onCatalogReady?.(catalog ?? null);
         setViewport(zoom, framing, dragOffset.x, dragOffset.y);
         const expr = expressionRef.current;
         if (expr) {
