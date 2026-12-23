@@ -10,6 +10,7 @@ import {
 } from "../lib/companionActions";
 import { useWindow } from "../hooks/useWindow";
 import { Button, ExpandIcon, IconButton, Pill } from "./ui";
+import { ChatComposer } from "./chat/ChatComposer";
 
 interface FreeroamPetProps {
   avatarComponent: ReactNode;
@@ -230,14 +231,6 @@ export function FreeroamPet({
     }
   };
 
-  const submitChat = () => {
-    const trimmed = input.trim();
-    if (!trimmed) return;
-    onSend(trimmed);
-    setInput("");
-    setChatOpen(false);
-  };
-
   const activeText = caption || bubbleText;
 
   return (
@@ -341,23 +334,24 @@ export function FreeroamPet({
       {chatOpen && (
         <div
           data-pet-ui="true"
-          className="absolute bottom-12 left-2 right-2 z-30 flex gap-1.5 rounded-card bg-surface-2/95 p-1.5 shadow-float"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setChatOpen(false);
+          }}
+          className="absolute bottom-12 left-2 right-2 z-30"
         >
-          <input
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") submitChat();
-              if (e.key === "Escape") setChatOpen(false);
-            }}
-            placeholder={`Ask ${characterName}...`}
+          <ChatComposer
+            compact
             autoFocus
-            className="min-w-0 flex-1 rounded-field bg-well px-2.5 py-1 text-xs text-ink outline-none"
+            value={input}
+            onChange={setInput}
+            isStreaming={isStreaming}
+            placeholder={`Ask ${characterName}...`}
+            voice={{ isRecording: listening, onToggle: onMicToggle }}
+            onSend={(text) => {
+              onSend(text);
+              setChatOpen(false);
+            }}
           />
-          <Button size="sm" variant="primary" onClick={submitChat}>
-            Send
-          </Button>
         </div>
       )}
 
