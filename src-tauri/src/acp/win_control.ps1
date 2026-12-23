@@ -2114,79 +2114,143 @@ switch ($Command) {
         if ([string]::IsNullOrWhiteSpace($StepsJson)) {
             throw "StepsJson is required (JSON array of steps)."
         }
-        $steps = $StepsJson | ConvertFrom-Json
+        $steps = @($StepsJson | ConvertFrom-Json)
         $log = @()
+        $stepResults = @()
+        $overallStatus = "completed"
+        $stepIndex = 0
         foreach ($step in $steps) {
+            $stepIndex++
             $abortReason = [MeuxeWin32]::CheckEmergencyAbort()
             if (-not [string]::IsNullOrEmpty($abortReason)) {
-                throw "Automation aborted mid-loop: $abortReason"
+                $stepResults += [PSCustomObject]@{ step = $stepIndex; op = [string]$step.op; ok = $false; verified = $false; detail = "Automation aborted mid-loop: $abortReason" }
+                $overallStatus = "aborted"
+                break
             }
             $op = [string]$step.op
-            switch ($op.ToLowerInvariant()) {
-                "wait"       { $ms = if ($null -ne $step.ms) { [int]$step.ms } else { 300 }; Start-Sleep -Milliseconds $ms }
-                "open"       {
-                    $resApp = Resolve-AppExecutable ([string]$step.target)
-                    if ($resApp -and $resApp.target) {
-                        Start-Process -FilePath $resApp.target
-                    } else {
-                        Start-Process -FilePath ([string]$step.target)
+            $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
+            $stepOk = $false
+            $stepVerified = $false
+            $stepDetail = ""
+            try {
+                switch ($op.ToLowerInvariant()) {
+                    "wait"       {
+                        $ms = if ($null -ne $step.ms) { [int]$step.ms } else { 300 }
+                        Start-Sleep -Milliseconds $ms
+                        $stepOk = $true; $stepVerified = $true; $stepDetail = "waited ${ms}ms"
                     }
-                    Start-Sleep -Milliseconds 500
+                    "open"       {
+                        $resApp = Resolve-AppExecutable ([string]$step.target)
+                        if ($resApp -and $resApp.target) {
+                            Start-Process -FilePath $resApp.target
+                        } else {
+                            Start-Process -FilePath ([string]$step.target)
+                        }
+                        # Verify a matching process/window appeared within ~3s
+                        $opened = $false
+                        $swOpen = [System.Diagnostics.Stopwatch]::StartNew()
+                        while ($swOpen.ElapsedMilliseconds -lt 3000) {
+                            try {
+                                $found = @(Find-MatchingProcesses ([string]$step.target))
+                                if ($found.Count -gt 0) { $opened = $true; break }
+                            } catch { }
+                            Start-Sleep -Milliseconds 250
+                        }
+                        $stepOk = $true; $stepVerified = $opened; $stepDetail = $(if ($opened) { "window appeared" } else { "launched (window not yet confirmed)" })
+                    }
+                    "focus"      {
+                        $p = Focus-TargetWindow ([string]$step.target)
+                        $stepOk = $true; $stepVerified = ([MeuxeWin32]::GetForegroundWindow() -eq $p.MainWindowHandle)
+                        $stepDetail = $p.ProcessName
+                    }
+                    "hover"      { [void](Invoke-MouseAction "hover" ([int]$step.x) ([int]$step.y) -1 -1 0); $stepOk = $true; $stepVerified = $true }
+                    "move"       { [void](Invoke-MouseAction "move" ([int]$step.x) ([int]$step.y) -1 -1 0); $stepOk = $true; $stepVerified = $true }
+                    "click"      {
+                        if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
+                        $cx = if ($null -ne $step.x) { [int]$step.x } else { -1 }
+                        $cy = if ($null -ne $step.y) { [int]$step.y } else { -1 }
+                        $fgBefore = [MeuxeWin32]::GetForegroundWindow()
+                        [void](Invoke-MouseAction "click" $cx $cy -1 -1 0)
+                        Start-Sleep -Milliseconds 120
+                        $stepOk = $true; $stepVerified = ([MeuxeWin32]::GetForegroundWindow() -ne $fgBefore)
+                    }
+                    "double-click" {
+                        if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
+                        [void](Invoke-MouseAction "double-click" ([int]$step.x) ([int]$step.y) -1 -1 0)
+                        $stepOk = $true; $stepVerified = $true
+                    }
+                    "right-click"  {
+                        if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
+                        [void](Invoke-MouseAction "right-click" ([int]$step.x) ([int]$step.y) -1 -1 0)
+                        $stepOk = $true; $stepVerified = $true
+                    }
+                    "scroll"     {
+                        $sx = if ($null -ne $step.x) { [int]$step.x } else { -1 }
+                        $sy = if ($null -ne $step.y) { [int]$step.y } else { -1 }
+                        $amt = if ($null -ne $step.amount) { [int]$step.amount } else { -120 }
+                        [void](Invoke-MouseAction "scroll" $sx $sy -1 -1 $amt)
+                        $stepOk = $true; $stepVerified = $true
+                    }
+                    "ui-click"   {
+                        if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
+                        $vr = Invoke-VerifiedClick $stepTarget ([string]$step.query) $false
+                        $stepOk = $true
+                        $stepVerified = [bool]($vr.verified -or $vr.effectDetected)
+                        $stepDetail = [string]$vr.type
+                    }
+                    "type"       {
+                        $tJson = Invoke-WinControlCommand -Command "type" -Target $stepTarget -Text ([string]$step.text) -PressEnter ([bool]$step.enter)
+                        $tObj = $tJson | ConvertFrom-Json
+                        $stepOk = $true; $stepVerified = [bool]$tObj.verified; $stepDetail = [string]$tObj.verifyMethod
+                    }
+                    "hotkey"     {
+                        $hJson = Invoke-WinControlCommand -Command "hotkey" -Target $stepTarget -Keys ([string]$step.keys)
+                        $hObj = $hJson | ConvertFrom-Json
+                        $stepOk = $true; $stepVerified = [bool]$hObj.verified
+                        $stepDetail = "focus=$($hObj.focusChanged) title=$($hObj.titleChanged) px=$($hObj.pixelsChanged)"
+                    }
+                    default      { throw "Unknown automate step op '$op'." }
                 }
-                "focus"      { [void](Focus-TargetWindow ([string]$step.target)) }
-                "hover"      { [void](Invoke-MouseAction "hover" ([int]$step.x) ([int]$step.y) -1 -1 0) }
-                "move"       { [void](Invoke-MouseAction "move" ([int]$step.x) ([int]$step.y) -1 -1 0) }
-                "click"      {
-                    $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
-                    if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
-                    $cx = if ($null -ne $step.x) { [int]$step.x } else { -1 }
-                    $cy = if ($null -ne $step.y) { [int]$step.y } else { -1 }
-                    [void](Invoke-MouseAction "click" $cx $cy -1 -1 0)
-                }
-                "double-click" {
-                    $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
-                    if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
-                    [void](Invoke-MouseAction "double-click" ([int]$step.x) ([int]$step.y) -1 -1 0)
-                }
-                "right-click"  {
-                    $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
-                    if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
-                    [void](Invoke-MouseAction "right-click" ([int]$step.x) ([int]$step.y) -1 -1 0)
-                }
-                "scroll"     {
-                    $sx = if ($null -ne $step.x) { [int]$step.x } else { -1 }
-                    $sy = if ($null -ne $step.y) { [int]$step.y } else { -1 }
-                    $amt = if ($null -ne $step.amount) { [int]$step.amount } else { -120 }
-                    [void](Invoke-MouseAction "scroll" $sx $sy -1 -1 $amt)
-                }
-                "ui-click"   {
-                    # 2.7b Route through verified click helper with retry & effect detection
-                    $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
-                    if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
-                    [void](Invoke-VerifiedClick $stepTarget ([string]$step.query) $false)
-                }
-                "type"       {
-                    $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
-                    if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
-                    Send-TextReliable ([string]$step.text) ([bool]$step.enter)
-                }
-                "hotkey"     {
-                    $stepTarget = if (-not [string]::IsNullOrWhiteSpace($step.target)) { [string]$step.target } else { $Target }
-                    if (-not [string]::IsNullOrWhiteSpace($stepTarget)) { [void](Focus-TargetWindow $stepTarget) }
-                    $kRaw = ([string]$step.keys)
-                    $useCtrl = $kRaw.Contains("^"); $useShift = $kRaw.Contains("+"); $useAlt = $kRaw.Contains("%")
-                    $keyChar = ($kRaw -replace '[\^\+%]', '').Trim()
-                    if ($keyChar.Length -eq 1) {
-                        [MeuxeWin32]::SendKeyVk([int][char]$keyChar.ToUpperInvariant(), $useCtrl, $useShift, $useAlt)
+
+                # Optional expect post-condition check (same pattern as skydive)
+                $expectStr = if ($null -ne $step.expect) { [string]$step.expect } else { "" }
+                if (-not [string]::IsNullOrWhiteSpace($expectStr)) {
+                    $timeoutMs = if ($null -ne $step.timeoutMs) { [int]$step.timeoutMs } else { 2500 }
+                    $foundExp = @(Wait-ForScreenCondition {
+                        $f = @(Find-OcrElements $stepTarget $expectStr 1)
+                        if ($f.Count -eq 0) { $f = @(Find-UIElements $stepTarget $expectStr 1) }
+                        $f
+                    } $timeoutMs)
+                    if ($foundExp.Count -gt 0 -and $null -ne $foundExp[0]) {
+                        $stepVerified = $true
+                        $stepDetail = "expect matched '$expectStr'"
                     } else {
-                        [System.Windows.Forms.SendKeys]::SendWait($kRaw)
+                        $stepOk = $false
+                        $stepVerified = $false
+                        $stepDetail = "expect '$expectStr' not found within ${timeoutMs}ms"
                     }
                 }
-                default      { throw "Unknown automate step op '$op'." }
+            } catch {
+                $stepOk = $false
+                $stepVerified = $false
+                $stepDetail = $_.Exception.Message
             }
+
             $log += $op
+            $stepResults += [PSCustomObject]@{ step = $stepIndex; op = $op; ok = $stepOk; verified = $stepVerified; detail = $stepDetail }
+            $stopOnErr = if ($null -ne $step.stopOnError) { [bool]$step.stopOnError } else { $true }
+            if (-not $stepOk -and $stopOnErr) {
+                $overallStatus = "partial"
+                break
+            }
         }
-        [PSCustomObject]@{ executed = $log; status = "completed" } | ConvertTo-Json -Depth 3
+        [PSCustomObject]@{
+            executed = $log
+            status   = $overallStatus
+            total    = $steps.Count
+            passed   = @($stepResults | Where-Object { $_.ok }).Count
+            results  = $stepResults
+        } | ConvertTo-Json -Depth 4
     }
 
     "power" {
@@ -2379,10 +2443,47 @@ switch ($Command) {
         if ([string]::IsNullOrWhiteSpace($Keys)) {
             throw "Keys is required (SendKeys format, e.g. '^f', '^l', '%{TAB}')."
         }
-        $fgBefore = [MeuxeWin32]::GetForegroundWindow()
         if (-not [string]::IsNullOrWhiteSpace($Target)) {
             [void](Focus-TargetWindow $Target)
         }
+        $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
+        $fgBefore = [MeuxeWin32]::GetForegroundWindow()
+        $titleBefore = ""
+        $pidBefore = [uint32]0
+        if ($fgBefore -ne [IntPtr]::Zero) {
+            [void][MeuxeWin32]::GetWindowThreadProcessId($fgBefore, [ref]$pidBefore)
+            if ($pidBefore -gt 0) {
+                $pB = Get-Process -Id $pidBefore -ErrorAction SilentlyContinue
+                if ($pB) { $titleBefore = [string]$pB.MainWindowTitle }
+            }
+        }
+        function Get-HotkeyThumb([IntPtr]$Hwnd) {
+            try {
+                $r = New-Object MeuxeWin32+RECT
+                if ($Hwnd -eq [IntPtr]::Zero -or -not [MeuxeWin32]::GetWindowRect($Hwnd, [ref]$r)) { return "" }
+                $sx = [Math]::Max($vs.Left, $r.Left)
+                $sy = [Math]::Max($vs.Top, $r.Top)
+                $sw = [Math]::Min($vs.Right, $r.Right) - $sx
+                $sh = [Math]::Min($vs.Bottom, $r.Bottom) - $sy
+                if ($sw -lt 20 -or $sh -lt 20) { return "" }
+                $full = New-Object System.Drawing.Bitmap($sw, $sh)
+                $g = [System.Drawing.Graphics]::FromImage($full)
+                $g.CopyFromScreen($sx, $sy, 0, 0, (New-Object System.Drawing.Size($sw, $sh)))
+                $g.Dispose()
+                $th = New-Object System.Drawing.Bitmap(160, 90)
+                $tg = [System.Drawing.Graphics]::FromImage($th)
+                $tg.DrawImage($full, 0, 0, 160, 90)
+                $tg.Dispose(); $full.Dispose()
+                $ms = New-Object System.IO.MemoryStream
+                $th.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+                $th.Dispose()
+                $b64 = [Convert]::ToBase64String($ms.ToArray())
+                $ms.Dispose()
+                return $b64
+            } catch { return "" }
+        }
+        $thumbBefore = Get-HotkeyThumb $fgBefore
+
         $kRaw = $Keys
         $useCtrl = $kRaw.Contains("^"); $useShift = $kRaw.Contains("+"); $useAlt = $kRaw.Contains("%")
         $keyChar = ($kRaw -replace '[\^\+%]', '').Trim()
@@ -2391,9 +2492,33 @@ switch ($Command) {
         } else {
             [System.Windows.Forms.SendKeys]::SendWait($kRaw)
         }
-        Start-Sleep -Milliseconds 120
+        Start-Sleep -Milliseconds 160
+
         $fgAfter = [MeuxeWin32]::GetForegroundWindow()
-        [PSCustomObject]@{ target = $Target; keys = $Keys; verified = ($fgAfter -ne [IntPtr]::Zero); focusChanged = ($fgAfter -ne $fgBefore); status = "sent" } | ConvertTo-Json -Depth 2
+        $titleAfter = ""
+        $pidAfter = [uint32]0
+        if ($fgAfter -ne [IntPtr]::Zero) {
+            [void][MeuxeWin32]::GetWindowThreadProcessId($fgAfter, [ref]$pidAfter)
+            if ($pidAfter -gt 0) {
+                $pA = Get-Process -Id $pidAfter -ErrorAction SilentlyContinue
+                if ($pA) { $titleAfter = [string]$pA.MainWindowTitle }
+            }
+        }
+        $focusChanged = ($fgAfter -ne $fgBefore)
+        $titleChanged = ($titleAfter -ne $titleBefore)
+        $thumbAfter = Get-HotkeyThumb $fgAfter
+        $pixelsChanged = (-not [string]::IsNullOrEmpty($thumbBefore) -and -not [string]::IsNullOrEmpty($thumbAfter) -and $thumbAfter -ne $thumbBefore)
+        $verified = ($focusChanged -or $titleChanged -or $pixelsChanged)
+
+        [PSCustomObject]@{
+            target        = $Target
+            keys          = $Keys
+            verified      = $verified
+            focusChanged  = $focusChanged
+            titleChanged  = $titleChanged
+            pixelsChanged = $pixelsChanged
+            status        = "sent"
+        } | ConvertTo-Json -Depth 2
     }
 
     "type" {
