@@ -241,6 +241,11 @@ export function useAudioQueue() {
             setSpeaking(true);
             setSpeakingSentence(action.task.text);
             onExpressionChangeRef.current?.(action.task.expression);
+            window.dispatchEvent(
+              new CustomEvent("asuna:sentence-start", {
+                detail: { requestId: action.requestId, index: action.index },
+              }),
+            );
             const holdMs =
               import.meta.env.MODE === "test" ? 0 : captionHoldMs(action.task.text);
             if (holdMs > 0) {
@@ -256,6 +261,11 @@ export function useAudioQueue() {
         setSpeaking(true);
         setSpeakingSentence(action.task.text);
         onExpressionChangeRef.current?.(action.task.expression);
+        window.dispatchEvent(
+          new CustomEvent("asuna:sentence-start", {
+            detail: { requestId: action.requestId, index: action.index },
+          }),
+        );
         const leadPause = import.meta.env.MODE === "test" ? 0 : moodPlaybackParams(action.task.expression).leadPauseMs;
         if (leadPause > 0) {
           await new Promise((resolve) => setTimeout(resolve, leadPause));

@@ -227,9 +227,10 @@ function App() {
     };
   }, []);
 
-  // 3.1 Listen to AI `asuna:avatar-command` and `asuna:custom-motion-created`
+  // 3.1 + POLISH-2: Buffer AI `asuna:avatar-command` by (request_id, sentence_index)
+  // and flush right when that sentence begins speaking (or after a short fallback if muted).
   useEffect(() => {
-    const unlistenCmd = listen<{
+    type AvatarCmd = {
       request_id: string;
       sentence_index: number;
       kind: "motion" | "gesture" | "param" | "toggle" | "part";
@@ -237,21 +238,42 @@ function App() {
       value?: number | null;
       index?: number | null;
       blend_ms?: number | null;
-    }>("asuna:avatar-command", (event) => {
+    };
+    const pending = new Map<string, AvatarCmd[]>();
+
+    const execCmd = (cmd: AvatarCmd) => {
       const ctrl = live2dCtrlRef.current;
       if (!ctrl) return;
-      const { kind, target, value, index, blend_ms } = event.payload;
-      if (kind === "gesture") {
-        ctrl.playGesture(target);
-      } else if (kind === "motion") {
-        ctrl.playMotion(target, index ?? undefined, 2);
-      } else if (kind === "toggle") {
-        ctrl.toggleProp(target, (value ?? 1) >= 0.5, blend_ms ?? 220);
-      } else if (kind === "param") {
-        ctrl.setParameter(target, value ?? 0, blend_ms ?? 200);
-      } else if (kind === "part") {
-        ctrl.setPartOpacity(target, value ?? 1, blend_ms ?? 200);
-      }
+      const { kind, target, value, index, blend_ms } = cmd;
+      if (kind === "gesture") ctrl.playGesture(target);
+      else if (kind === "motion") ctrl.playMotion(target, index ?? undefined, 2);
+      else if (kind === "toggle") ctrl.toggleProp(target, (value ?? 1) >= 0.5, blend_ms ?? 220);
+      else if (kind === "param") ctrl.setParameter(target, value ?? 0, blend_ms ?? 200);
+      else if (kind === "part") ctrl.setPartOpacity(target, value ?? 1, blend_ms ?? 200);
+    };
+
+    const flushKey = (key: string) => {
+      const list = pending.get(key);
+      if (!list) return;
+      pending.delete(key);
+      for (const cmd of list) execCmd(cmd);
+    };
+
+    const onSentenceStart = (e: Event) => {
+      const detail = (e as CustomEvent<{ requestId: string; index: number }>).detail;
+      if (!detail) return;
+      flushKey(`${detail.requestId}:${detail.index}`);
+    };
+    window.addEventListener("asuna:sentence-start", onSentenceStart);
+
+    const unlistenCmd = listen<AvatarCmd>("asuna:avatar-command", (event) => {
+      const cmd = event.payload;
+      const key = `${cmd.request_id}:${cmd.sentence_index}`;
+      const list = pending.get(key) ?? [];
+      list.push(cmd);
+      pending.set(key, list);
+      // Fallback flush if TTS/quiet mode never fires `asuna:sentence-start`
+      window.setTimeout(() => flushKey(key), 900);
     });
 
     const unlistenCustom = listen<{ name: string; json: Motion3Json }>(
@@ -284,6 +306,7 @@ function App() {
     });
 
     return () => {
+      window.removeEventListener("asuna:sentence-start", onSentenceStart);
       void unlistenCmd.then((fn) => fn());
       void unlistenCustom.then((fn) => fn());
       void unlistenOutfit.then((fn) => fn());

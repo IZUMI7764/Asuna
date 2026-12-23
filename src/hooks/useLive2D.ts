@@ -875,6 +875,14 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
             const env = computeClipEnvelope(elapsedSec, dur, 0.15, 0.2, clipState.loop);
             for (const curve of clipState.clip.curves) {
               const raw = sampleClipCurve(curve, sampleT);
+              if (curve.target === "PartOpacity") {
+                const clamped = Math.max(0, Math.min(1, raw));
+                try {
+                  const curOp = Number(coreModel.getPartOpacityById(curve.paramId) ?? 1);
+                  coreModel.setPartOpacityById(curve.paramId, lerp(curOp, clamped, env));
+                } catch {}
+                continue;
+              }
               const v = clampParamToCatalog(catalogRef.current, curve.paramId, raw);
               try {
                 if (curve.mode === "override") {

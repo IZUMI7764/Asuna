@@ -135,8 +135,20 @@ export function motion3JsonToLive2DClip(
   const curves: Live2DClipCurve[] = [];
   if (Array.isArray(json?.Curves)) {
     for (const c of json.Curves) {
-      if (c && c.Target === "Parameter" && typeof c.Id === "string" && Array.isArray(c.Segments)) {
-        curves.push(decodeMotion3CurveToClipCurve(c, durationSec, 24, mode));
+      if (
+        c &&
+        (c.Target === "Parameter" || c.Target === "PartOpacity") &&
+        typeof c.Id === "string" &&
+        Array.isArray(c.Segments)
+      ) {
+        const decoded = decodeMotion3CurveToClipCurve(
+          c,
+          durationSec,
+          24,
+          c.Target === "PartOpacity" ? "override" : mode,
+        );
+        decoded.target = c.Target;
+        curves.push(decoded);
       }
     }
   }

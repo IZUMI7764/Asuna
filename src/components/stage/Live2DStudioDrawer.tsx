@@ -114,6 +114,8 @@ export function Live2DStudioDrawer({
   };
 
   useEffect(() => {
+    setParamValues({});
+    setPartValues({});
     if (!open || !studioId) return;
     live2dListCustomAssets(studioId)
       .then((res) => {
@@ -498,7 +500,7 @@ export function Live2DStudioDrawer({
             <button
               type="button"
               onClick={() => void handleSaveExpressionRecipe()}
-              className="w-full rounded-full bg-accent-500 px-3 py-2 text-xs font-semibold text-white transition hover:bg-accent-600"
+              className="w-full rounded-full bg-ink px-3 py-2 text-xs font-semibold text-white transition hover:bg-ink-2"
             >
               Save current sliders as .exp3.json
             </button>
@@ -738,7 +740,7 @@ export function Live2DStudioDrawer({
               <button
                 type="button"
                 onClick={() => void handleSaveMotion()}
-                className="flex-1 rounded-full bg-accent-500 py-1.5 font-semibold text-white hover:bg-accent-600"
+                className="flex-1 rounded-full bg-ink py-1.5 font-semibold text-white hover:bg-ink-2"
               >
                 Save .motion3
               </button>
@@ -818,6 +820,8 @@ export function Live2DStudioDrawer({
             controller?.resetRig();
             setParamValues({});
             setPartValues({});
+            setPinnedProps({});
+            void persistOverrides({}).catch(() => {});
             flash("Rig reset to defaults");
           }}
           className="w-full rounded-full bg-clay-100 py-2 text-xs font-semibold text-clay-700 transition hover:bg-clay-50"

@@ -69,6 +69,7 @@ export interface Live2DClipKeyframe {
 
 export interface Live2DClipCurve {
   paramId: string;
+  target?: "Parameter" | "PartOpacity";
   mode: "additive" | "override";
   keys: Live2DClipKeyframe[];
 }

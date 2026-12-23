@@ -102,9 +102,14 @@ export const Live2DCanvas = memo(function Live2DCanvas({
     loadModel(modelPath, modelMapping || undefined)
       .then((catalog) => {
         if (cancelled) return;
-        onCatalogReady?.(catalog ?? null);
         if (catalog) {
-          const studioId = catalog.modelName || modelPath;
+          // Stable studioId from parent folder + stem to avoid collisions on generic filenames (e.g. model.model3.json)
+          const pathParts = modelPath.replace(/\\/g, "/").split("/").filter(Boolean);
+          const stem = (pathParts.pop() || catalog.modelName || "live2d").replace(/\.model3\.json$/i, "");
+          const folder = pathParts.pop() || "";
+          const studioId = (folder ? `${folder}_${stem}` : stem).replace(/[^a-zA-Z0-9_-]/g, "_");
+          catalog.modelId = studioId;
+          onCatalogReady?.(catalog);
           void live2dSetActiveModel(studioId).catch(() => {});
           void live2dSaveCatalog(studioId, catalog).catch(() => {});
           void live2dListCustomAssets(studioId)
