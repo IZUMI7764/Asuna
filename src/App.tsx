@@ -241,6 +241,8 @@ function App() {
       blend_ms?: number | null;
     };
     const pending = new Map<string, AvatarCmd[]>();
+    const timers = new Map<string, number>();
+    const seenSentenceStart = new Set<string>();
 
     const execCmd = (cmd: AvatarCmd) => {
       const ctrl = live2dCtrlRef.current;
@@ -263,7 +265,18 @@ function App() {
     const onSentenceStart = (e: Event) => {
       const detail = (e as CustomEvent<{ requestId: string; index: number }>).detail;
       if (!detail) return;
-      flushKey(`${detail.requestId}:${detail.index}`);
+      const key = `${detail.requestId}:${detail.index}`;
+      seenSentenceStart.add(detail.requestId);
+      if (seenSentenceStart.size > 64) {
+        const oldest = seenSentenceStart.values().next().value;
+        if (oldest !== undefined) seenSentenceStart.delete(oldest);
+      }
+      const tid = timers.get(key);
+      if (tid !== undefined) {
+        window.clearTimeout(tid);
+        timers.delete(key);
+      }
+      flushKey(key);
     };
     window.addEventListener("asuna:sentence-start", onSentenceStart);
 
@@ -273,8 +286,14 @@ function App() {
       const list = pending.get(key) ?? [];
       list.push(cmd);
       pending.set(key, list);
-      // Fallback flush if TTS/quiet mode never fires `asuna:sentence-start`
-      window.setTimeout(() => flushKey(key), 900);
+      // Fallback flush only if TTS/quiet mode hasn't fired any `asuna:sentence-start` for this request
+      if (!seenSentenceStart.has(cmd.request_id) && !timers.has(key)) {
+        const tid = window.setTimeout(() => {
+          timers.delete(key);
+          if (!seenSentenceStart.has(cmd.request_id)) flushKey(key);
+        }, 900);
+        timers.set(key, tid);
+      }
     });
 
     const unlistenCustom = listen<{ name: string; json: Motion3Json }>(
@@ -308,6 +327,10 @@ function App() {
 
     return () => {
       window.removeEventListener("asuna:sentence-start", onSentenceStart);
+      for (const tid of timers.values()) window.clearTimeout(tid);
+      timers.clear();
+      seenSentenceStart.clear();
+      pending.clear();
       void unlistenCmd.then((fn) => fn());
       void unlistenCustom.then((fn) => fn());
       void unlistenOutfit.then((fn) => fn());
