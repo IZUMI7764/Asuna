@@ -429,6 +429,12 @@ fn parse_single_fast_action(raw: &str) -> Option<FastAction> {
                 });
             }
             "screenshot" | "take screenshot" | "take a screenshot" => {
+                return Some(FastAction::PsCommand {
+                    args: vec!["system".into(), "-Action".into(), "screenshot".into()],
+                    reply: "Saved screenshot to your Desktop.".into(),
+                });
+            }
+            "snipping tool" | "open snipping tool" | "snip" => {
                 return Some(FastAction::Win32Reply {
                     reply: "Opened snipping tool.".into(),
                     action: Win32Action::Chord(vec![win32::VK_LWIN, win32::VK_SHIFT], win32::VK_S),
@@ -670,6 +676,58 @@ fn parse_single_fast_action(raw: &str) -> Option<FastAction> {
 }
 
 #[cfg(windows)]
+fn split_outside_quotes(input: &str) -> Vec<String> {
+    let separators = [", and then ", ", and ", ", then ", " and then ", " then ", " and ", ";", ","];
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut in_quote: Option<char> = None;
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if let Some(q) = in_quote {
+            current.push(ch);
+            if ch == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            in_quote = Some(ch);
+            current.push(ch);
+            i += 1;
+            continue;
+        }
+        let rest: String = chars[i..].iter().collect();
+        let rest_lower = rest.to_lowercase();
+        let mut matched_sep = None;
+        for sep in separators {
+            if rest_lower.starts_with(sep) {
+                matched_sep = Some(sep);
+                break;
+            }
+        }
+        if let Some(sep) = matched_sep {
+            let trimmed = current.trim().to_string();
+            if !trimmed.is_empty() {
+                parts.push(trimmed);
+            }
+            current.clear();
+            i += sep.chars().count();
+            continue;
+        }
+        current.push(ch);
+        i += 1;
+    }
+    let tail = current.trim().to_string();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+#[cfg(windows)]
 fn parse_fast_actions(raw: &str) -> Option<Vec<FastAction>> {
     if raw.contains("[Attached media:") || raw.contains("uploads/") {
         return None;
@@ -677,20 +735,16 @@ fn parse_fast_actions(raw: &str) -> Option<Vec<FastAction>> {
     if let Some(single) = parse_single_fast_action(raw) {
         return Some(vec![single]);
     }
-    // Split multi-task commands on ", and ", ", then ", " and then ", " and ", " then ", ",", ";"
-    let mut normalized = raw.trim().to_string();
-    for sep in [", and then ", ", and ", ", then ", " and then ", " then ", ";", ","] {
-        normalized = normalized.replace(sep, "\n");
+    // 3.3b Avoid splitting DM message bodies like "send hey, how are you to Sam"
+    let lower = raw.trim().to_lowercase();
+    if lower.starts_with("dm ")
+        || lower.starts_with("send ")
+        || lower.starts_with("message ")
+        || lower.starts_with("text ")
+    {
+        return None;
     }
-    let mut parts: Vec<String> = Vec::new();
-    for line in normalized.lines() {
-        for sub in line.split(" and ") {
-            let trimmed = sub.trim();
-            if !trimmed.is_empty() {
-                parts.push(trimmed.to_string());
-            }
-        }
-    }
+    let parts = split_outside_quotes(raw.trim());
     if parts.len() < 2 || parts.len() > 6 {
         return None;
     }

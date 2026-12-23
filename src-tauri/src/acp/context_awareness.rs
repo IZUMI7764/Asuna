@@ -86,12 +86,7 @@ pub fn context_active_profile() -> Result<AppBehaviorProfile, String> {
                 let mut pid: u32 = 0;
                 GetWindowThreadProcessId(hwnd, &mut pid);
                 let pname = if pid > 0 {
-                    std::process::Command::new("powershell")
-                        .args(["-NoProfile", "-Command", &format!("(Get-Process -Id {pid} -ErrorAction SilentlyContinue).ProcessName")])
-                        .output()
-                        .ok()
-                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                        .unwrap_or_default()
+                    native_process_name(pid)
                 } else {
                     String::new()
                 };
@@ -104,6 +99,142 @@ pub fn context_active_profile() -> Result<AppBehaviorProfile, String> {
     {
         Ok(classify_app_profile("", ""))
     }
+}
+
+#[cfg(windows)]
+fn native_process_name(pid: u32) -> String {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn QueryFullProcessImageNameW(h: isize, flags: u32, name: *mut u16, size: *mut u32) -> i32;
+        fn CloseHandle(h: isize) -> i32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle == 0 {
+            return String::new();
+        }
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+        let _ = CloseHandle(handle);
+        if ok != 0 && len > 0 {
+            let full = String::from_utf16_lossy(&buf[..len as usize]);
+            return std::path::Path::new(&full)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+        }
+        String::new()
+    }
+}
+
+#[cfg(windows)]
+fn native_read_clipboard_text() -> Option<String> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(hwnd: isize) -> i32;
+        fn CloseClipboard() -> i32;
+        fn GetClipboardData(format: u32) -> isize;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalLock(hmem: isize) -> *const u16;
+        fn GlobalUnlock(hmem: isize) -> i32;
+    }
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe {
+        if OpenClipboard(0) == 0 {
+            return None;
+        }
+        let mut out = None;
+        let hdata = GetClipboardData(CF_UNICODETEXT);
+        if hdata != 0 {
+            let ptr = GlobalLock(hdata);
+            if !ptr.is_null() {
+                let mut len = 0usize;
+                while *ptr.add(len) != 0 && len < 8192 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(ptr, len);
+                out = Some(String::from_utf16_lossy(slice));
+                let _ = GlobalUnlock(hdata);
+            }
+        }
+        let _ = CloseClipboard();
+        out
+    }
+}
+
+fn luhn_check(digits: &str) -> bool {
+    let mut sum = 0u32;
+    let mut double = false;
+    for ch in digits.chars().rev() {
+        let Some(mut d) = ch.to_digit(10) else {
+            return false;
+        };
+        if double {
+            d *= 2;
+            if d > 9 {
+                d -= 9;
+            }
+        }
+        sum += d;
+        double = !double;
+    }
+    sum % 10 == 0
+}
+
+fn contains_sensitive_secret(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let secret_markers = [
+        "sk-",
+        "sk_live_",
+        "sk_test_",
+        "ghp_",
+        "gho_",
+        "github_pat_",
+        "aiza",
+        "akia",
+        "xoxb-",
+        "xoxp-",
+        "bearer ",
+        "api_key",
+        "apikey",
+        "access_token",
+        "client_secret",
+        "password=",
+        "passwd",
+        "secret=",
+        "private key",
+        "begin rsa",
+        "begin openssh",
+        "eyj",
+    ];
+    if secret_markers.iter().any(|s| lower.contains(s)) {
+        return true;
+    }
+    // 3.5b Regex checks for OTPs, .env/KEY=VALUE secrets, and Luhn-valid credit card numbers
+    if let Ok(re_otp) = regex::Regex::new(r"(?i)\b(?:otp|code|pin|passcode|verification)\D{0,10}\d{4,8}\b") {
+        if re_otp.is_match(text) {
+            return true;
+        }
+    }
+    if let Ok(re_env) = regex::Regex::new(r"(?i)(?:api_key|token|secret|password|passwd|auth|db_pass|private_key)\s*[:=]\s*\S{6,}") {
+        if re_env.is_match(text) {
+            return true;
+        }
+    }
+    if let Ok(re_cc) = regex::Regex::new(r"\b(?:\d[ -]*?){13,19}\b") {
+        for m in re_cc.find_iter(text) {
+            let digits: String = m.as_str().chars().filter(|c| c.is_ascii_digit()).collect();
+            if (13..=19).contains(&digits.len()) && luhn_check(&digits) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 // 11.2 Media Awareness
@@ -160,6 +291,14 @@ if ($hits) { "$($hits.ProcessName)|||$($hits.MainWindowTitle)" }
 pub async fn context_describe_scene(state: State<'_, Arc<AppState>>) -> Result<String, String> {
     #[cfg(windows)]
     {
+        // 3.1b Prefer warm native HTTP daemon first; fall back to PowerShell if unreachable
+        let payload = serde_json::json!({
+            "command": "screen-read",
+            "limit": 30
+        });
+        if let Ok(body) = crate::acp::daemon_client::call_daemon_act(&payload).await {
+            return Ok(body.trim().to_string());
+        }
         let script = crate::acp::run::companion_home_dir(&state.data_dir)
             .join("tools")
             .join("win-control.ps1");
@@ -225,43 +364,13 @@ pub fn context_notification_digest(state: State<'_, Arc<AppState>>) -> Result<St
 pub fn context_clipboard_safe() -> Result<Option<String>, String> {
     #[cfg(windows)]
     {
-        let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", "Get-Clipboard -Format Text -ErrorAction SilentlyContinue"])
-            .output()
-            .map_err(|e| e.to_string())?;
-        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        // 3.5b Native Win32 clipboard read + regex/Luhn secret redaction
+        let text = native_read_clipboard_text().unwrap_or_default().trim().to_string();
         if text.is_empty() {
             return Ok(None);
         }
-        let lower = text.to_lowercase();
-        let secret_markers = [
-            "sk-",
-            "sk_live_",
-            "sk_test_",
-            "ghp_",
-            "gho_",
-            "github_pat_",
-            "aiza",
-            "akia",
-            "xoxb-",
-            "xoxp-",
-            "bearer ",
-            "api_key",
-            "apikey",
-            "access_token",
-            "client_secret",
-            "password=",
-            "passwd",
-            "secret=",
-            "private key",
-            "begin rsa",
-            "begin openssh",
-            "eyj",
-        ];
-        for secret in secret_markers {
-            if lower.contains(secret) {
-                return Ok(Some("[Redacted: clipboard appears to contain sensitive credentials]".into()));
-            }
+        if contains_sensitive_secret(&text) {
+            return Ok(Some("[Redacted: clipboard appears to contain sensitive credentials]".into()));
         }
         let capped: String = text.chars().take(500).collect();
         return Ok(Some(capped));

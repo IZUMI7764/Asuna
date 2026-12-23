@@ -214,9 +214,9 @@ async fn run_auto_reply_loop(app: AppHandle, companion_home: PathBuf) {
 
     #[cfg(windows)]
     {
-        let mut last_chat_signature = String::new();
-        let mut last_reply_at: u64 = 0;
-        let mut initialized = false;
+        use std::collections::HashMap;
+        // 3.6b Per-contact signature & cooldown tracking (last_sig, last_reply_unix_secs)
+        let mut contact_state: HashMap<String, (String, u64)> = HashMap::new();
 
         loop {
             let cfg = {
@@ -247,25 +247,29 @@ async fn run_auto_reply_loop(app: AppHandle, companion_home: PathBuf) {
                         })
                         .unwrap_or_default();
 
+                    let contact_filter = cfg.contact_filter.trim();
+                    let target_contact = if contact_filter.is_empty() {
+                        parsed["windowTitle"]
+                            .as_str()
+                            .unwrap_or(&cfg.platform)
+                            .to_string()
+                    } else {
+                        contact_filter.to_string()
+                    };
+                    let state_key = format!("{}:{}", cfg.platform.to_lowercase(), target_contact.to_lowercase());
                     let now_ts = now_unix_secs();
-                    let cooldown_ok = now_ts.saturating_sub(last_reply_at) >= 30;
-                    if !initialized {
-                        last_chat_signature = chat_lines;
-                        initialized = true;
-                    } else if !chat_lines.is_empty() && chat_lines != last_chat_signature && cooldown_ok {
-                        last_reply_at = now_ts;
-                        let target_contact = if cfg.contact_filter.trim().is_empty() {
-                            parsed["windowTitle"]
-                                .as_str()
-                                .unwrap_or(&cfg.platform)
-                                .to_string()
-                        } else {
-                            cfg.contact_filter.trim().to_string()
-                        };
 
+                    let Some((last_sig, last_reply_at)) = contact_state.get(&state_key).cloned() else {
+                        contact_state.insert(state_key, (chat_lines, 0));
+                        tokio::time::sleep(std::time::Duration::from_secs(cfg.poll_interval_secs)).await;
+                        continue;
+                    };
+
+                    let cooldown_ok = now_ts.saturating_sub(last_reply_at) >= 30;
+                    if !chat_lines.is_empty() && chat_lines != last_sig && cooldown_ok {
                         let mut actions_done = Vec::new();
                         if cfg.mode == "react" || cfg.mode == "both" {
-                            let react_args: Vec<&str> = if cfg.contact_filter.trim().is_empty() {
+                            let react_args: Vec<&str> = if contact_filter.is_empty() {
                                 vec!["react-dm", "-Target", &cfg.platform, "-Text", &cfg.reaction]
                             } else {
                                 vec![
@@ -273,7 +277,7 @@ async fn run_auto_reply_loop(app: AppHandle, companion_home: PathBuf) {
                                     "-Target",
                                     &cfg.platform,
                                     "-Query",
-                                    cfg.contact_filter.trim(),
+                                    contact_filter,
                                     "-Text",
                                     &cfg.reaction,
                                 ]
@@ -284,31 +288,27 @@ async fn run_auto_reply_loop(app: AppHandle, companion_home: PathBuf) {
                         }
 
                         if cfg.mode == "reply" || cfg.mode == "both" {
-                            let sent_ok = if cfg.contact_filter.trim().is_empty() {
-                                run_win_control(
-                                    &companion_home,
-                                    &["type", "-Target", &cfg.platform, "-Text", &cfg.reply_text, "-PressEnter"],
-                                )
-                                .await
-                                .is_ok()
-                            } else {
-                                run_win_control(
+                            // 3.6b Never blindly auto-type when contact_filter is empty / recipient unverified
+                            if !contact_filter.is_empty() {
+                                let sent_ok = run_win_control(
                                     &companion_home,
                                     &[
                                         "send-dm",
                                         "-Target",
                                         &cfg.platform,
                                         "-Query",
-                                        cfg.contact_filter.trim(),
+                                        contact_filter,
                                         "-Text",
                                         &cfg.reply_text,
                                     ],
                                 )
                                 .await
-                                .is_ok()
-                            };
-                            if sent_ok {
-                                actions_done.push("replied".to_string());
+                                .is_ok();
+                                if sent_ok {
+                                    actions_done.push("replied".to_string());
+                                }
+                            } else {
+                                actions_done.push("skipped reply (set contact filter to verify recipient)".to_string());
                             }
                         }
 
@@ -330,7 +330,7 @@ async fn run_auto_reply_loop(app: AppHandle, companion_home: PathBuf) {
                             let _ = app.emit("auto-reply:event", entry);
                         }
 
-                        last_chat_signature = chat_lines;
+                        contact_state.insert(state_key, (chat_lines, now_ts));
                     }
                 }
             }
