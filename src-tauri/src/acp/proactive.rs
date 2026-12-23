@@ -181,14 +181,14 @@ pub fn start_proactive_monitor(app: AppHandle, data_dir: PathBuf) {
                     continue;
                 }
 
-                // 4.4 Late-night continuous coding gentle tease (>2.5h, max once per session)
+                // 4.4 Late-night continuous activity gentle tease (>2.5h, max once per session)
                 if (hour >= 23 || hour < 5) && active_minutes >= 150 && !late_tease_sent && idle < 120 {
                     late_tease_sent = true;
                     let _ = app.emit(
                         "asuna:proactive",
                         ProactiveEvent {
                             kind: "late_night_tease".to_string(),
-                            message: "Over two and a half hours straight this late? Grab some water and stretch for a minute, hero.".to_string(),
+                            message: "Over two and a half hours going strong this late? Grab some water and stretch for a minute, hero.".to_string(),
                             expression: "smirk".to_string(),
                             idle_seconds: idle,
                         },
@@ -196,19 +196,19 @@ pub fn start_proactive_monitor(app: AppHandle, data_dir: PathBuf) {
                     continue;
                 }
 
-                // 4.4 Repeat track comment via native SMTC (45 min cooldown)
+                // 4.4 Long-listening track vibe comment via native SMTC (5 min threshold, 45 min cooldown)
                 if idle < 180 && now.saturating_sub(last_song_comment_at) >= 45 * 60 {
                     if let Ok(np) = crate::acp::context_awareness::context_now_playing() {
                         if np.active && !np.title.trim().is_empty() {
                             if np.title == last_song_title {
                                 song_repeat_count = song_repeat_count.saturating_add(1);
-                                if song_repeat_count == 3 {
+                                if song_repeat_count == 5 {
                                     last_song_comment_at = now;
                                     let _ = app.emit(
                                         "asuna:proactive",
                                         ProactiveEvent {
                                             kind: "music_vibe".to_string(),
-                                            message: format!("Still looping \"{}\"? Must be hitting the right vibe right now.", np.title),
+                                            message: format!("Vibing to \"{}\"? That one's been on for a bit.", np.title),
                                             expression: "happy".to_string(),
                                             idle_seconds: idle,
                                         },
