@@ -68,18 +68,42 @@ const EMOTION_PRESETS = [
   VRMExpressionPresetName.Sad,
   VRMExpressionPresetName.Relaxed,
   VRMExpressionPresetName.Surprised,
+  VRMExpressionPresetName.Neutral,
 ];
 
-function applyEmotion(vrm: VRM, expressionName: string) {
-  if (!vrm.expressionManager) return;
-  for (const preset of EMOTION_PRESETS) {
-    vrm.expressionManager.setValue(preset, 0);
+function computeTargetWeights(presetName: string, rawName: string): Record<string, number> {
+  const weights: Record<string, number> = {};
+  for (const p of EMOTION_PRESETS) weights[p] = 0;
+
+  const lower = (rawName || "").toLowerCase();
+  if (!presetName) {
+    weights[VRMExpressionPresetName.Neutral] = 1;
+    return weights;
   }
-  // VRM 0 models often leave Neutral at 1; that blend washes out angry/sad.
-  vrm.expressionManager.setValue(VRMExpressionPresetName.Neutral, expressionName ? 0 : 1);
-  if (expressionName) {
-    vrm.expressionManager.setValue(expressionName, 1);
+
+  // Blend softer moods so transitions feel natural instead of stark 0/1 snaps
+  if (lower.includes("smirk")) {
+    weights[VRMExpressionPresetName.Happy] = 0.45;
+    weights[VRMExpressionPresetName.Relaxed] = 0.35;
+  } else if (lower.includes("blush") || lower.includes("shy") || lower.includes("embarrass")) {
+    weights[VRMExpressionPresetName.Happy] = 0.3;
+    weights[VRMExpressionPresetName.Relaxed] = 0.35;
+  } else {
+    weights[presetName] = 1;
   }
+  return weights;
+}
+
+function isLateNightCozy(rawEmotion: string): boolean {
+  const hour = new Date().getHours();
+  if (hour < 1 || hour >= 5) return false;
+  const lower = (rawEmotion || "").toLowerCase();
+  return !lower.includes("excited") && !lower.includes("angry");
+}
+
+function isShyEmotion(rawEmotion: string): boolean {
+  const lower = (rawEmotion || "").toLowerCase();
+  return lower.includes("blush") || lower.includes("embarrass") || lower.includes("shy");
 }
 
 const ORBIT_ROTATE_SPEED = 0.005;
@@ -122,6 +146,34 @@ export function useVRM(
   const speakStartRef = useRef(0);
   const headBaseRotationRef = useRef<{ x: number; y: number; z: number } | null>(null);
   const currentEmotionRef = useRef("");
+  const rawEmotionRef = useRef("neutral");
+  const targetWeightsRef = useRef<Record<string, number>>({ [VRMExpressionPresetName.Neutral]: 1 });
+  const currentWeightsRef = useRef<Record<string, number>>({ [VRMExpressionPresetName.Neutral]: 1 });
+
+  // Cursor gaze / attention state (3.2 & 3.3)
+  const gazeTargetRef = useRef({ x: 0, y: 0 });
+  const gazeCurrentRef = useRef({ x: 0, y: 0 });
+  const lastPointerMoveRef = useRef(Date.now());
+  const lookTargetObjRef = useRef<THREE.Object3D | null>(null);
+  const userTypingRef = useRef(false);
+  const listeningRef = useRef(false);
+  const thinkingRef = useRef(false);
+
+  // Breathing & weight shift state (3.4)
+  const weightShiftRef = useRef({ x: 0, targetX: 0, nextMs: Date.now() + 9000 });
+
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
+      const nx = Math.max(-1, Math.min(1, (e.clientX / w) * 2 - 1));
+      const ny = Math.max(-1, Math.min(1, -((e.clientY / h) * 2 - 1)));
+      gazeTargetRef.current = { x: nx, y: ny };
+      lastPointerMoveRef.current = Date.now();
+    };
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    return () => window.removeEventListener("pointermove", onPointerMove);
+  }, []);
   const blinkSchedulerRef = useRef(
     createBlinkScheduler({
       minIntervalMs: VRM_BLINK_MIN_MS,
@@ -474,14 +526,30 @@ export function useVRM(
       }
 
       const delta = clock.getDelta();
+      const dt = Math.min(0.1, delta);
       const now = Date.now();
+      const tSec = now / 1000;
 
       // Update animation mixer
       mixerRef.current?.update(delta);
 
-      // VRMA clips often include expression tracks that zero the face every frame.
-      // Re-apply the current emotion after the mixer so the face actually sticks.
-      applyEmotion(vrm, currentEmotionRef.current);
+      // ========== 3.1 SMOOTH EXPRESSION CROSS-FADING ==========
+      if (vrm.expressionManager) {
+        const tgt = targetWeightsRef.current;
+        const cur = currentWeightsRef.current;
+        const returningNeutral = !currentEmotionRef.current;
+        const rate = returningNeutral ? 3.2 : 8.0; // ~450ms decay to neutral, ~180-250ms ease
+        const alpha = Math.min(1, dt * rate);
+
+        const keys = new Set([...Object.keys(tgt), ...Object.keys(cur)]);
+        for (const name of keys) {
+          const targetVal = tgt[name] ?? 0;
+          const prevVal = cur[name] ?? 0;
+          const nextVal = prevVal + (targetVal - prevVal) * alpha;
+          cur[name] = Math.abs(nextVal - targetVal) < 0.002 ? targetVal : nextVal;
+          vrm.expressionManager.setValue(name, cur[name]);
+        }
+      }
 
       // Post-animation arm correction: bring arms down from T-pose
       // The animation delta may be near-zero for arms in breathing idle,
@@ -496,11 +564,99 @@ export function useVRM(
         if (rightUpperArm) {
           rightUpperArm.rotation.z = lerp(rightUpperArm.rotation.z, -0.6, 0.1);
         }
+
+        // ========== 3.4 BREATHING, WEIGHT SHIFT & LISTENING LEAN-IN ==========
+        const chest = vrm.humanoid.getNormalizedBoneNode("chest");
+        const spine = vrm.humanoid.getNormalizedBoneNode("spine");
+        const hips = vrm.humanoid.getNormalizedBoneNode("hips");
+        const breathSine = Math.sin((tSec * Math.PI * 2) / 4.2);
+        if (chest) {
+          chest.rotation.x += breathSine * 0.015;
+        }
+        if (spine) {
+          const leanIn = listeningRef.current ? 0.04 : 0;
+          spine.rotation.x += breathSine * 0.008 + leanIn;
+        }
+        if (hips) {
+          const ws = weightShiftRef.current;
+          if (now >= ws.nextMs) {
+            ws.targetX = (Math.random() - 0.5) * 0.025;
+            ws.nextMs = now + 8000 + Math.random() * 6000;
+          }
+          ws.x = lerp(ws.x, ws.targetX, Math.min(1, dt * 1.2));
+          hips.rotation.z += ws.x;
+        }
       }
 
-      // ========== BLINKING ==========
+      // ========== 3.2 & 3.3 GAZE TRACKING, SHY AVERSION, TYPING & THINKING ==========
+      let gx = gazeTargetRef.current.x;
+      let gy = gazeTargetRef.current.y;
+      if (thinkingRef.current && !speakingRef.current) {
+        // Classic human thinking glance upward-right
+        gx = 0.45;
+        gy = 0.38;
+      } else if (userTypingRef.current) {
+        // Attentive glance down toward composer
+        gx *= 0.25;
+        gy = -0.35;
+      } else if (now - lastPointerMoveRef.current > 4000) {
+        // Subtle idle living saccades
+        gx = Math.sin(tSec * 0.47) * 0.22 + Math.sin(tSec * 1.13) * 0.08;
+        gy = Math.sin(tSec * 0.31) * 0.12;
+      }
+      if (isShyEmotion(rawEmotionRef.current)) {
+        gx = Math.min(1, gx + 0.35);
+        gy = Math.max(-1, gy - 0.2);
+      }
+      const gazeAlpha = Math.min(1, dt * 4.0);
+      gazeCurrentRef.current.x = lerp(gazeCurrentRef.current.x, gx, gazeAlpha);
+      gazeCurrentRef.current.y = lerp(gazeCurrentRef.current.y, gy, gazeAlpha);
+
+      if (vrm.lookAt) {
+        if (!lookTargetObjRef.current) {
+          const obj = new THREE.Object3D();
+          scene.add(obj);
+          lookTargetObjRef.current = obj;
+        }
+        const lt = lookTargetObjRef.current;
+        lt.position.set(
+          gazeCurrentRef.current.x * 1.4,
+          1.35 + gazeCurrentRef.current.y * 0.7,
+          camera.position.z * 0.85,
+        );
+        vrm.lookAt.target = lt;
+      }
+
+      if (vrm.humanoid) {
+        const head = vrm.humanoid.getNormalizedBoneNode("head");
+        const neck = vrm.humanoid.getNormalizedBoneNode("neck");
+        const tilt = userTypingRef.current
+          ? 0.06
+          : thinkingRef.current && !speakingRef.current
+            ? -0.05
+            : 0;
+        const microNod = listeningRef.current
+          ? Math.pow(Math.max(0, Math.sin((tSec * Math.PI * 2) / 2.5)), 8) * 0.05
+          : 0;
+        if (neck) {
+          neck.rotation.y += gazeCurrentRef.current.x * 0.05;
+          neck.rotation.x += -gazeCurrentRef.current.y * 0.04;
+        }
+        if (head && !speakingRef.current) {
+          head.rotation.y += gazeCurrentRef.current.x * 0.14;
+          head.rotation.x += -gazeCurrentRef.current.y * 0.1 + microNod;
+          head.rotation.z += tilt;
+        }
+      }
+
+      // ========== BLINKING (+ 3.4 LATE-NIGHT COZY SOFTENING) ==========
+      const cozyLate = isLateNightCozy(rawEmotionRef.current);
       const blinkWeight = blinkSchedulerRef.current.update(now);
-      vrm.expressionManager?.setValue(VRMExpressionPresetName.Blink, blinkWeight);
+      const restBlinkFloor = cozyLate ? 0.12 : 0;
+      vrm.expressionManager?.setValue(
+        VRMExpressionPresetName.Blink,
+        Math.max(restBlinkFloor, blinkWeight),
+      );
 
       // ========== LIP SYNC ==========
       const lipDriver = lipSyncDriverRef.current;
@@ -833,8 +989,9 @@ export function useVRM(
 
     const preset = expressionName.startsWith(ANIMATION_MAPPING_PREFIX)
       ? "" : resolveVrmExpressionName(expressionName, availableExpressionsRef.current);
+    rawEmotionRef.current = expressionName;
     currentEmotionRef.current = preset;
-    applyEmotion(vrm, preset);
+    targetWeightsRef.current = computeTargetWeights(preset, expressionName);
     animationPlayerRef.current?.setExpression(expressionName);
 
     console.log(`[VRM] Expression: "${expressionName}"${preset && preset !== expressionName ? ` → "${preset}"` : ""}`);
@@ -912,8 +1069,13 @@ export function useVRM(
     [canvasRef, syncStageLayout],
   );
 
-  const setTypingReaction = useCallback((_isTyping: boolean) => {
-    // Handled by the animation system: no manual bone manipulation needed
+  const setTypingReaction = useCallback((isTyping: boolean) => {
+    userTypingRef.current = isTyping;
+  }, []);
+
+  const setAttentionState = useCallback((opts: { listening?: boolean; thinking?: boolean }) => {
+    if (opts.listening !== undefined) listeningRef.current = opts.listening;
+    if (opts.thinking !== undefined) thinkingRef.current = opts.thinking;
   }, []);
 
   return {
@@ -926,6 +1088,7 @@ export function useVRM(
     resetPan,
     resetOrbit: resetOrbitRotation,
     setTypingReaction,
+    setAttentionState,
     handlePointerDown,
     handlePointerMove,
     handlePointerUp: endPointerDrag,

@@ -10,6 +10,8 @@ interface Props {
   expression: string;
   speaking: boolean;
   userTyping: boolean;
+  listening?: boolean;
+  thinking?: boolean;
   uiMode?: "full" | "mini";
   background: string;
   zoom: number;
@@ -29,6 +31,8 @@ export const VRMCanvas = memo(function VRMCanvas({
   expression,
   speaking,
   userTyping,
+  listening = false,
+  thinking = false,
   uiMode = "full",
   background,
   zoom,
@@ -50,6 +54,7 @@ export const VRMCanvas = memo(function VRMCanvas({
     resetPan,
     resetOrbit,
     setTypingReaction,
+    setAttentionState,
     handlePointerDown,
     handlePointerMove,
     handlePointerUp,
@@ -166,6 +171,10 @@ export const VRMCanvas = memo(function VRMCanvas({
   useEffect(() => {
     setTypingReaction(userTyping);
   }, [userTyping, setTypingReaction]);
+
+  useEffect(() => {
+    setAttentionState({ listening, thinking });
+  }, [listening, thinking, setAttentionState]);
 
   useEffect(() => {
     if (!wheelZoom || !modelPath) return;

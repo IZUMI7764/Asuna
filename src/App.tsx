@@ -73,6 +73,8 @@ type AvatarStageProps = {
     expression: string;
     speaking: boolean;
     userTyping: boolean;
+    listening?: boolean;
+    thinking?: boolean;
     uiMode: "full" | "mini";
     background: string;
     zoom: number;
@@ -593,6 +595,8 @@ function App() {
       expression: currentExpression,
       speaking,
       userTyping,
+      listening,
+      thinking: isStreaming && !speaking,
       uiMode: isMiniMode ? "mini" as const : "full" as const,
       background,
       zoom,
@@ -603,7 +607,7 @@ function App() {
       onFramingChange: handleFramingChange,
       getAudioLevels,
     }),
-    [modelPath, currentExpression, speaking, userTyping, isMiniMode, background, zoom, framing, viewResetTick, getAudioLevels, handleFramingChange]
+    [modelPath, currentExpression, speaking, userTyping, listening, isStreaming, isMiniMode, background, zoom, framing, viewResetTick, getAudioLevels, handleFramingChange]
   );
 
   const avatarCanvas = (

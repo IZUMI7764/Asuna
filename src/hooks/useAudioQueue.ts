@@ -41,18 +41,27 @@ function moodPlaybackParams(expression?: string): { rate: number; volume: number
   let volume = quiet ? 0.55 : 1.0;
   let leadPauseMs = 0;
 
-  if (lower.includes("smirk") || lower.includes("teas") || lower.includes("excited")) {
-    rate = 1.06;
+  if (lower.includes("excited") || lower.includes("happy")) {
+    rate = 1.04;
+  } else if (lower.includes("smirk") || lower.includes("teas")) {
+    rate = 0.98;
+    leadPauseMs = 90;
   } else if (lower.includes("angr") || lower.includes("annoy")) {
     rate = 0.97;
-  } else if (lower.includes("blush") || lower.includes("shy") || lower.includes("tender") || lower.includes("embarrass")) {
-    rate = 0.93;
-    volume = Math.min(volume, 0.85);
-    leadPauseMs = 200;
+  } else if (
+    lower.includes("blush") ||
+    lower.includes("shy") ||
+    lower.includes("tender") ||
+    lower.includes("embarrass") ||
+    lower.includes("care")
+  ) {
+    rate = 0.95;
+    volume = Math.min(volume, 0.86);
+    leadPauseMs = 180;
   } else if (lower.includes("sad") || lower.includes("miss")) {
-    rate = 0.92;
-    volume = Math.min(volume, 0.8);
-    leadPauseMs = 240;
+    rate = 0.95;
+    volume = Math.min(volume, 0.82);
+    leadPauseMs = 220;
   } else if (lower.includes("sleep")) {
     rate = 0.88;
     volume = Math.min(volume, 0.65);
@@ -176,8 +185,27 @@ export function useAudioQueue() {
     cancelSystemSpeech();
     const current = currentPlaybackRef.current;
     if (!current) return;
-    current.audio?.pause();
-    current.finish();
+    const audio = current.audio;
+    if (audio && !audio.paused && audio.volume > 0.02) {
+      // 3.5 Smooth 120ms barge-in fade-out to avoid harsh audio clicks
+      const startVol = audio.volume;
+      const startMs = performance.now();
+      const fadeMs = 120;
+      const step = () => {
+        const elapsed = performance.now() - startMs;
+        if (elapsed >= fadeMs || audio.paused) {
+          audio.pause();
+          current.finish();
+          return;
+        }
+        audio.volume = Math.max(0, startVol * (1 - elapsed / fadeMs));
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    } else {
+      audio?.pause();
+      current.finish();
+    }
   }, []);
 
   const processQueue = useCallback(async () => {

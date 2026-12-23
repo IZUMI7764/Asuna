@@ -147,6 +147,25 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
   const isSleepingRef = useRef(false);
   const audioLevelsGetterRef = useRef<(() => AudioLevels) | null>(null);
   const typingReactionRef = useRef<(() => void) | null>(null);
+  const gazeTargetRef = useRef({ x: 0, y: 0 });
+  const gazeCurrentRef = useRef({ x: 0, y: 0 });
+  const lastPointerMoveRef = useRef(Date.now());
+  const listeningRef = useRef(false);
+  const thinkingRef = useRef(false);
+  const userTypingRef = useRef(false);
+
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
+      const nx = Math.max(-1, Math.min(1, (e.clientX / w) * 2 - 1));
+      const ny = Math.max(-1, Math.min(1, -((e.clientY / h) * 2 - 1)));
+      gazeTargetRef.current = { x: nx, y: ny };
+      lastPointerMoveRef.current = Date.now();
+    };
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    return () => window.removeEventListener("pointermove", onPointerMove);
+  }, []);
   const mouseCleanupRef = useRef<(() => void) | null>(null);
   const loadGenerationRef = useRef(0);
   const viewportRef = useRef({
@@ -410,9 +429,31 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
       saccadeX = lerp(saccadeX, saccadeTargetX, sacAlpha);
       saccadeY = lerp(saccadeY, saccadeTargetY, sacAlpha);
 
+      // --- 3.2 & 3.3 Natural cursor gaze, shy aversion, typing & thinking ---
+      const rawExpr = (debugRef.current.currentEmotion || "").toLowerCase();
+      let gx = gazeTargetRef.current.x;
+      let gy = gazeTargetRef.current.y;
+      if (thinkingRef.current && !lipSyncActiveRef.current) {
+        gx = 0.45;
+        gy = 0.38;
+      } else if (userTypingRef.current) {
+        gx *= 0.25;
+        gy = -0.35;
+      } else if (now - lastPointerMoveRef.current > 4000) {
+        gx = saccadeX;
+        gy = saccadeY;
+      }
+      if (rawExpr.includes("blush") || rawExpr.includes("embarrass") || rawExpr.includes("shy")) {
+        gx = Math.min(1, gx + 0.35);
+        gy = Math.max(-1, gy - 0.2);
+      }
+      const gazeAlpha = 1 - Math.exp(-4.0 * dt);
+      gazeCurrentRef.current.x = lerp(gazeCurrentRef.current.x, gx, gazeAlpha);
+      gazeCurrentRef.current.y = lerp(gazeCurrentRef.current.y, gy, gazeAlpha);
+
       try {
-        coreModel.addParameterValueById("ParamEyeBallX", saccadeX);
-        coreModel.addParameterValueById("ParamEyeBallY", saccadeY);
+        coreModel.addParameterValueById("ParamEyeBallX", gazeCurrentRef.current.x);
+        coreModel.addParameterValueById("ParamEyeBallY", gazeCurrentRef.current.y);
       } catch {}
 
       // --- 7.5 Idle Fidget Library ---
@@ -524,9 +565,14 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
         coreModel.setParameterValueById("ParamBrowRY", cur.browY + microBrowY);
       } catch {}
       try {
-        coreModel.addParameterValueById("ParamAngleX", cur.angleX + fidAngleX);
-        coreModel.addParameterValueById("ParamAngleY", cur.angleY + fidAngleY);
-        coreModel.addParameterValueById("ParamAngleZ", cur.angleZ + fidAngleZ);
+        const tSec = now / 1000;
+        const nod = listeningRef.current
+          ? Math.pow(Math.max(0, Math.sin((tSec * Math.PI * 2) / 2.5)), 8) * 3.0
+          : 0;
+        const tilt = userTypingRef.current ? 3.5 : thinkingRef.current && !lipSyncActiveRef.current ? -2.8 : 0;
+        coreModel.addParameterValueById("ParamAngleX", cur.angleX + fidAngleX + gazeCurrentRef.current.x * 7.5);
+        coreModel.addParameterValueById("ParamAngleY", cur.angleY + fidAngleY + gazeCurrentRef.current.y * 5.0 - nod);
+        coreModel.addParameterValueById("ParamAngleZ", cur.angleZ + fidAngleZ + tilt);
       } catch {}
 
       // --- Random blinking with occasional double blinks (disabled when sleeping) ---
@@ -536,8 +582,11 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
           coreModel.setParameterValueById(params.eyeRightOpen, cur.eyeOpen);
         } catch {}
       } else {
+        const hour = new Date().getHours();
+        const isLate = hour >= 1 && hour < 5 && !rawExpr.includes("excited") && !rawExpr.includes("angry");
         const blinkClose = blinkScheduler.update(now);
-        const baseEye = Math.max(0.05, Math.min(1.0, cur.eyeOpen + fidEyeDelta + microEyeDelta));
+        const lateCap = isLate ? 0.88 : 1.0;
+        const baseEye = Math.max(0.05, Math.min(lateCap, cur.eyeOpen + fidEyeDelta + microEyeDelta));
         const eyeOpen = blinkClose > 0 ? Math.max(0, baseEye * (1 - blinkClose)) : baseEye;
         if (blinkClose > 0 || Math.abs(baseEye - 1.0) > 0.04) {
           try {
@@ -953,6 +1002,7 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
 
   // Typing awareness
   const setTypingReaction = useCallback((isTyping: boolean) => {
+    userTypingRef.current = isTyping;
     const model = modelRef.current;
     if (!model) return;
 
@@ -967,25 +1017,19 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
         try {
           const elapsed = (Date.now() - startTime) / 1000;
           const coreModel = model.internalModel.coreModel;
-          // Curious head tilt + slight lean
-          coreModel.setParameterValueById("ParamAngleZ", Math.sin(elapsed * 2) * 5 + 5);
-          coreModel.setParameterValueById("ParamAngleY", 3);
-          // Eyebrows up slightly (curious)
-          coreModel.setParameterValueById("ParamBrowLY", 0.3);
-          coreModel.setParameterValueById("ParamBrowRY", 0.3);
+          coreModel.setParameterValueById("ParamAngleZ", Math.sin(elapsed * 2) * 3 + 3.5);
+          coreModel.setParameterValueById("ParamBrowLY", 0.25);
+          coreModel.setParameterValueById("ParamBrowRY", 0.25);
         } catch {}
       };
       typingReactionRef.current = handler;
       model.internalModel.on("beforeModelUpdate", handler);
-    } else {
-      try {
-        const coreModel = model.internalModel.coreModel;
-        coreModel.setParameterValueById("ParamAngleZ", 0);
-        coreModel.setParameterValueById("ParamAngleY", 0);
-        coreModel.setParameterValueById("ParamBrowLY", 0);
-        coreModel.setParameterValueById("ParamBrowRY", 0);
-      } catch {}
     }
+  }, []);
+
+  const setAttentionState = useCallback((opts: { listening?: boolean; thinking?: boolean }) => {
+    if (opts.listening !== undefined) listeningRef.current = opts.listening;
+    if (opts.thinking !== undefined) thinkingRef.current = opts.thinking;
   }, []);
 
   return {
@@ -995,5 +1039,6 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
     stopLipSync,
     setViewport,
     setTypingReaction,
+    setAttentionState,
   };
 }

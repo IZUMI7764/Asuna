@@ -10,6 +10,8 @@ interface Props {
   expression: string;
   speaking: boolean;
   userTyping: boolean;
+  listening?: boolean;
+  thinking?: boolean;
   uiMode?: "full" | "mini";
   background: string;
   zoom: number;
@@ -28,6 +30,8 @@ export const Live2DCanvas = memo(function Live2DCanvas({
   expression,
   speaking,
   userTyping,
+  listening = false,
+  thinking = false,
   uiMode = "full",
   background,
   zoom,
@@ -35,7 +39,7 @@ export const Live2DCanvas = memo(function Live2DCanvas({
   getAudioLevels,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const { loadModel, setExpression, startLipSync, stopLipSync, setViewport, setTypingReaction } =
+  const { loadModel, setExpression, startLipSync, stopLipSync, setViewport, setTypingReaction, setAttentionState } =
     useLive2D(hostRef);
   const prevModelPath = useRef<string | null>(null);
   const prevMappingKey = useRef<string>("");
@@ -121,6 +125,10 @@ export const Live2DCanvas = memo(function Live2DCanvas({
   useEffect(() => {
     setTypingReaction(userTyping);
   }, [userTyping, setTypingReaction]);
+
+  useEffect(() => {
+    setAttentionState({ listening, thinking });
+  }, [listening, thinking, setAttentionState]);
 
   const showMiniUi = uiMode === "mini";
 
