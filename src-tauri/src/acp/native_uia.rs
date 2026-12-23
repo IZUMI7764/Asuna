@@ -17,12 +17,26 @@ pub struct UiaMatch {
     pub center_y: i32,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct UiaStats {
+    pub visited: usize,
+    pub skipped_offscreen: usize,
+    pub skipped_zero_rect: usize,
+    pub skipped_empty: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct UiaSearchOutput {
+    pub matches: Vec<UiaMatch>,
+    pub stats: UiaStats,
+}
+
 #[cfg(windows)]
 struct UiaWorkerReq {
     hwnd: isize,
     query: String,
     limit: usize,
-    reply: std::sync::mpsc::Sender<Result<Vec<UiaMatch>, String>>,
+    reply: std::sync::mpsc::Sender<Result<UiaSearchOutput, String>>,
 }
 
 #[cfg(windows)]
@@ -80,13 +94,14 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
         std::thread::Builder::new()
             .name("asuna-native-uia".into())
             .spawn(move || {
+                use std::collections::VecDeque;
                 use std::time::{Duration, Instant};
                 use windows::Win32::Foundation::HWND;
                 use windows::Win32::System::Com::{
                     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
                 };
                 use windows::Win32::UI::Accessibility::{
-                    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, TreeScope_Descendants,
+                    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, TreeScope_Element,
                     UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
                     UIA_IsOffscreenPropertyId, UIA_NamePropertyId, UIA_ValueValuePropertyId,
                 };
@@ -109,7 +124,9 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
                         let _ = cache.AddProperty(UIA_BoundingRectanglePropertyId);
                         let _ = cache.AddProperty(UIA_IsOffscreenPropertyId);
                         let _ = cache.AddProperty(UIA_ValueValuePropertyId);
-                        let _ = cache.SetTreeScope(TreeScope_Descendants);
+                        // Step A: Cache ONLY the matched element itself (kills O(N^2) recursive subtree caching!)
+                        // Keep default AutomationElementMode_Full so ControlViewWalker can still walk children/siblings.
+                        let _ = cache.SetTreeScope(TreeScope_Element);
                         Ok((uia, cache))
                     }
                 };
@@ -122,7 +139,7 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
                     }
                     let res = match &state {
                         None => Err("IUIAutomation unavailable".into()),
-                        Some((uia, cache)) => (|| -> Result<Vec<UiaMatch>, String> {
+                        Some((uia, cache)) => (|| -> Result<UiaSearchOutput, String> {
                             let target_hwnd = if req.hwnd != 0 {
                                 HWND(req.hwnd as *mut core::ffi::c_void)
                             } else {
@@ -133,42 +150,73 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
                             }
                             let root = unsafe { uia.ElementFromHandle(target_hwnd) }
                                 .map_err(|e| format!("ElementFromHandle: {e}"))?;
-                            let cond = unsafe { uia.CreateTrueCondition() }
-                                .map_err(|e| format!("CreateTrueCondition: {e}"))?;
-                            let elems = unsafe {
-                                root.FindAllBuildCache(TreeScope_Descendants, &cond, cache)
-                            }
-                            .map_err(|e| format!("FindAllBuildCache: {e}"))?;
+                            let walker = unsafe { uia.ControlViewWalker() }
+                                .map_err(|e| format!("ControlViewWalker: {e}"))?;
+                            let root_cached = unsafe { root.BuildUpdatedCache(cache) }
+                                .map_err(|e| format!("BuildUpdatedCache(root): {e}"))?;
 
-                            let total = unsafe { elems.Length() }.unwrap_or(0).min(1500);
+                            let mut queue = VecDeque::new();
+                            if let Ok(first) =
+                                unsafe { walker.GetFirstChildElementBuildCache(&root_cached, cache) }
+                            {
+                                queue.push_back((first, 1usize));
+                            }
+
                             let needle = req.query.trim().to_lowercase();
+                            let max_depth = 12usize;
+                            let max_visited = 400usize;
                             let max_visible = 250usize;
-                            let limit = if req.limit == 0 { 100 } else { req.limit.min(max_visible) };
-                            let deadline = Instant::now() + Duration::from_millis(150);
+                            let limit = if req.limit == 0 {
+                                100
+                            } else {
+                                req.limit.min(max_visible)
+                            };
+                            let deadline = Instant::now() + Duration::from_millis(120);
                             let mut seen_visible = 0usize;
+                            let mut stats = UiaStats::default();
                             let mut results = Vec::new();
 
-                            for i in 0..total {
-                                if seen_visible >= max_visible
+                            while let Some((el, depth)) = queue.pop_front() {
+                                if stats.visited >= max_visited
+                                    || seen_visible >= max_visible
                                     || results.len() >= limit
                                     || Instant::now() >= deadline
                                 {
                                     break;
                                 }
-                                let Ok(el) = (unsafe { elems.GetElement(i) }) else {
-                                    continue;
-                                };
-                                let offscreen =
-                                    unsafe { el.CachedIsOffscreen() }.map(|b| b.as_bool()).unwrap_or(false);
+                                stats.visited += 1;
+
+                                // Clean BFS: push next sibling once per popped node
+                                if let Ok(sib) =
+                                    unsafe { walker.GetNextSiblingElementBuildCache(&el, cache) }
+                                {
+                                    queue.push_back((sib, depth));
+                                }
+
+                                let offscreen = unsafe { el.CachedIsOffscreen() }
+                                    .map(|b| b.as_bool())
+                                    .unwrap_or(false);
                                 if offscreen {
+                                    stats.skipped_offscreen += 1;
                                     continue;
                                 }
+
+                                if depth < max_depth {
+                                    if let Ok(child) =
+                                        unsafe { walker.GetFirstChildElementBuildCache(&el, cache) }
+                                    {
+                                        queue.push_back((child, depth + 1));
+                                    }
+                                }
+
                                 let Ok(br) = (unsafe { el.CachedBoundingRectangle() }) else {
+                                    stats.skipped_zero_rect += 1;
                                     continue;
                                 };
                                 let width = br.right - br.left;
                                 let height = br.bottom - br.top;
                                 if width <= 0 || height <= 0 {
+                                    stats.skipped_zero_rect += 1;
                                     continue;
                                 }
                                 seen_visible += 1;
@@ -179,6 +227,7 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
                                 let value = unsafe {
                                     el.GetCachedPropertyValue(UIA_ValueValuePropertyId)
                                 }
+                                .ok()
                                 .map(|v| v.to_string())
                                 .unwrap_or_default();
 
@@ -189,10 +238,12 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
                                         continue;
                                     }
                                 } else if name.trim().is_empty() && value.trim().is_empty() {
+                                    stats.skipped_empty += 1;
                                     continue;
                                 }
 
-                                let ctype_id = unsafe { el.CachedControlType() }.map(|t| t.0).unwrap_or(0);
+                                let ctype_id =
+                                    unsafe { el.CachedControlType() }.map(|t| t.0).unwrap_or(0);
                                 results.push(UiaMatch {
                                     name,
                                     control_type: control_type_name(ctype_id).to_string(),
@@ -205,7 +256,10 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
                                     center_y: br.top + height / 2,
                                 });
                             }
-                            Ok(results)
+                            Ok(UiaSearchOutput {
+                                matches: results,
+                                stats,
+                            })
                         })(),
                     };
                     let _ = req.reply.send(res);
@@ -217,7 +271,7 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
 }
 
 #[cfg(windows)]
-pub fn query_uia_controls(hwnd: isize, query: &str, limit: usize) -> Result<Vec<UiaMatch>, String> {
+pub fn query_uia_controls(hwnd: isize, query: &str, limit: usize) -> Result<UiaSearchOutput, String> {
     let (reply_tx, reply_rx) = std::sync::mpsc::channel();
     uia_worker_tx()
         .send(UiaWorkerReq {
@@ -233,14 +287,16 @@ pub fn query_uia_controls(hwnd: isize, query: &str, limit: usize) -> Result<Vec<
 }
 
 #[cfg(not(windows))]
-pub fn query_uia_controls(_hwnd: isize, _query: &str, _limit: usize) -> Result<Vec<UiaMatch>, String> {
+pub fn query_uia_controls(_hwnd: isize, _query: &str, _limit: usize) -> Result<UiaSearchOutput, String> {
     Err("Native UIA is only supported on Windows".into())
 }
 
 pub fn native_ui_find(hwnd: isize, query: &str, limit: usize) -> Result<Value, String> {
     let needle = query.trim().to_lowercase();
-    let items = query_uia_controls(hwnd, query, limit)?;
-    let mut matches: Vec<Value> = items
+    let out = query_uia_controls(hwnd, query, limit)?;
+    let stats = out.stats;
+    let mut matches: Vec<Value> = out
+        .matches
         .into_iter()
         .map(|m| {
             let nl = m.name.to_lowercase();
@@ -271,11 +327,20 @@ pub fn native_ui_find(hwnd: isize, query: &str, limit: usize) -> Result<Value, S
             .unwrap_or(0)
             .cmp(&a["score"].as_i64().unwrap_or(0))
     });
-    Ok(json!({
+    let mut resp = json!({
         "engine": "native-rust",
         "method": "uia",
         "query": query,
         "count": matches.len(),
         "matches": matches,
-    }))
+    });
+    if resp["count"].as_u64().unwrap_or(0) == 0 {
+        resp["diagnostics"] = json!({
+            "visited": stats.visited,
+            "skippedOffscreen": stats.skipped_offscreen,
+            "skippedZeroRect": stats.skipped_zero_rect,
+            "skippedEmpty": stats.skipped_empty,
+        });
+    }
+    Ok(resp)
 }
