@@ -280,6 +280,54 @@ public static class MeuxeWin32 {
         return SendInput(1, new INPUT[] { inp }, Marshal.SizeOf(typeof(INPUT))) == 1;
     }
 
+    [DllImport("dxva2.dll", SetLastError = true)]
+    public static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr hMonitor, out uint pdwNumberOfPhysicalMonitors);
+
+    [DllImport("dxva2.dll", SetLastError = true)]
+    public static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr hMonitor, uint dwPhysicalMonitorArraySize, [Out] PHYSICAL_MONITOR[] pPhysicalMonitorArray);
+
+    [DllImport("dxva2.dll", SetLastError = true)]
+    public static extern bool SetMonitorBrightness(IntPtr hMonitor, uint dwNewBrightness);
+
+    [DllImport("dxva2.dll", SetLastError = true)]
+    public static extern bool DestroyPhysicalMonitors(uint dwPhysicalMonitorArraySize, PHYSICAL_MONITOR[] pPhysicalMonitorArray);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    public struct PHYSICAL_MONITOR {
+        public IntPtr hPhysicalMonitor;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string szPhysicalMonitorDescription;
+    }
+
+    // 2.9b Direct DDC/CI brightness for external monitors
+    public static int SetExternalBrightness(int percent) {
+        uint level = (uint)Math.Max(0, Math.Min(100, percent));
+        int updated = 0;
+        IntPtr hwnd = GetForegroundWindow();
+        IntPtr hMon = MonitorFromWindow(hwnd, 1); // MONITOR_DEFAULTTOPRIMARY
+        uint count = 0;
+        if (hMon == IntPtr.Zero || !GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, out count) || count == 0) {
+            return 0;
+        }
+        var mons = new PHYSICAL_MONITOR[count];
+        if (!GetPhysicalMonitorsFromHMONITOR(hMon, count, mons)) {
+            return 0;
+        }
+        try {
+            for (int i = 0; i < count; i++) {
+                if (SetMonitorBrightness(mons[i].hPhysicalMonitor, level)) {
+                    updated++;
+                }
+            }
+        } finally {
+            DestroyPhysicalMonitors(count, mons);
+        }
+        return updated;
+    }
+
     public static void SendTextUnicode(string text) {
         if (string.IsNullOrEmpty(text)) return;
         int cb = Marshal.SizeOf(typeof(INPUT));
@@ -400,7 +448,7 @@ public static class MeuxeWin32 {
 "@
 
 $cacheDir = Join-Path $env:LOCALAPPDATA "Asuna"
-$win32Dll = Join-Path $cacheDir "MeuxeWin32_v11.dll"
+$win32Dll = Join-Path $cacheDir "MeuxeWin32_v12.dll"
 if (-not ("MeuxeWin32" -as [type])) {
     try {
         if (Test-Path $win32Dll -ErrorAction SilentlyContinue) {
@@ -2378,7 +2426,13 @@ switch ($Command) {
                     Invoke-CimMethod -InputObject $monitor -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]1; Brightness = [byte]$level } | Out-Null
                     [PSCustomObject]@{ setting = "brightness"; level = $level; method = "wmi"; status = "ok" } | ConvertTo-Json -Depth 2
                 } catch {
-                    throw "WMI brightness unavailable (external monitors require DDC/CI utility such as ControlMyMonitor/Twinkle Tray)."
+                    # 2.9b Direct DDC/CI fallback for external monitors via dxva2.dll
+                    $updatedCount = [MeuxeWin32]::SetExternalBrightness($level)
+                    if ($updatedCount -gt 0) {
+                        [PSCustomObject]@{ setting = "brightness"; level = $level; method = "ddc-ci"; monitors = $updatedCount; status = "ok" } | ConvertTo-Json -Depth 2
+                    } else {
+                        throw "Brightness control unavailable via both WMI and DDC/CI on this display."
+                    }
                 }
             }
             "volume" {

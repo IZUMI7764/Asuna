@@ -575,6 +575,203 @@ fn destructive_action_summary(j: &Value) -> Option<(String, String)> {
     None
 }
 
+#[cfg(windows)]
+unsafe fn win32_send_input(count: u32, inputs: *const std::ffi::c_void, size: i32) -> u32 {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SendInput(count: u32, inputs: *const std::ffi::c_void, size: i32) -> u32;
+    }
+    SendInput(count, inputs, size)
+}
+
+#[cfg(windows)]
+fn native_mouse_action(action: &str, x: i64, y: i64, amount: i64) -> Result<Value, String> {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct MouseInput {
+        dx: i32,
+        dy: i32,
+        mouse_data: u32,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+    #[repr(C)]
+    struct Input {
+        input_type: u32,
+        mi: MouseInput,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetCursorPos(pt: *mut Point) -> i32;
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+
+    let send_mi = |mi: MouseInput| unsafe {
+        let inp = Input { input_type: 0, mi };
+        win32_send_input(1, &inp as *const Input as *const std::ffi::c_void, std::mem::size_of::<Input>() as i32) == 1
+    };
+
+    let act = action.trim().to_lowercase();
+    if act == "position" {
+        let mut pt = Point { x: 0, y: 0 };
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+            let vw = GetSystemMetrics(78);
+            let vh = GetSystemMetrics(79);
+            let vx = GetSystemMetrics(76);
+            let vy = GetSystemMetrics(77);
+            return Ok(json!({
+                "x": pt.x, "y": pt.y,
+                "screenWidth": vw, "screenHeight": vh,
+                "virtualLeft": vx, "virtualTop": vy,
+                "engine": "native-rust"
+            }));
+        }
+    }
+
+    if !(x == -1 && y == -1) {
+        unsafe {
+            let vx = GetSystemMetrics(76);
+            let vy = GetSystemMetrics(77);
+            let vw = GetSystemMetrics(78).max(2);
+            let vh = GetSystemMetrics(79).max(2);
+            let ax = (((x as f64 - vx as f64) * 65535.0) / (vw - 1) as f64)
+                .round()
+                .clamp(0.0, 65535.0) as i32;
+            let ay = (((y as f64 - vy as f64) * 65535.0) / (vh - 1) as f64)
+                .round()
+                .clamp(0.0, 65535.0) as i32;
+            let _ = send_mi(MouseInput {
+                dx: ax, dy: ay, mouse_data: 0,
+                dw_flags: 0x0001 | 0x8000 | 0x4000, // MOVE | ABSOLUTE | VIRTUALDESK
+                time: 0, dw_extra_info: 0,
+            });
+        }
+    }
+
+    let click_flags = |flags: u32, data: u32| {
+        send_mi(MouseInput { dx: 0, dy: 0, mouse_data: data, dw_flags: flags, time: 0, dw_extra_info: 0 })
+    };
+    match act.as_str() {
+        "move" | "hover" => {}
+        "click" => { click_flags(0x0002, 0); click_flags(0x0004, 0); }
+        "double-click" => {
+            click_flags(0x0002, 0); click_flags(0x0004, 0);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            click_flags(0x0002, 0); click_flags(0x0004, 0);
+        }
+        "right-click" => { click_flags(0x0008, 0); click_flags(0x0010, 0); }
+        "middle-click" => { click_flags(0x0020, 0); click_flags(0x0040, 0); }
+        "mouse-down" => { click_flags(0x0002, 0); }
+        "mouse-up" => { click_flags(0x0004, 0); }
+        "scroll" => {
+            let delta = if amount == 0 { -480 } else { amount as i32 };
+            click_flags(0x0800, delta as u32);
+        }
+        _ => return Err(format!("Delegate mouse action '{act}' to fallback")),
+    }
+    let mut after = Point { x: 0, y: 0 };
+    unsafe { let _ = GetCursorPos(&mut after); }
+    Ok(json!({ "action": act, "x": after.x, "y": after.y, "engine": "native-rust", "status": "ok" }))
+}
+
+#[cfg(not(windows))]
+fn native_mouse_action(_action: &str, _x: i64, _y: i64, _amount: i64) -> Result<Value, String> {
+    Err("Unsupported platform".into())
+}
+
+#[cfg(windows)]
+fn native_hotkey(keys: &str) -> Result<Value, String> {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct KeybdInput {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+        _pad: [u8; 8], // match union size with MOUSEINPUT (28 bytes on x64)
+    }
+    #[repr(C)]
+    struct Input {
+        input_type: u32,
+        ki: KeybdInput,
+    }
+    let send_vk = |vk: u16, up: bool| unsafe {
+        let inp = Input {
+            input_type: 1,
+            ki: KeybdInput {
+                w_vk: vk, w_scan: 0,
+                dw_flags: if up { 0x0002 } else { 0 },
+                time: 0, dw_extra_info: 0, _pad: [0u8; 8],
+            },
+        };
+        win32_send_input(1, &inp as *const Input as *const std::ffi::c_void, std::mem::size_of::<Input>() as i32) == 1
+    };
+
+    let tokens: Vec<&str> = keys.split_whitespace().collect();
+    if tokens.is_empty() {
+        return Err("Keys required".into());
+    }
+    for (i, tok) in tokens.iter().enumerate() {
+        let ctrl = tok.contains('^');
+        let shift = tok.contains('+');
+        let alt = tok.contains('%');
+        let clean: String = tok
+            .chars()
+            .filter(|c| !matches!(c, '^' | '+' | '%' | '#' | '{' | '}'))
+            .collect::<String>()
+            .trim()
+            .to_uppercase();
+        let vk = match clean.as_str() {
+            "ENTER" | "RETURN" => 0x0D,
+            "TAB" => 0x09,
+            "ESC" | "ESCAPE" => 0x1B,
+            "BACKSPACE" | "BS" => 0x08,
+            "DELETE" | "DEL" => 0x2E,
+            "INSERT" | "INS" => 0x2D,
+            "HOME" => 0x24,
+            "END" => 0x23,
+            "PGUP" => 0x21,
+            "PGDN" => 0x22,
+            "LEFT" => 0x25,
+            "UP" => 0x26,
+            "RIGHT" => 0x27,
+            "DOWN" => 0x28,
+            "SPACE" => 0x20,
+            "F1" => 0x70, "F2" => 0x71, "F3" => 0x72, "F4" => 0x73,
+            "F5" => 0x74, "F6" => 0x75, "F7" => 0x76, "F8" => 0x77,
+            "F9" => 0x78, "F10" => 0x79, "F11" => 0x7A, "F12" => 0x7B,
+            s if s.len() == 1 => s.as_bytes()[0] as u16,
+            _ => return Err(format!("Unsupported hotkey token '{tok}'")),
+        };
+        if ctrl { send_vk(0x11, false); }
+        if shift { send_vk(0x10, false); }
+        if alt { send_vk(0x12, false); }
+        send_vk(vk, false);
+        send_vk(vk, true);
+        if alt { send_vk(0x12, true); }
+        if shift { send_vk(0x10, true); }
+        if ctrl { send_vk(0x11, true); }
+        if i + 1 < tokens.len() {
+            std::thread::sleep(std::time::Duration::from_millis(35));
+        }
+    }
+    Ok(json!({ "keys": keys, "engine": "native-rust", "status": "sent" }))
+}
+
+#[cfg(not(windows))]
+fn native_hotkey(_keys: &str) -> Result<Value, String> {
+    Err("Unsupported platform".into())
+}
+
 async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, String> {
     let command = j["command"].as_str().unwrap_or("").to_lowercase();
     let action = j["action"].as_str().unwrap_or("");
@@ -597,7 +794,7 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         }
     }
 
-    // Fast lock-free native Win32 paths (<2ms)
+    // Fast lock-free read-only Win32 paths (<2ms)
     if command == "idle-info" {
         let out = json!({ "idleSeconds": native_idle_seconds(), "engine": "native-rust" }).to_string();
         append_audit_log(&command, action, target, true);
@@ -608,7 +805,21 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         append_audit_log(&command, action, target, true);
         return Ok(out);
     }
-    // 4.6b Native Win32 window control & snap (<2ms)
+
+    // 4.7b Silent emergency abort BEFORE window moves, snaps, mouse, or keyboard actions
+    let is_gui_cmd = matches!(
+        command.as_str(),
+        "window" | "snap" | "mouse" | "type" | "hotkey" | "automate" | "skydive" | "ui-click" | "ocr-click" | "send-dm" | "react-dm"
+    );
+    if is_gui_cmd {
+        if let Some(reason) = emergency_abort_triggered() {
+            record_event(state, "failsafe_abort", &format!("aborted {command}: {reason}")).await;
+            append_audit_log(&command, action, target, false);
+            return Err(format!("Automation aborted: {reason}."));
+        }
+    }
+
+    // 4.6b Native Win32 window, snap, mouse, and hotkey paths (<3ms)
     if command == "window" {
         if let Ok(win_res) = native_window_action(target, action) {
             let out = win_res.to_string();
@@ -624,17 +835,22 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
             return Ok(out);
         }
     }
-
-    // 4.7b Silent emergency abort (Ctrl+Alt+Shift+Esc or cursor fail-safe corner (0,0))
-    let is_gui_cmd = matches!(
-        command.as_str(),
-        "mouse" | "type" | "hotkey" | "automate" | "skydive" | "ui-click" | "ocr-click" | "send-dm" | "react-dm"
-    );
-    if is_gui_cmd {
-        if let Some(reason) = emergency_abort_triggered() {
-            record_event(state, "failsafe_abort", &format!("aborted {command}: {reason}")).await;
-            append_audit_log(&command, action, target, false);
-            return Err(format!("Automation aborted: {reason}."));
+    if command == "mouse" && target.trim().is_empty() && action != "drag" {
+        let x = j["x"].as_i64().unwrap_or(-1);
+        let y = j["y"].as_i64().unwrap_or(-1);
+        let amount = j["amount"].as_i64().unwrap_or(0);
+        if let Ok(m_res) = native_mouse_action(action, x, y, amount) {
+            let out = m_res.to_string();
+            append_audit_log(&command, action, target, true);
+            return Ok(out);
+        }
+    }
+    if command == "hotkey" && target.trim().is_empty() {
+        let keys = j["keys"].as_str().unwrap_or("");
+        if let Ok(hk_res) = native_hotkey(keys) {
+            let out = hk_res.to_string();
+            append_audit_log(&command, action, target, true);
+            return Ok(out);
         }
     }
 
