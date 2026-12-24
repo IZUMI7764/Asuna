@@ -276,13 +276,15 @@ async fn connect_ws(ws_url: &str) -> Result<TcpStream, String> {
     Ok(stream)
 }
 
-/// 7.1 Send any CDP command over a cached WebSocket session (per-tab lock, auto-reconnects once on drop).
+/// 7.1 Send any CDP command over a cached WebSocket session (per-tab lock, auto-reconnects once on drop for non-mutating commands).
 pub async fn cdp_send_cmd(
     ws_url: &str,
     method: &str,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    for attempt in 0..2 {
+    let allow_retry = !method.starts_with("Input.");
+    let max_attempts = if allow_retry { 2 } else { 1 };
+    for attempt in 0..max_attempts {
         // Grab or create the per-tab Arc<Mutex<CachedWs>>, releasing the global map lock immediately
         let existing = {
             let pool = ws_pool().lock().await;
@@ -358,7 +360,7 @@ pub async fn cdp_send_cmd(
                 {
                     pool.remove(ws_url);
                 }
-                if attempt == 1 {
+                if attempt + 1 >= max_attempts {
                     return Err(e);
                 }
             }
