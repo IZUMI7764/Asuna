@@ -318,6 +318,10 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
   const gazeTargetRef = useRef({ x: 0, y: 0 });
   const gazeCurrentRef = useRef({ x: 0, y: 0 });
   const lastPointerMoveRef = useRef(Date.now());
+  const eyeDwellMsRef = useRef(0);
+  const shyGlanceUntilRef = useRef(0);
+  const shyCooldownUntilRef = useRef(0);
+  const shyGlanceDirRef = useRef(1);
   const listeningRef = useRef(false);
   const thinkingRef = useRef(false);
   const userTypingRef = useRef(false);
@@ -943,7 +947,27 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
           model.y -= prevWalkOffsetYRef.current;
           prevWalkOffsetYRef.current = 0;
         }
+        const catalog = catalogRef.current;
         const pm = petMotionRef.current;
+        // Playful eye-contact shyness blush bump when cursor dwells near eyes
+        if (Math.hypot(gazeTargetRef.current.x, gazeTargetRef.current.y) < 0.22 && now - lastPointerMoveRef.current < 12000) {
+          eyeDwellMsRef.current += dt * 1000;
+          if (eyeDwellMsRef.current > 3500 && now >= shyCooldownUntilRef.current) {
+            shyGlanceDirRef.current = Math.random() < 0.5 ? -1 : 1;
+            shyGlanceUntilRef.current = now + 1400;
+            shyCooldownUntilRef.current = now + 45_000;
+            eyeDwellMsRef.current = 0;
+          }
+        } else {
+          eyeDwellMsRef.current = Math.max(0, eyeDwellMsRef.current - dt * 1000);
+        }
+        if (now < shyGlanceUntilRef.current) {
+          try {
+            coreModel.addParameterValueById("ParamAngleX", shyGlanceDirRef.current * 10);
+            coreModel.addParameterValueById("ParamAngleY", -3);
+            coreModel.addParameterValueById("ParamCheek", 0.35);
+          } catch {}
+        }
         const targetWalk = pm.walking && !pm.sleeping ? (pm.speed ?? 1) : 0;
         walkBlendRef.current = lerp(walkBlendRef.current, targetWalk, Math.min(1, dt * 6));
         const wb = walkBlendRef.current;
@@ -952,7 +976,6 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
           const s = Math.sin(walkPhaseRef.current);
           const s2 = Math.abs(Math.sin(walkPhaseRef.current));
           const dir = pm.facing === "right" ? 1 : -1;
-          const catalog = catalogRef.current;
           const hasParam = (id: string) =>
             !catalog || catalog.parameters.some((p) => p.id === id);
           const addSafe = (id: string, delta: number) => {

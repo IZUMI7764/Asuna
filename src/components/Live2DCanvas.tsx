@@ -14,6 +14,7 @@ import {
 import type { ModelMapping } from "../types";
 import type { PetMotionState } from "../lib/companionActions";
 import { LoadingOverlay } from "./LoadingOverlay";
+import { TouchFeedbackLayer, type TouchBurst, type TouchParticleKind } from "./stage/TouchFeedbackLayer";
 import { Notice } from "./ui";
 
 interface Props {
@@ -97,6 +98,9 @@ export const Live2DCanvas = memo(function Live2DCanvas({
   expressionRef.current = expression;
   const [modelLoading, setModelLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [bursts, setBursts] = useState<TouchBurst[]>([]);
+  const tapStartRef = useRef<{ x: number; y: number } | null>(null);
+  const burstSeqRef = useRef(0);
   const dragOffset = { x: 0, y: 0 };
   const mappingKey = useMemo(() => JSON.stringify(modelMapping), [modelMapping]);
 
@@ -209,6 +213,22 @@ export const Live2DCanvas = memo(function Live2DCanvas({
     <div
       className="w-full h-full flex items-center justify-center relative overflow-hidden"
       style={{ background }}
+      onPointerDownCapture={(e) => {
+        tapStartRef.current = { x: e.clientX, y: e.clientY };
+      }}
+      onPointerUpCapture={(e) => {
+        const start = tapStartRef.current;
+        tapStartRef.current = null;
+        if (!start) return;
+        if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) return;
+        const rect = e.currentTarget.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        const relY = rect.height > 0 ? y / rect.height : 0.5;
+        const kind: TouchParticleKind = relY < 0.28 ? "heart" : relY < 0.45 ? "sparkle" : "ring";
+        const id = ++burstSeqRef.current;
+        setBursts((prev) => [...prev.slice(-12), { id, x, y, kind }]);
+      }}
     >
       <LoadingOverlay
         visible={modelLoading}
@@ -240,6 +260,11 @@ export const Live2DCanvas = memo(function Live2DCanvas({
         ref={hostRef}
         className="h-full w-full"
         style={{ display: modelPath ? "block" : "none" }}
+      />
+      <TouchFeedbackLayer
+        bursts={bursts}
+        expression={expression}
+        onBurstDone={(id) => setBursts((prev) => prev.filter((b) => b.id !== id))}
       />
     </div>
   );

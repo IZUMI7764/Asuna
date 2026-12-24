@@ -15,6 +15,7 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import { MiniWidget } from "./components/MiniWidget";
 import { FreeroamPet } from "./components/FreeroamPet";
 import { StageEmptyState } from "./components/stage/StageEmptyState";
+import { SubtitleBar } from "./components/stage/SubtitleBar";
 import { VibePopover, type StageModesState } from "./components/stage/VibePopover";
 import { BondPanel } from "./components/stage/BondPanel";
 import { KeyboardCheatsheet } from "./components/stage/KeyboardCheatsheet";
@@ -27,6 +28,12 @@ import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { useVoiceWakeup } from "./hooks/useVoiceWakeup";
 import { useWindow } from "./hooks/useWindow";
 import type { PetMotionState } from "./lib/companionActions";
+import {
+  getCircadianPreset,
+  loadCircadianEnabled,
+  loadMoodRimEnabled,
+} from "./lib/circadianBackdrop";
+import { resolveMoodPalette } from "./lib/moodTheme";
 import { applySavedAppTheme } from "./lib/appThemes";
 import { applyMoodTheme } from "./lib/moodTheme";
 import {
@@ -149,6 +156,24 @@ function App() {
   const [charSelectOpen, setCharSelectOpen] = useState(false);
   const [addCharacterOpen, setAddCharacterOpen] = useState(false);
   const [currentExpression, setCurrentExpression] = useState("neutral");
+  const [circadianEnabled, setCircadianEnabled] = useState<boolean>(() => loadCircadianEnabled());
+  const [moodRimEnabled, setMoodRimEnabled] = useState<boolean>(() => loadMoodRimEnabled());
+  const [circadianPreset, setCircadianPreset] = useState(() => getCircadianPreset());
+  useEffect(() => {
+    const syncLighting = () => {
+      setCircadianEnabled(loadCircadianEnabled());
+      setMoodRimEnabled(loadMoodRimEnabled());
+    };
+    window.addEventListener("asuna:stage-lighting-change", syncLighting);
+    const tid = window.setInterval(() => {
+      setCircadianPreset(getCircadianPreset());
+    }, 5 * 60 * 1000);
+    return () => {
+      window.removeEventListener("asuna:stage-lighting-change", syncLighting);
+      window.clearInterval(tid);
+    };
+  }, []);
+  const moodPalette = useMemo(() => resolveMoodPalette(currentExpression), [currentExpression]);
   const [petMotion, setPetMotion] = useState<PetMotionState>({
     walking: false,
     facing: "right",
@@ -1077,6 +1102,22 @@ function App() {
                 }
               }}
             >
+              {/* Group 1.1: Living time-of-day stage backdrop */}
+              <div
+                className="pointer-events-none absolute inset-0 z-0 transition-[background,opacity] duration-[2000ms] motion-reduce:transition-none"
+                style={{
+                  background: circadianPreset.background,
+                  opacity: circadianEnabled ? circadianPreset.opacity : 0,
+                }}
+              />
+              {/* Group 1.2: Mood-synced radial rim glow behind avatar */}
+              <div
+                className="pointer-events-none absolute inset-0 z-0 transition-[background,opacity] duration-700 motion-reduce:transition-none"
+                style={{
+                  background: `radial-gradient(ellipse 55% 60% at 50% 42%, ${moodPalette.glow} 0%, transparent 72%)`,
+                  opacity: moodRimEnabled ? (speaking ? 0.97 : 0.85) : 0,
+                }}
+              />
               {!addCharacterOpen ? avatarCanvas : null}
               {/* 5.4 Subtle time-of-day lighting tint overlay */}
               <div
@@ -1268,6 +1309,17 @@ function App() {
                       Dismiss
                     </button>
                   </Notice>
+                </div>
+              )}
+              {spokenCaption && (
+                <div className="mb-2 flex justify-center">
+                  <SubtitleBar
+                    caption={spokenCaption}
+                    speaker={charName}
+                    expression={currentExpression}
+                    speaking={speaking}
+                    onReplay={replayVoice}
+                  />
                 </div>
               )}
               <FloatingChatInput

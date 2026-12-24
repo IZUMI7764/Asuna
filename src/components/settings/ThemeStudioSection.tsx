@@ -16,6 +16,12 @@ import {
   saveAmbientSoundSettings,
   type AmbientSoundSettings,
 } from "../../lib/ambientAudio";
+import {
+  loadCircadianEnabled,
+  loadMoodRimEnabled,
+  saveCircadianEnabled,
+  saveMoodRimEnabled,
+} from "../../lib/circadianBackdrop";
 import { Button, Field, Input, Notice, SectionTitle, Surface } from "../ui";
 
 const AMBIENT_OPTIONS: Array<{ id: AmbientEffect; label: string }> = [
@@ -36,6 +42,8 @@ export function ThemeStudioSection() {
   const [accent, setAccent] = useState("#f472b6");
   const [ambient, setAmbient] = useState<AmbientEffect>("stars");
   const [sound, setSound] = useState<AmbientSoundSettings>(() => loadAmbientSoundSettings());
+  const [circadianOn, setCircadianOn] = useState<boolean>(() => loadCircadianEnabled());
+  const [moodRimOn, setMoodRimOn] = useState<boolean>(() => loadMoodRimEnabled());
   const [notice, setNotice] = useState<string | null>(null);
 
   const updateSound = (next: AmbientSoundSettings) => {
@@ -248,6 +256,62 @@ export function ThemeStudioSection() {
             <span className="w-9 text-right text-xs text-ink-3">
               {Math.round(sound.volume * 100)}%
             </span>
+          </div>
+        </Surface>
+      </div>
+
+      <div>
+        <SectionTitle>Stage lighting</SectionTitle>
+        <Surface tone="raised" elevation="soft" className="space-y-3 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-medium text-ink">Auto time-of-day lighting</p>
+              <p className="text-xs text-ink-3">Soft dawn, day, golden hour, evening, and midnight backdrop wash.</p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={circadianOn}
+              onClick={() => {
+                const next = !circadianOn;
+                setCircadianOn(next);
+                saveCircadianEnabled(next);
+              }}
+              className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                circadianOn ? "bg-accent-500" : "bg-well-2"
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                  circadianOn ? "left-5" : "left-0.5"
+                }`}
+              />
+            </button>
+          </div>
+          <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
+            <div>
+              <p className="text-sm font-medium text-ink">Soft mood glow behind avatar</p>
+              <p className="text-xs text-ink-3">Subtle radial aura synced to her current expression.</p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={moodRimOn}
+              onClick={() => {
+                const next = !moodRimOn;
+                setMoodRimOn(next);
+                saveMoodRimEnabled(next);
+              }}
+              className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                moodRimOn ? "bg-accent-500" : "bg-well-2"
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                  moodRimOn ? "left-5" : "left-0.5"
+                }`}
+              />
+            </button>
           </div>
         </Surface>
       </div>

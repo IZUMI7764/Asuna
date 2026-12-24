@@ -155,6 +155,10 @@ export function useVRM(
   const gazeTargetRef = useRef({ x: 0, y: 0 });
   const gazeCurrentRef = useRef({ x: 0, y: 0 });
   const lastPointerMoveRef = useRef(Date.now());
+  const eyeDwellMsRef = useRef(0);
+  const shyGlanceUntilRef = useRef(0);
+  const shyCooldownUntilRef = useRef(0);
+  const shyGlanceDirRef = useRef(1);
   const lookTargetObjRef = useRef<THREE.Object3D | null>(null);
   const userTypingRef = useRef(false);
   const listeningRef = useRef(false);
@@ -699,10 +703,30 @@ export function useVRM(
         // Attentive glance down toward composer
         gx *= 0.25;
         gy = -0.35;
+      } else if (now - lastPointerMoveRef.current > 12000) {
+        // Gentle idle drift when user stops moving mouse / reading
+        gx = Math.sin(tSec * 0.42) * 0.18 + Math.sin(tSec * 0.95) * 0.06;
+        gy = Math.sin(tSec * 0.29) * 0.1;
       } else if (now - lastPointerMoveRef.current > 4000) {
         // Subtle idle living saccades
         gx = Math.sin(tSec * 0.47) * 0.22 + Math.sin(tSec * 1.13) * 0.08;
         gy = Math.sin(tSec * 0.31) * 0.12;
+      }
+      // Playful eye-contact shyness: dwell > 3.5s inside central eye radius triggers a 45s-cooldown glance away
+      if (Math.hypot(gx, gy) < 0.22 && now - lastPointerMoveRef.current < 12000 && !speakingRef.current) {
+        eyeDwellMsRef.current += dt * 1000;
+        if (eyeDwellMsRef.current > 3500 && now >= shyCooldownUntilRef.current) {
+          shyGlanceDirRef.current = Math.random() < 0.5 ? -1 : 1;
+          shyGlanceUntilRef.current = now + 1400;
+          shyCooldownUntilRef.current = now + 45_000;
+          eyeDwellMsRef.current = 0;
+        }
+      } else {
+        eyeDwellMsRef.current = Math.max(0, eyeDwellMsRef.current - dt * 1000);
+      }
+      if (now < shyGlanceUntilRef.current) {
+        gx = shyGlanceDirRef.current * 0.65;
+        gy = -0.18;
       }
       if (isShyEmotion(rawEmotionRef.current)) {
         gx = Math.min(1, gx + 0.35);
