@@ -154,7 +154,14 @@ fn main() {
     all_ok &= bench(
         &mut stream,
         &token,
-        "full screen-read (1920x1080)",
+        "full screen-read (default)",
+        r#"{"command":"screen-read","region":{"x":0,"y":0,"width":1920,"height":1080}}"#,
+        350,
+    );
+    all_ok &= bench(
+        &mut stream,
+        &token,
+        "full screen-read OCR (mode=ocr)",
         r#"{"command":"screen-read","mode":"ocr","region":{"x":0,"y":0,"width":1920,"height":1080}}"#,
         350,
     );

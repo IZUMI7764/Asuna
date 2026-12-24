@@ -227,6 +227,7 @@ fn run_ocr_smart(frame: RawFrame, is_crop: bool) -> Result<(OcrOutput, OcrDiagno
 #[cfg(windows)]
 struct OcrWorkerReq {
     frame: RawFrame,
+    deadline: std::time::Instant,
     reply: std::sync::mpsc::Sender<Result<OcrOutput, String>>,
 }
 
@@ -250,7 +251,35 @@ fn ocr_worker_tx() -> &'static std::sync::mpsc::Sender<OcrWorkerReq> {
                 let mut cached_engine: Option<OcrEngine> =
                     OcrEngine::TryCreateFromUserProfileLanguages().ok();
 
+                // Warm up WinRT language model once at worker startup off the critical path.
+                if let Some(engine) = &cached_engine {
+                    let warm_bytes = vec![255u8; 64 * 32 * 4];
+                    if let Ok(writer) = DataWriter::new() {
+                        if writer.WriteBytes(&warm_bytes).is_ok() {
+                            if let Ok(buf) = writer.DetachBuffer() {
+                                if let Ok(bmp) = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
+                                    &buf,
+                                    BitmapPixelFormat::Bgra8,
+                                    64,
+                                    32,
+                                    BitmapAlphaMode::Ignore,
+                                ) {
+                                    if let Ok(op) = engine.RecognizeAsync(&bmp) {
+                                        let _ = op.get();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 while let Ok(req) = rx.recv() {
+                    if std::time::Instant::now() >= req.deadline {
+                        let _ = req
+                            .reply
+                            .send(Err("screen-read OCR skipped: request deadline passed".into()));
+                        continue;
+                    }
                     if cached_engine.is_none() {
                         cached_engine = OcrEngine::TryCreateFromUserProfileLanguages().ok();
                     }
@@ -350,18 +379,34 @@ fn ocr_worker_tx() -> &'static std::sync::mpsc::Sender<OcrWorkerReq> {
     })
 }
 
+/// Trigger lazy initialization and warm-up of the WinRT OCR worker thread at daemon boot.
+pub fn warm_up_ocr_worker() {
+    #[cfg(windows)]
+    {
+        let _ = ocr_worker_tx();
+    }
+}
+
 #[cfg(windows)]
 pub fn run_ocr_on_frame(frame: RawFrame) -> Result<OcrOutput, String> {
+    use std::time::{Duration, Instant};
+    const OCR_TIMEOUT_MS: u64 = 5000;
+    let deadline = Instant::now() + Duration::from_millis(OCR_TIMEOUT_MS);
     let (reply_tx, reply_rx) = std::sync::mpsc::channel();
     ocr_worker_tx()
         .send(OcrWorkerReq {
             frame,
+            deadline,
             reply: reply_tx,
         })
         .map_err(|_| "OCR worker thread unavailable".to_string())?;
-    reply_rx
-        .recv()
-        .map_err(|_| "OCR worker thread dropped reply".to_string())?
+    match reply_rx.recv_timeout(Duration::from_millis(OCR_TIMEOUT_MS)) {
+        Ok(res) => res,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err("screen-read OCR timed out after 5000ms".into())
+        }
+        Err(_) => Err("OCR worker thread dropped reply".into()),
+    }
 }
 
 #[cfg(not(windows))]

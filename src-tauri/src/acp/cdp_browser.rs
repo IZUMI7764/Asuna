@@ -873,13 +873,15 @@ pub async fn ensure_cdp_browser(
     }
 }
 
-/// Attempt to send a DM directly via CDP DOM automation.
-/// Returns `Ok(json)` if CDP handled and verified the send, or `Err(reason)` to fall back to OCR.
+/// Attempt to send a DM directly via CDP DOM automation using an explicit verify-before-type state machine.
+/// Returns `Ok(json)` if CDP verified the send, detected `recipient_mismatch`, or already fired `Enter`
+/// (so `native_daemon` NEVER falls back to PowerShell/OCR and double-sends or messages the wrong contact).
 pub async fn try_cdp_send_dm(
     platform: &str,
     recipient: &str,
     message: &str,
 ) -> Result<serde_json::Value, String> {
+    let t0 = Instant::now();
     if !cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
         return Err("CDP port 9222 not active".into());
     }
@@ -903,7 +905,10 @@ pub async fn try_cdp_send_dm(
         r#"(async () => {{
   const rec = {rec_json}.trim().toLowerCase();
   const msg = {msg_json};
+  const snippet = msg.trim().toLowerCase().slice(0, 20);
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  let sentKey = false;
+
   if (rec) {{
     const candidates = Array.from(document.querySelectorAll('a, div[role="button"], div[role="listitem"], span'));
     const match = candidates.find(el => el.innerText && el.innerText.trim().toLowerCase().includes(rec) && el.getBoundingClientRect().height > 12);
@@ -911,44 +916,104 @@ pub async fn try_cdp_send_dm(
       match.click();
       await sleep(700);
     }}
+    // Hard verify-before-type gate: confirm active thread header / title / URL matches recipient.
+    const headerNodes = Array.from(document.querySelectorAll('header, [role="banner"], h1, h2, h3, [aria-label]'));
+    const headerText = headerNodes
+      .slice(0, 24)
+      .map(n => ((n.innerText || '') + ' ' + (n.getAttribute('aria-label') || '')).toLowerCase())
+      .join(' ');
+    const contextText = headerText + ' ' + (document.title || '').toLowerCase() + ' ' + (location.href || '').toLowerCase();
+    if (!contextText.includes(rec)) {{
+      return {{
+        ok: false,
+        method: 'cdp',
+        sentKey: false,
+        enterFired: false,
+        verified: false,
+        uncertain: false,
+        reason: 'recipient_mismatch'
+      }};
+    }}
   }}
+
   const box = document.querySelector('div[contenteditable="true"][role="textbox"], div[contenteditable="true"], textarea');
-  if (!box) return {{ ok: false, error: 'Message input box not found in DOM' }};
+  if (!box) {{
+    return {{
+      ok: false,
+      method: 'cdp',
+      sentKey: false,
+      enterFired: false,
+      verified: false,
+      uncertain: false,
+      reason: 'input_not_found'
+    }};
+  }}
+
   box.focus();
   await sleep(120);
   document.execCommand('insertText', false, msg);
   box.dispatchEvent(new InputEvent('input', {{ bubbles: true, data: msg, inputType: 'insertText' }}));
   await sleep(150);
+
+  // Flip sentKey immediately before dispatching Enter — NEVER retry after this point!
+  sentKey = true;
   box.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
   box.dispatchEvent(new KeyboardEvent('keypress', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
   box.dispatchEvent(new KeyboardEvent('keyup', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
-  await sleep(600);
-  const verified = document.body.innerText.includes(msg);
-  const boxText = (box.value !== undefined ? box.value : box.innerText || '').trim();
-  const inputCleared = boxText.length === 0 || !boxText.includes(msg);
-  if (verified) {{
-    return {{ ok: true, method: 'cdp-dom', verified: true, enterFired: true, inputCleared }};
+
+  // Post-send verification: poll up to 2000ms every 150ms.
+  const deadline = Date.now() + 2000;
+  let inputCleared = false;
+  let snippetSeen = false;
+  while (Date.now() < deadline) {{
+    await sleep(150);
+    const boxText = (box.value !== undefined ? box.value : box.innerText || '').trim().toLowerCase();
+    inputCleared = boxText.length === 0 || (snippet.length > 0 && !boxText.includes(snippet));
+    const bodyText = (document.body ? document.body.innerText : '').toLowerCase();
+    snippetSeen = snippet.length === 0 || bodyText.includes(snippet);
+    if (inputCleared && snippetSeen) {{
+      return {{
+        ok: true,
+        method: 'cdp',
+        sentKey,
+        enterFired: true,
+        verified: true,
+        uncertain: false,
+        inputCleared,
+        reason: null
+      }};
+    }}
   }}
   return {{
     ok: false,
-    uncertain: true,
+    method: 'cdp',
+    sentKey,
     enterFired: true,
-    inputCleared,
     verified: false,
-    method: 'cdp-dom',
+    uncertain: true,
+    inputCleared,
+    reason: 'post_send_verify_timeout',
     note: 'Enter was already sent; skipping retry to avoid duplicate message.'
   }};
 }})()"#
     );
 
-    let val = cdp_eval_on_tab(&ws_url, &js).await?;
-    if val["ok"].as_bool() == Some(true) || val["enterFired"].as_bool() == Some(true) {
-        // Return Ok even when uncertain so native_daemon NEVER falls back to PowerShell and double-sends.
+    let mut val = cdp_eval_on_tab(&ws_url, &js).await?;
+    val["engine"] = serde_json::json!("native-rust");
+    val["elapsedMs"] = serde_json::json!(t0.elapsed().as_millis());
+    let reason = val["reason"].as_str().unwrap_or("");
+    if val["ok"].as_bool() == Some(true)
+        || val["sentKey"].as_bool() == Some(true)
+        || val["enterFired"].as_bool() == Some(true)
+        || reason == "recipient_mismatch"
+    {
+        // Return Ok even on mismatch or uncertain timeout so native_daemon NEVER falls back and sends wrongly/twice.
         Ok(val)
     } else {
-        Err(val["error"]
-            .as_str()
-            .unwrap_or("CDP DOM send not verified before Enter")
+        Err(reason
+            .is_empty()
+            .then_some("CDP DOM send not verified before Enter")
+            .unwrap_or(reason)
             .to_string())
     }
 }

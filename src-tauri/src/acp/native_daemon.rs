@@ -2199,6 +2199,7 @@ fn run_workflow_sync(
 }
 
 fn spawn_ui_worker() -> mpsc::Sender<UiJob> {
+    crate::acp::native_ocr::warm_up_ocr_worker();
     let (tx, mut rx) = mpsc::channel::<UiJob>(64);
     std::thread::Builder::new()
         .name("asuna-ui-worker".into())
