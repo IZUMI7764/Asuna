@@ -1851,7 +1851,10 @@ fn run_workflow_sync(
         });
     }
 
-    let global_stop_on_error = j["stopOnError"].as_bool().unwrap_or(true);
+    let global_stop_on_error = j["abortOnFail"]
+        .as_bool()
+        .or_else(|| j["stopOnError"].as_bool())
+        .unwrap_or(true);
     let mut step_results: Vec<Value> = Vec::with_capacity(steps_vec.len());
 
     for (idx, step) in steps_vec.iter().enumerate() {
@@ -2121,6 +2124,132 @@ fn run_workflow_sync(
                         Err(e) => Err(e),
                     }
                 }
+                "assert-url" => {
+                    let query = step["query"]
+                        .as_str()
+                        .or_else(|| step["url"].as_str())
+                        .unwrap_or("");
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| e.to_string())
+                        .and_then(|rt| rt.block_on(crate::acp::cdp_browser::cdp_assert_url(step_target, query)))
+                }
+                "cdp-wait-text" => {
+                    let query = step["query"]
+                        .as_str()
+                        .or_else(|| step["text"].as_str())
+                        .unwrap_or("");
+                    let timeout_ms = step["timeoutMs"].as_u64().unwrap_or(3000);
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| e.to_string())
+                        .and_then(|rt| {
+                            rt.block_on(crate::acp::cdp_browser::cdp_wait_text(
+                                step_target,
+                                query,
+                                timeout_ms,
+                            ))
+                        })
+                }
+                "cdp-wait-selector" => {
+                    let selector = step["selector"]
+                        .as_str()
+                        .or_else(|| step["query"].as_str())
+                        .unwrap_or("");
+                    let timeout_ms = step["timeoutMs"].as_u64().unwrap_or(3000);
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| e.to_string())
+                        .and_then(|rt| {
+                            rt.block_on(crate::acp::cdp_browser::cdp_wait_selector(
+                                step_target,
+                                selector,
+                                timeout_ms,
+                            ))
+                        })
+                }
+                "cdp-navigate" => {
+                    let url = step["url"]
+                        .as_str()
+                        .or_else(|| step["query"].as_str())
+                        .unwrap_or("");
+                    let wait_for_text = step["waitForText"].as_str();
+                    let wait_ready_ms = step["waitReadyMs"].as_u64().unwrap_or(0);
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| e.to_string())
+                        .and_then(|rt| {
+                            rt.block_on(crate::acp::cdp_browser::cdp_navigate(
+                                step_target,
+                                url,
+                                wait_for_text,
+                                wait_ready_ms,
+                            ))
+                        })
+                }
+                "cdp-read-dom" => {
+                    let limit = step["limit"].as_u64().unwrap_or(80) as usize;
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| e.to_string())
+                        .and_then(|rt| {
+                            rt.block_on(crate::acp::cdp_browser::cdp_read_dom(step_target, limit))
+                        })
+                }
+                "wait-title" => {
+                    let query = step["query"]
+                        .as_str()
+                        .or_else(|| step["title"].as_str())
+                        .unwrap_or("");
+                    let needle = query.trim().to_lowercase();
+                    if needle.is_empty() {
+                        Err("query is required for wait-title".into())
+                    } else {
+                        #[cfg(windows)]
+                        {
+                            #[link(name = "user32")]
+                            extern "system" {
+                                fn GetForegroundWindow() -> isize;
+                                fn GetWindowTextW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
+                            }
+                            let timeout_ms = step["timeoutMs"].as_u64().unwrap_or(3000).clamp(100, 30_000);
+                            let wait_start = std::time::Instant::now();
+                            loop {
+                                let cur_title = unsafe {
+                                    let fg = GetForegroundWindow();
+                                    let mut buf = [0u16; 512];
+                                    let len = if fg != 0 { GetWindowTextW(fg, buf.as_mut_ptr(), 512) } else { 0 };
+                                    if len > 0 { String::from_utf16_lossy(&buf[..len as usize]) } else { String::new() }
+                                };
+                                if cur_title.to_lowercase().contains(&needle) {
+                                    break Ok(json!({
+                                        "ok": true,
+                                        "engine": "native-rust",
+                                        "method": "win32",
+                                        "verified": true,
+                                        "title": cur_title,
+                                        "elapsedMs": wait_start.elapsed().as_millis() as u64
+                                    }));
+                                }
+                                if wait_start.elapsed().as_millis() as u64 >= timeout_ms {
+                                    break Err(format!(
+                                        "Timed out waiting for window title containing '{query}' (last: '{cur_title}')"
+                                    ));
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                            }
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            Err("wait-title is only supported on Windows".into())
+                        }
+                    }
+                }
                 "screen-read" => {
                     let mode = step["mode"].as_str().unwrap_or("ocr").to_lowercase();
                     let limit = step["limit"].as_u64().unwrap_or(50) as usize;
@@ -2173,7 +2302,8 @@ fn run_workflow_sync(
                 return json!({
                     "engine": "native-rust",
                     "command": command,
-                    "status": "failed",
+                    "status": "aborted",
+                    "verified": false,
                     "failedStepIndex": idx,
                     "error": last_err,
                     "ocrSnippet": snippet,
@@ -2631,6 +2761,58 @@ async fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
 
         if method == "GET" && path == "/version" {
             let out = json!({ "version": NATIVE_DAEMON_VERSION, "daemon": "asuna-win-control", "engine": "native-rust" }).to_string();
+            write_response(&mut stream, 200, "OK", &out, keep_alive).await;
+        } else if method == "GET" && path == "/doctor" {
+            let t0 = std::time::Instant::now();
+            let (native_hits, fallback_hits) = {
+                let t = state.telemetry.lock().await;
+                (t.native_hits, t.fallback_hits)
+            };
+            let cdp_summary = crate::acp::cdp_browser::cdp_status_summary()
+                .await
+                .unwrap_or_else(|_| json!({ "portActive": false, "tabCount": 0, "tabs": [] }));
+            let cdp_port_active = cdp_summary["portActive"].as_bool().unwrap_or(false);
+            let cdp_tab_count = cdp_summary["tabCount"].as_u64().unwrap_or(0);
+            let cdp_hosts: Vec<String> = cdp_summary["tabs"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|t| t["host"].as_str().map(String::from))
+                        .filter(|h| !h.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            #[cfg(windows)]
+            let (mon_w, mon_h, dpi_scale) = {
+                #[link(name = "user32")]
+                extern "system" {
+                    fn GetSystemMetrics(index: i32) -> i32;
+                    fn GetDpiForSystem() -> u32;
+                }
+                unsafe {
+                    let w = GetSystemMetrics(0); // SM_CXSCREEN
+                    let h = GetSystemMetrics(1); // SM_CYSCREEN
+                    let dpi = GetDpiForSystem();
+                    let scale = if dpi > 0 { (dpi as f64 / 96.0 * 100.0).round() / 100.0 } else { 1.0 };
+                    (w, h, scale)
+                }
+            };
+            #[cfg(not(windows))]
+            let (mon_w, mon_h, dpi_scale) = (0i32, 0i32, 1.0f64);
+            let out = json!({
+                "ok": true,
+                "version": NATIVE_DAEMON_VERSION,
+                "engine": "native-rust",
+                "nativeHits": native_hits,
+                "fallbackHits": fallback_hits,
+                "cdpPortActive": cdp_port_active,
+                "cdpTabCount": cdp_tab_count,
+                "cdpHosts": cdp_hosts,
+                "ocrReady": cfg!(windows),
+                "monitor": { "width": mon_w, "height": mon_h, "dpiScale": dpi_scale },
+                "elapsedMs": t0.elapsed().as_millis() as u64
+            })
+            .to_string();
             write_response(&mut stream, 200, "OK", &out, keep_alive).await;
         } else if path == "/status" || (method == "GET" && path == "/") {
             let (pending, completed, history) = {

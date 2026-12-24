@@ -483,6 +483,105 @@ pub async fn cdp_status_summary() -> Result<serde_json::Value, String> {
     }))
 }
 
+/// Assert active CDP tab URL contains `query` (case-insensitive).
+pub async fn cdp_assert_url(target: &str, query: &str) -> Result<serde_json::Value, String> {
+    let t0 = Instant::now();
+    if !cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
+        return Err("CDP port 9222 not active".into());
+    }
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Err("query is required for assert-url".into());
+    }
+    let (tab, _) = resolve_page_tab(target).await?;
+    let matched = tab.url.to_lowercase().contains(&needle);
+    if matched {
+        Ok(serde_json::json!({
+            "ok": true,
+            "engine": "native-rust",
+            "method": "cdp",
+            "verified": true,
+            "url": tab.url,
+            "elapsedMs": t0.elapsed().as_millis()
+        }))
+    } else {
+        Err(format!("URL assertion failed: '{}' does not contain '{}'", tab.url, query))
+    }
+}
+
+/// Poll CDP `document.body.innerText` until it contains `query` or `timeout_ms` expires.
+pub async fn cdp_wait_text(
+    target: &str,
+    query: &str,
+    timeout_ms: u64,
+) -> Result<serde_json::Value, String> {
+    let t0 = Instant::now();
+    if !cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
+        return Err("CDP port 9222 not active".into());
+    }
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Err("query is required for cdp-wait-text".into());
+    }
+    let (_, ws) = resolve_page_tab(target).await?;
+    let deadline = t0 + Duration::from_millis(timeout_ms.clamp(150, 30_000));
+    let needle_json = serde_json::to_string(&needle).map_err(|e| e.to_string())?;
+    let js = format!(
+        r#"(() => ((document.body ? document.body.innerText : '').toLowerCase().includes({needle_json})))()"#
+    );
+    loop {
+        if cdp_eval_on_tab(&ws, &js).await.ok().and_then(|v| v.as_bool()) == Some(true) {
+            return Ok(serde_json::json!({
+                "ok": true,
+                "engine": "native-rust",
+                "method": "cdp-dom",
+                "verified": true,
+                "query": query,
+                "elapsedMs": t0.elapsed().as_millis()
+            }));
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("Timed out waiting for CDP text '{query}'"));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Poll CDP `Boolean(document.querySelector(selector))` until found or `timeout_ms` expires.
+pub async fn cdp_wait_selector(
+    target: &str,
+    selector: &str,
+    timeout_ms: u64,
+) -> Result<serde_json::Value, String> {
+    let t0 = Instant::now();
+    if !cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
+        return Err("CDP port 9222 not active".into());
+    }
+    if selector.trim().is_empty() {
+        return Err("selector is required for cdp-wait-selector".into());
+    }
+    let (_, ws) = resolve_page_tab(target).await?;
+    let deadline = t0 + Duration::from_millis(timeout_ms.clamp(150, 30_000));
+    let sel_json = serde_json::to_string(selector.trim()).map_err(|e| e.to_string())?;
+    let js = format!(r#"(() => Boolean(document.querySelector({sel_json})))()"#);
+    loop {
+        if cdp_eval_on_tab(&ws, &js).await.ok().and_then(|v| v.as_bool()) == Some(true) {
+            return Ok(serde_json::json!({
+                "ok": true,
+                "engine": "native-rust",
+                "method": "cdp-dom",
+                "verified": true,
+                "selector": selector,
+                "elapsedMs": t0.elapsed().as_millis()
+            }));
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("Timed out waiting for CDP selector '{selector}'"));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// 7.2 `cdp-url`: Return active tab URL & title in ~3ms (no OCR of address bar).
 pub async fn cdp_get_url(target: &str) -> Result<serde_json::Value, String> {
     let t0 = Instant::now();

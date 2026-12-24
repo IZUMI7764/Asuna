@@ -6,6 +6,7 @@
 //!   '{"command":"idle-info"}' | asuna-act --stdio   # recommended on Windows PS 5.1
 //!   asuna-act --file request.json                   # zero shell escaping
 //!   asuna-act --status                              # GET /status telemetry in ~1ms
+//!   asuna-act --doctor                              # GET /doctor health check (<300ms)
 //!   asuna-act '{"command":"idle-info"}'             # single JSON request (POSIX/bash)
 
 use std::io::{self, BufRead, Read, Write};
@@ -117,6 +118,17 @@ fn main() {
 
     if args.first().map(|s| s.as_str()) == Some("--status") {
         match send_http(&mut stream_opt, "GET", "/status", &token, "") {
+            Ok(resp) => println!("{resp}"),
+            Err(e) => {
+                eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::json!(e));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if args.first().map(|s| s.as_str()) == Some("--doctor") {
+        match send_http(&mut stream_opt, "GET", "/doctor", &token, "") {
             Ok(resp) => println!("{resp}"),
             Err(e) => {
                 eprintln!("{{\"ok\":false,\"error\":{}}}", serde_json::json!(e));
