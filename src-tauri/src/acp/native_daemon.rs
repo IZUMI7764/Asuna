@@ -1604,12 +1604,29 @@ fn run_native_ui_sync(j: &Value, started: std::time::Instant) -> Option<Result<S
             .unwrap_or("");
 
         if command == "ui-find" {
-            if let Ok(v) = crate::acp::native_uia::native_ui_find(hwnd, query, limit) {
-                return Some(Ok(stamp_response(
-                    v.to_string(),
-                    "native-rust",
-                    started.elapsed().as_millis() as u64,
-                )));
+            match crate::acp::native_uia::native_ui_find(hwnd, query, limit) {
+                Ok(v) => {
+                    return Some(Ok(stamp_response(
+                        v.to_string(),
+                        "native-rust",
+                        started.elapsed().as_millis() as u64,
+                    )));
+                }
+                Err(e) => {
+                    let v = json!({
+                        "engine": "native-rust",
+                        "method": "uia",
+                        "ok": false,
+                        "count": 0,
+                        "matches": [],
+                        "error": e,
+                    });
+                    return Some(Ok(stamp_response(
+                        v.to_string(),
+                        "native-rust",
+                        started.elapsed().as_millis() as u64,
+                    )));
+                }
             }
         } else if command == "ui-click" {
             if !target.trim().is_empty() {

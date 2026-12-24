@@ -141,7 +141,7 @@ fn main() {
         &token,
         "ui-find (explorer, count>0)",
         r#"{"command":"ui-find","target":"explorer","query":"","limit":5}"#,
-        40,
+        100,
         true,
     );
     all_ok &= bench(

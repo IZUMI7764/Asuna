@@ -36,6 +36,7 @@ struct UiaWorkerReq {
     hwnd: isize,
     query: String,
     limit: usize,
+    deadline: std::time::Instant,
     reply: std::sync::mpsc::Sender<Result<UiaSearchOutput, String>>,
 }
 
@@ -95,14 +96,15 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
             .name("asuna-native-uia".into())
             .spawn(move || {
                 use std::collections::VecDeque;
-                use std::time::{Duration, Instant};
+                use std::time::Instant;
+                use windows::core::Interface;
                 use windows::Win32::Foundation::HWND;
                 use windows::Win32::System::Com::{
                     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
                 };
                 use windows::Win32::UI::Accessibility::{
-                    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, TreeScope_Element,
-                    UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
+                    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
+                    TreeScope_Element, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
                     UIA_IsOffscreenPropertyId, UIA_NamePropertyId, UIA_ValueValuePropertyId,
                 };
                 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
@@ -111,35 +113,61 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
                     let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
                 }
 
-                let init_uia = || -> Result<(IUIAutomation, IUIAutomationCacheRequest), String> {
+                let init_uia = || -> Result<
+                    (IUIAutomation, IUIAutomationCacheRequest, IUIAutomationCacheRequest),
+                    String,
+                > {
                     unsafe {
                         let uia: IUIAutomation =
                             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
                                 .map_err(|e| format!("CoCreateInstance(CUIAutomation): {e}"))?;
-                        let cache = uia
-                            .CreateCacheRequest()
-                            .map_err(|e| format!("CreateCacheRequest: {e}"))?;
-                        let _ = cache.AddProperty(UIA_NamePropertyId);
-                        let _ = cache.AddProperty(UIA_ControlTypePropertyId);
-                        let _ = cache.AddProperty(UIA_BoundingRectanglePropertyId);
-                        let _ = cache.AddProperty(UIA_IsOffscreenPropertyId);
-                        let _ = cache.AddProperty(UIA_ValueValuePropertyId);
-                        // Step A: Cache ONLY the matched element itself (kills O(N^2) recursive subtree caching!)
-                        // Keep default AutomationElementMode_Full so ControlViewWalker can still walk children/siblings.
-                        let _ = cache.SetTreeScope(TreeScope_Element);
-                        Ok((uia, cache))
+                        // Tell Windows UIA itself to abort stuck cross-proc COM calls (e.g. background Win11 Explorer) at the OS level.
+                        if let Ok(uia2) = uia.cast::<IUIAutomation2>() {
+                            let _ = uia2.SetConnectionTimeout(250);
+                            let _ = uia2.SetTransactionTimeout(250);
+                        }
+                        let make_cache = |with_value: bool| -> Result<IUIAutomationCacheRequest, String> {
+                            let cache = uia
+                                .CreateCacheRequest()
+                                .map_err(|e| format!("CreateCacheRequest: {e}"))?;
+                            let _ = cache.AddProperty(UIA_NamePropertyId);
+                            let _ = cache.AddProperty(UIA_ControlTypePropertyId);
+                            let _ = cache.AddProperty(UIA_BoundingRectanglePropertyId);
+                            let _ = cache.AddProperty(UIA_IsOffscreenPropertyId);
+                            if with_value {
+                                let _ = cache.AddProperty(UIA_ValueValuePropertyId);
+                            }
+                            // Cache ONLY the matched element itself (kills O(N^2) recursive subtree caching!)
+                            // Keep default AutomationElementMode_Full so ControlViewWalker can still walk children/siblings.
+                            let _ = cache.SetTreeScope(TreeScope_Element);
+                            Ok(cache)
+                        };
+                        let cache_fast = make_cache(false)?;
+                        let cache_full = make_cache(true)?;
+                        Ok((uia, cache_fast, cache_full))
                     }
                 };
 
-                let mut state: Option<(IUIAutomation, IUIAutomationCacheRequest)> = init_uia().ok();
+                let mut state: Option<(IUIAutomation, IUIAutomationCacheRequest, IUIAutomationCacheRequest)> =
+                    init_uia().ok();
 
                 while let Ok(req) = rx.recv() {
+                    if Instant::now() >= req.deadline {
+                        let _ = req
+                            .reply
+                            .send(Err("ui-find skipped: request deadline passed".into()));
+                        continue;
+                    }
                     if state.is_none() {
                         state = init_uia().ok();
                     }
                     let res = match &state {
                         None => Err("IUIAutomation unavailable".into()),
-                        Some((uia, cache)) => (|| -> Result<UiaSearchOutput, String> {
+                        Some((uia, cache_fast, cache_full)) => (|| -> Result<UiaSearchOutput, String> {
+                            let needle = req.query.trim().to_lowercase();
+                            let fetch_value = !needle.is_empty();
+                            let cache = if fetch_value { cache_full } else { cache_fast };
+
                             let target_hwnd = if req.hwnd != 0 {
                                 HWND(req.hwnd as *mut core::ffi::c_void)
                             } else {
@@ -162,7 +190,6 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
                                 queue.push_back((first, 1usize));
                             }
 
-                            let needle = req.query.trim().to_lowercase();
                             let max_depth = 10usize;
                             let max_visited = 250usize;
                             let max_visible = 250usize;
@@ -171,7 +198,7 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
                             } else {
                                 req.limit.min(max_visible)
                             };
-                            let deadline = Instant::now() + Duration::from_millis(120);
+                            let deadline = req.deadline;
                             let mut seen_visible = 0usize;
                             let mut stats = UiaStats::default();
                             let mut results = Vec::new();
@@ -186,11 +213,14 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
                                 }
                                 stats.visited += 1;
 
-                                // Clean BFS: push next sibling once per popped node
-                                if let Ok(sib) =
-                                    unsafe { walker.GetNextSiblingElementBuildCache(&el, cache) }
-                                {
-                                    queue.push_back((sib, depth));
+                                let can_walk_more =
+                                    stats.visited < max_visited && Instant::now() < deadline;
+                                if can_walk_more {
+                                    if let Ok(sib) =
+                                        unsafe { walker.GetNextSiblingElementBuildCache(&el, cache) }
+                                    {
+                                        queue.push_back((sib, depth));
+                                    }
                                 }
 
                                 let offscreen = unsafe { el.CachedIsOffscreen() }
@@ -201,7 +231,7 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
                                     continue;
                                 }
 
-                                if depth < max_depth {
+                                if can_walk_more && depth < max_depth && Instant::now() < deadline {
                                     if let Ok(child) =
                                         unsafe { walker.GetFirstChildElementBuildCache(&el, cache) }
                                     {
@@ -224,12 +254,14 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
                                 let name = unsafe { el.CachedName() }
                                     .map(|s| s.to_string())
                                     .unwrap_or_default();
-                                let value = unsafe {
-                                    el.GetCachedPropertyValue(UIA_ValueValuePropertyId)
-                                }
-                                .ok()
-                                .map(|v| v.to_string())
-                                .unwrap_or_default();
+                                let value = if fetch_value {
+                                    unsafe { el.GetCachedPropertyValue(UIA_ValueValuePropertyId) }
+                                        .ok()
+                                        .map(|v| v.to_string())
+                                        .unwrap_or_default()
+                                } else {
+                                    String::new()
+                                };
 
                                 if !needle.is_empty() {
                                     let name_l = name.to_lowercase();
@@ -272,18 +304,25 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
 
 #[cfg(windows)]
 pub fn query_uia_controls(hwnd: isize, query: &str, limit: usize) -> Result<UiaSearchOutput, String> {
+    let timeout = std::time::Duration::from_millis(450);
+    let deadline = std::time::Instant::now() + timeout;
     let (reply_tx, reply_rx) = std::sync::mpsc::channel();
     uia_worker_tx()
         .send(UiaWorkerReq {
             hwnd,
             query: query.to_string(),
             limit,
+            deadline,
             reply: reply_tx,
         })
         .map_err(|_| "UIA worker thread unavailable".to_string())?;
-    reply_rx
-        .recv()
-        .map_err(|_| "UIA worker thread dropped reply".to_string())?
+    match reply_rx.recv_timeout(timeout) {
+        Ok(res) => res,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err("UIA lookup timed out after 450ms".into())
+        }
+        Err(_) => Err("UIA worker thread dropped reply".into()),
+    }
 }
 
 #[cfg(not(windows))]
@@ -334,7 +373,7 @@ pub fn native_ui_find(hwnd: isize, query: &str, limit: usize) -> Result<Value, S
         "count": matches.len(),
         "matches": matches,
     });
-    if resp["count"].as_u64().unwrap_or(0) == 0 {
+    if resp["count"].as_u64().unwrap_or(0) == 0 || stats.visited >= 200 {
         resp["diagnostics"] = json!({
             "visited": stats.visited,
             "skippedOffscreen": stats.skipped_offscreen,
