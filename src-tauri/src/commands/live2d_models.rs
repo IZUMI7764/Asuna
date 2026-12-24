@@ -546,6 +546,256 @@ fn unique_hyphen_dir(root: &Path, base_name: &str) -> (String, PathBuf) {
     }
 }
 
+/// Language-agnostic `.exp3.json` auto-mapper: inspects actual Cubism facial
+/// parameter values/deltas (eye open/smile, brow Y/angle, mouth form/open, cheek)
+/// so models in ANY language (or numbered `F01`/`E03` names) map automatically.
+fn auto_generate_expression_mapping(
+    data_dir: &Path,
+    model_id: &str,
+    model_dir: &Path,
+) -> Option<HashMap<String, String>> {
+    let mapping_path = data_dir
+        .join("models")
+        .join("expression_mappings")
+        .join(format!("{model_id}.json"));
+    if mapping_path.is_file() {
+        return None; // Never overwrite an existing user mapping
+    }
+    let model3_path = find_model3_json(model_dir, 2)?;
+    let model3_dir = model3_path.parent()?;
+    let model3_json: Value = serde_json::from_str(&fs::read_to_string(&model3_path).ok()?).ok()?;
+
+    // Collect (expression_name, path_to_exp3)
+    let mut expr_files: Vec<(String, PathBuf)> = Vec::new();
+    if let Some(arr) = model3_json
+        .get("FileReferences")
+        .and_then(|f| f.get("Expressions"))
+        .and_then(|e| e.as_array())
+    {
+        for item in arr {
+            let Some(file) = item.get("File").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if file.contains("..") || Path::new(file).is_absolute() {
+                continue;
+            }
+            let path = model3_dir.join(file);
+            if !path.is_file() {
+                continue;
+            }
+            let name = item
+                .get("Name")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    path.file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .replace(".exp3", "")
+                });
+            if !name.is_empty() {
+                expr_files.push((name, path));
+            }
+        }
+    }
+    if expr_files.is_empty() {
+        // Fallback scan for *.exp3.json at depth 0..2
+        let mut stack = vec![(model_dir.to_path_buf(), 0usize)];
+        while let Some((cur, depth)) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&cur) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let fname = entry.file_name().to_string_lossy().to_string();
+                if p.is_file() && fname.to_lowercase().ends_with(".exp3.json") {
+                    let name = fname
+                        .strip_suffix(".exp3.json")
+                        .or_else(|| fname.strip_suffix(".EXP3.JSON"))
+                        .unwrap_or(&fname)
+                        .to_string();
+                    expr_files.push((name, p));
+                } else if p.is_dir() && depth < 2 {
+                    stack.push((p, depth + 1));
+                }
+            }
+        }
+    }
+    if expr_files.is_empty() {
+        return None;
+    }
+
+    #[derive(Default)]
+    struct FaceVec {
+        eye_open: Option<f64>,
+        eye_open_l: Option<f64>,
+        eye_open_r: Option<f64>,
+        eye_smile: f64,
+        brow_y: f64,
+        brow_angle: f64,
+        brow_asym: f64,
+        mouth_form: f64,
+        mouth_open: f64,
+        cheek: f64,
+        magnitude: f64,
+    }
+
+    let mut profiles: Vec<(String, FaceVec)> = Vec::new();
+    for (name, path) in expr_files {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(json) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(params) = json.get("Parameters").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let mut fv = FaceVec::default();
+        let mut eye_ls = 0.0;
+        let mut eye_rs = 0.0;
+        let mut brow_ly = None::<f64>;
+        let mut brow_ry = None::<f64>;
+        let mut brow_la = 0.0;
+        let mut brow_ra = 0.0;
+        let mut eye_open_vals = Vec::new();
+        for p in params {
+            let Some(pid) = p.get("Id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(val) = p.get("Value").and_then(|v| v.as_f64()) else {
+                continue;
+            };
+            let blend = p.get("Blend").and_then(|v| v.as_str()).unwrap_or("Add");
+            let id_lower = pid.to_ascii_lowercase();
+            let norm_delta = if blend.eq_ignore_ascii_case("Overwrite") && id_lower.contains("eye") && id_lower.contains("open") {
+                (val - 1.0).abs()
+            } else {
+                val.abs()
+            };
+            fv.magnitude += norm_delta;
+
+            match pid {
+                "ParamEyeLOpen" => {
+                    fv.eye_open_l = Some(val);
+                    eye_open_vals.push(val);
+                }
+                "ParamEyeROpen" => {
+                    fv.eye_open_r = Some(val);
+                    eye_open_vals.push(val);
+                }
+                "ParamEyeLSmile" => eye_ls = val,
+                "ParamEyeRSmile" => eye_rs = val,
+                "ParamBrowLY" => brow_ly = Some(val),
+                "ParamBrowRY" => brow_ry = Some(val),
+                "ParamBrowLAngle" => brow_la = val,
+                "ParamBrowRAngle" => brow_ra = val,
+                "ParamMouthForm" => fv.mouth_form = val,
+                "ParamMouthOpenY" => fv.mouth_open = val,
+                "ParamCheek" => fv.cheek = val.max(fv.cheek),
+                _ => {
+                    if id_lower.contains("cheek") || id_lower.contains("blush") {
+                        fv.cheek = val.max(fv.cheek);
+                    }
+                }
+            }
+        }
+        if !eye_open_vals.is_empty() {
+            fv.eye_open = Some(eye_open_vals.iter().sum::<f64>() / eye_open_vals.len() as f64);
+        }
+        fv.eye_smile = (eye_ls + eye_rs) * 0.5;
+        let bly = brow_ly.unwrap_or(0.0);
+        let bry = brow_ry.unwrap_or(0.0);
+        fv.brow_y = (bly + bry) * 0.5;
+        fv.brow_asym = (bly - bry).abs();
+        fv.brow_angle = (brow_la + brow_ra) * 0.5;
+        profiles.push((name, fv));
+    }
+    if profiles.is_empty() {
+        return None;
+    }
+
+    let mut mapping: HashMap<String, String> = HashMap::new();
+    let pick_best = |score_fn: &dyn Fn(&FaceVec) -> f64, min_score: f64| -> Option<String> {
+        profiles
+            .iter()
+            .map(|(n, fv)| (n, score_fn(fv)))
+            .filter(|(_, s)| *s >= min_score)
+            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(n, _)| n.clone())
+    };
+
+    // Neutral = smallest total parameter movement
+    if let Some((n, _)) = profiles
+        .iter()
+        .min_by(|a, b| a.1.magnitude.partial_cmp(&b.1.magnitude).unwrap_or(std::cmp::Ordering::Equal))
+    {
+        mapping.insert("neutral".into(), n.clone());
+    }
+    if let Some(n) = pick_best(
+        &|f| f.eye_smile * 2.0 + f.mouth_form.max(0.0) * 1.5 - f.brow_y.min(0.0).abs(),
+        0.35,
+    ) {
+        mapping.insert("happy".into(), n.clone());
+        mapping.insert("excited".into(), n);
+    }
+    if let Some(n) = pick_best(&|f| f.cheek * 2.5 - f.brow_angle.min(0.0).abs() * 0.3, 0.25) {
+        mapping.insert("blush".into(), n.clone());
+        mapping.insert("embarrassed".into(), n);
+    }
+    if let Some(n) = pick_best(
+        &|f| (-f.brow_y).max(0.0) * 1.5 + (-f.brow_angle).max(0.0) * 1.5 + (-f.mouth_form).max(0.0),
+        0.35,
+    ) {
+        mapping.insert("angry".into(), n);
+    }
+    if let Some(n) = pick_best(
+        &|f| (-f.mouth_form).max(0.0) * 1.4 + f.brow_angle.max(0.0) * 1.6 + (-f.brow_y).max(0.0) * 0.8,
+        0.30,
+    ) {
+        mapping.insert("sad".into(), n);
+    }
+    if let Some(n) = pick_best(
+        &|f| {
+            let eye_wide = f.eye_open.map(|e| (e - 1.0).max(0.0)).unwrap_or(0.0);
+            eye_wide * 2.0 + f.brow_y.max(0.0) * 1.5 + f.mouth_open.max(0.0) * 1.5
+        },
+        0.35,
+    ) {
+        mapping.insert("surprised".into(), n);
+    }
+    if let Some(n) = pick_best(
+        &|f| {
+            let eye_asym = match (f.eye_open_l, f.eye_open_r) {
+                (Some(l), Some(r)) => (l - r).abs(),
+                _ => 0.0,
+            };
+            eye_asym * 2.0 + f.brow_asym * 1.2 + f.mouth_form.max(0.0) * 0.6
+        },
+        0.35,
+    ) {
+        mapping.insert("smirk".into(), n);
+    }
+    if let Some(n) = pick_best(
+        &|f| f.brow_asym * 1.5 + f.brow_y.abs() * 0.4 - f.mouth_open * 0.5,
+        0.25,
+    ) {
+        mapping.insert("thinking".into(), n);
+    }
+
+    if mapping.is_empty() {
+        return None;
+    }
+    if let Some(parent) = mapping_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(body) = serde_json::to_string_pretty(&mapping) {
+        let _ = fs::write(&mapping_path, body);
+    }
+    Some(mapping)
+}
+
 /// Shared import helper reused by both Studio and Add Companion.
 pub(crate) fn import_live2d_model_impl(
     data_dir: &Path,
@@ -621,6 +871,9 @@ pub(crate) fn import_live2d_model_impl(
             return Err(err);
         }
     };
+
+    // Language-agnostic auto-mapping from actual .exp3.json parameter geometry
+    let _ = auto_generate_expression_mapping(data_dir, &final_id, &final_dir);
 
     let usage = scan_model_usage(data_dir);
     build_model_entry(
@@ -1010,6 +1263,69 @@ mod tests {
         let list = list_live2d_models_impl(&data_dir, None, Some("asuna"));
         let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec!["zeta", "haru", "alpha"]);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn auto_maps_any_language_by_exp3_parameters() {
+        let tmp = std::env::temp_dir().join(format!("asuna_l2d_automap_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let data_dir = tmp.join("data");
+        let src = tmp.join("src").join("任意模型");
+        fs::create_dir_all(&src).unwrap();
+
+        let write_exp = |fname: &str, params: Value| {
+            let j = serde_json::json!({ "Type": "Live2D Expression", "Parameters": params });
+            fs::write(src.join(fname), serde_json::to_string(&j).unwrap()).unwrap();
+        };
+        write_exp("00.exp3.json", serde_json::json!([]));
+        write_exp("笑顔.exp3.json", serde_json::json!([
+            { "Id": "ParamEyeLSmile", "Value": 1.0, "Blend": "Overwrite" },
+            { "Id": "ParamEyeRSmile", "Value": 1.0, "Blend": "Overwrite" },
+            { "Id": "ParamMouthForm", "Value": 1.0, "Blend": "Overwrite" }
+        ]));
+        write_exp("泪珠.exp3.json", serde_json::json!([
+            { "Id": "ParamBrowLAngle", "Value": 0.6, "Blend": "Add" },
+            { "Id": "ParamBrowRAngle", "Value": 0.6, "Blend": "Add" },
+            { "Id": "ParamMouthForm", "Value": -0.8, "Blend": "Add" }
+        ]));
+        write_exp("기쁨_cheek.exp3.json", serde_json::json!([
+            { "Id": "ParamCheek", "Value": 1.0, "Blend": "Overwrite" }
+        ]));
+        write_exp("удивление.exp3.json", serde_json::json!([
+            { "Id": "ParamEyeLOpen", "Value": 1.3, "Blend": "Overwrite" },
+            { "Id": "ParamEyeROpen", "Value": 1.3, "Blend": "Overwrite" },
+            { "Id": "ParamBrowLY", "Value": 0.8, "Blend": "Add" },
+            { "Id": "ParamBrowRY", "Value": 0.8, "Blend": "Add" },
+            { "Id": "ParamMouthOpenY", "Value": 0.9, "Blend": "Overwrite" }
+        ]));
+        let m3 = serde_json::json!({
+            "Version": 3,
+            "FileReferences": {
+                "Moc": "model.moc3",
+                "Expressions": [
+                    { "Name": "00", "File": "00.exp3.json" },
+                    { "Name": "笑顔", "File": "笑顔.exp3.json" },
+                    { "Name": "泪珠", "File": "泪珠.exp3.json" },
+                    { "Name": "기쁨_cheek", "File": "기쁨_cheek.exp3.json" },
+                    { "Name": "удивление", "File": "удивление.exp3.json" }
+                ]
+            }
+        });
+        fs::write(src.join("model.model3.json"), serde_json::to_string(&m3).unwrap()).unwrap();
+        fs::write(src.join("model.moc3"), b"MOC3").unwrap();
+
+        let entry = import_live2d_model_impl(&data_dir, &src, None).unwrap();
+        assert!(entry.has_mapping);
+        let map_json: HashMap<String, String> = serde_json::from_str(
+            &fs::read_to_string(data_dir.join("models/expression_mappings").join(format!("{}.json", entry.id))).unwrap()
+        ).unwrap();
+        assert_eq!(map_json.get("neutral").map(String::as_str), Some("00"));
+        assert_eq!(map_json.get("happy").map(String::as_str), Some("笑顔"));
+        assert_eq!(map_json.get("sad").map(String::as_str), Some("泪珠"));
+        assert_eq!(map_json.get("blush").map(String::as_str), Some("기쁨_cheek"));
+        assert_eq!(map_json.get("surprised").map(String::as_str), Some("удивление"));
 
         let _ = fs::remove_dir_all(&tmp);
     }
