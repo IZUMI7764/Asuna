@@ -19,6 +19,7 @@ vi.mock("../hooks/useVRM", () => ({
     resetOrbit,
     setTypingReaction: vi.fn(),
     setAttentionState: vi.fn(),
+    setPetMotion: vi.fn(),
     handlePointerDown: vi.fn(),
     handlePointerMove: vi.fn(),
     handlePointerUp: vi.fn(),

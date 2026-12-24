@@ -5,6 +5,7 @@ import { Live2DModel } from "pixi-live2d-display/cubism4";
 import type { ModelMapping } from "../types";
 import type { AudioLevels } from "./useAudioAnalyser";
 import { withCacheBust } from "../lib/assetUrls";
+import type { PetMotionState } from "../lib/companionActions";
 import {
   extractLive2DCatalog,
   normalizeExpressionStem,
@@ -320,6 +321,16 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
   const listeningRef = useRef(false);
   const thinkingRef = useRef(false);
   const userTypingRef = useRef(false);
+  // Pet mode procedural locomotion state (ITEM 0)
+  const petMotionRef = useRef<PetMotionState>({
+    walking: false,
+    facing: "right",
+    sleeping: false,
+    speed: 0,
+  });
+  const walkPhaseRef = useRef(0);
+  const walkBlendRef = useRef(0);
+  const prevWalkOffsetYRef = useRef(0);
 
   // Layer 3: active clip player
   const clipPlayerRef = useRef<ActiveClipState | null>(null);
@@ -926,6 +937,58 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
             coreModel.setPartOpacityById(id, ov.current);
           } catch {}
         }
+
+        // ── Item 0: Pet mode real side-to-side stride, turn & physics-friendly arm sway ──
+        if (prevWalkOffsetYRef.current !== 0) {
+          model.y -= prevWalkOffsetYRef.current;
+          prevWalkOffsetYRef.current = 0;
+        }
+        const pm = petMotionRef.current;
+        const targetWalk = pm.walking && !pm.sleeping ? (pm.speed ?? 1) : 0;
+        walkBlendRef.current = lerp(walkBlendRef.current, targetWalk, Math.min(1, dt * 6));
+        const wb = walkBlendRef.current;
+        if (wb > 0.01) {
+          walkPhaseRef.current += dt * 7.0 * wb;
+          const s = Math.sin(walkPhaseRef.current);
+          const s2 = Math.abs(Math.sin(walkPhaseRef.current));
+          const dir = pm.facing === "right" ? 1 : -1;
+          const catalog = catalogRef.current;
+          const hasParam = (id: string) =>
+            !catalog || catalog.parameters.some((p) => p.id === id);
+          const addSafe = (id: string, delta: number) => {
+            if (!hasParam(id)) return;
+            try {
+              coreModel.addParameterValueById(id, delta);
+            } catch {}
+          };
+
+          addSafe("ParamBodyAngleX", dir * 14 * wb + s * 4.5 * wb);
+          addSafe("ParamBodyAngleZ", s * 5.0 * wb);
+          addSafe("ParamBodyAngleY", (s2 - 0.5) * 6.0 * wb);
+          addSafe("ParamAngleX", dir * 9 * wb - s * 3.0 * wb);
+          addSafe("ParamAngleZ", -s * 3.2 * wb);
+          addSafe("ParamAngleY", (s2 - 0.5) * 4.0 * wb);
+
+          // Physics-friendly arm swing (only when rigged in the model's .moc3)
+          addSafe("ParamArmLA", s * 12 * wb);
+          addSafe("ParamArmRA", -s * 12 * wb);
+          addSafe("ParamArmLB", -s * 8 * wb);
+          addSafe("ParamArmRB", s * 8 * wb);
+          addSafe("ParamHandL", s * 6 * wb);
+          addSafe("ParamHandR", -s * 6 * wb);
+          addSafe("ParamShoulderY", (s2 - 0.5) * 4 * wb);
+
+          // Full-body leg step params when rigged
+          addSafe("ParamLegL", s * 10 * wb);
+          addSafe("ParamLegR", -s * 10 * wb);
+
+          const offY = -s2 * 7 * wb;
+          model.y += offY;
+          prevWalkOffsetYRef.current = offY;
+          model.skew.x = dir * -0.025 * wb;
+        } else {
+          model.skew.x = lerp(model.skew.x, 0, Math.min(1, dt * 8));
+        }
       };
 
       unifiedHandlerRef.current = handler;
@@ -1428,6 +1491,11 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
     if (opts.thinking !== undefined) thinkingRef.current = opts.thinking;
   }, []);
 
+  const setPetMotion = useCallback((motion: PetMotionState) => {
+    petMotionRef.current = motion;
+    isSleepingRef.current = motion.sleeping;
+  }, []);
+
   const controller = useMemo<Live2DController>(
     () => ({
       getCatalog,
@@ -1479,6 +1547,7 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
     setViewport,
     setTypingReaction,
     setAttentionState,
+    setPetMotion,
     controller,
   };
 }

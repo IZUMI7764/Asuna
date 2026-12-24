@@ -1,3 +1,10 @@
+export interface PetMotionState {
+  walking: boolean;
+  facing: "left" | "right";
+  sleeping: boolean;
+  speed?: number; // 0..1 normalized walk pace (default 1)
+}
+
 export type CompanionActionId =
   | "idle"
   | "sleep"

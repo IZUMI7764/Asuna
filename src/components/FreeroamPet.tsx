@@ -7,6 +7,7 @@ import {
   getTouchReaction,
   type CompanionAction,
   type CompanionActionId,
+  type PetMotionState,
 } from "../lib/companionActions";
 import { useWindow } from "../hooks/useWindow";
 import { Button, ExpandIcon, IconButton, Pill } from "./ui";
@@ -22,6 +23,7 @@ interface FreeroamPetProps {
   onSend: (text: string) => void;
   onMicToggle: () => void;
   onExpressionChange?: (expression: string) => void;
+  onMotionChange?: (motion: PetMotionState) => void;
 }
 
 export function FreeroamPet({
@@ -34,6 +36,7 @@ export function FreeroamPet({
   onSend,
   onMicToggle,
   onExpressionChange,
+  onMotionChange,
 }: FreeroamPetProps) {
   const { expand } = useWindow();
   const [roaming, setRoaming] = useState(true);
@@ -97,6 +100,21 @@ export function FreeroamPet({
 
   const isSleeping = activeAction === "sleep";
 
+  useEffect(() => {
+    onMotionChange?.({
+      walking: isWalking,
+      facing,
+      sleeping: isSleeping,
+      speed: isWalking ? 1 : 0,
+    });
+  }, [isWalking, facing, isSleeping, onMotionChange]);
+
+  useEffect(() => {
+    return () => {
+      onMotionChange?.({ walking: false, facing: "right", sleeping: false, speed: 0 });
+    };
+  }, [onMotionChange]);
+
   // Autonomous sideways roaming loop along the screen
   useEffect(() => {
     if (!roaming || isSleeping || hovered || chatOpen || actionsOpen || listening || speaking || isStreaming) {
@@ -106,10 +124,16 @@ export function FreeroamPet({
 
     let cancelled = false;
     let pausedUntil = 0;
+    let lastTickMs = Date.now();
 
     const tick = async () => {
-      if (cancelled || draggingRef.current) return;
+      if (cancelled || draggingRef.current) {
+        lastTickMs = Date.now();
+        return;
+      }
       const now = Date.now();
+      const dtSec = Math.min(0.1, Math.max(0.008, (now - lastTickMs) / 1000));
+      lastTickMs = now;
       if (now < pausedUntil) {
         setIsWalking(false);
         return;
@@ -124,7 +148,8 @@ export function FreeroamPet({
         const screenH = mon.size.height / scale;
 
         let { x, y, vx } = posRef.current;
-        x += vx;
+        // Scale velocity to dt so window travel matches real leg stride (~40 px/s per unit vx)
+        x += vx * dtSec * 20;
         if (x <= 12) {
           x = 12;
           vx = Math.abs(vx);
@@ -141,7 +166,7 @@ export function FreeroamPet({
         await win.setPosition(new LogicalPosition(Math.round(x), Math.round(y)));
 
         // Occasionally pause & interact with a desktop icon
-        if (Math.random() < 0.01) {
+        if (Math.random() < 0.005) {
           pausedUntil = now + 5000;
           setIsWalking(false);
           if (desktopItems.length > 0) {
@@ -157,7 +182,7 @@ export function FreeroamPet({
 
     const id = window.setInterval(() => {
       void tick();
-    }, 55);
+    }, 28);
 
     return () => {
       cancelled = true;
@@ -243,21 +268,8 @@ export function FreeroamPet({
       className="relative h-screen w-screen overflow-hidden select-none"
       style={{ background: "transparent" }}
     >
-      <div
-        className="h-full w-full transition-transform duration-200"
-        style={{
-          transform: isWalking
-            ? facing === "left"
-              ? "rotate(-2deg)"
-              : "rotate(2deg)"
-            : "rotate(0deg)",
-        }}
-      >
-        <div
-          className={`h-full w-full ${
-            isSleeping ? "freeroam-sleep" : isWalking ? "freeroam-walk" : ""
-          }`}
-        >
+      <div className="h-full w-full">
+        <div className={`h-full w-full ${isSleeping ? "freeroam-sleep" : ""}`}>
           {avatarComponent}
         </div>
       </div>

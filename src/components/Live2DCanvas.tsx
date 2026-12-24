@@ -12,6 +12,7 @@ import {
   live2dSetActiveModel,
 } from "../api/tauri";
 import type { ModelMapping } from "../types";
+import type { PetMotionState } from "../lib/companionActions";
 import { LoadingOverlay } from "./LoadingOverlay";
 import { Notice } from "./ui";
 
@@ -23,6 +24,7 @@ interface Props {
   userTyping: boolean;
   listening?: boolean;
   thinking?: boolean;
+  petMotion?: PetMotionState;
   uiMode?: "full" | "mini";
   background: string;
   zoom: number;
@@ -45,6 +47,7 @@ export const Live2DCanvas = memo(function Live2DCanvas({
   userTyping,
   listening = false,
   thinking = false,
+  petMotion,
   uiMode = "full",
   background,
   zoom,
@@ -62,8 +65,15 @@ export const Live2DCanvas = memo(function Live2DCanvas({
     setViewport,
     setTypingReaction,
     setAttentionState,
+    setPetMotion,
     controller,
   } = useLive2D(hostRef);
+
+  useEffect(() => {
+    setPetMotion(
+      petMotion ?? { walking: false, facing: "right", sleeping: false, speed: 0 },
+    );
+  }, [petMotion, setPetMotion]);
 
   useEffect(() => {
     onControllerReady?.(controller);

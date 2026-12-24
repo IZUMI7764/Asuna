@@ -26,6 +26,7 @@ import { useCompanionSession } from "./hooks/useCompanionSession";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { useVoiceWakeup } from "./hooks/useVoiceWakeup";
 import { useWindow } from "./hooks/useWindow";
+import type { PetMotionState } from "./lib/companionActions";
 import { applySavedAppTheme } from "./lib/appThemes";
 import { applyMoodTheme } from "./lib/moodTheme";
 import {
@@ -148,6 +149,12 @@ function App() {
   const [charSelectOpen, setCharSelectOpen] = useState(false);
   const [addCharacterOpen, setAddCharacterOpen] = useState(false);
   const [currentExpression, setCurrentExpression] = useState("neutral");
+  const [petMotion, setPetMotion] = useState<PetMotionState>({
+    walking: false,
+    facing: "right",
+    sleeping: false,
+    speed: 0,
+  });
   useEffect(() => {
     applySavedAppTheme();
   }, []);
@@ -796,6 +803,7 @@ function App() {
       userTyping,
       listening,
       thinking: isStreaming && !speaking,
+      petMotion: isFreeroamMode ? petMotion : undefined,
       uiMode: isMiniMode ? "mini" as const : "full" as const,
       background,
       zoom,
@@ -808,7 +816,7 @@ function App() {
       onCatalogReady: handleLive2DCatalogReady,
       getAudioLevels,
     }),
-    [modelPath, currentExpression, speaking, userTyping, listening, isStreaming, isMiniMode, background, zoom, framing, viewResetTick, getAudioLevels, handleFramingChange]
+    [modelPath, currentExpression, speaking, userTyping, listening, isStreaming, isFreeroamMode, petMotion, isMiniMode, background, zoom, framing, viewResetTick, getAudioLevels, handleFramingChange]
   );
 
   const avatarCanvas = (
@@ -888,6 +896,7 @@ function App() {
         onSend={handleSend}
         onMicToggle={handleMicToggle}
         onExpressionChange={setCurrentExpression}
+        onMotionChange={setPetMotion}
       />
     );
   }

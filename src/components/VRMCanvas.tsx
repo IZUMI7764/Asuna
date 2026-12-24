@@ -3,6 +3,7 @@ import { useVRM } from "../hooks/useVRM";
 import type { AnimationInfo } from "../types";
 import { LoadingOverlay } from "./LoadingOverlay";
 import { wheelZoomFactor, type WebKitGestureEventLike } from "../lib/vrmCursorZoom";
+import type { PetMotionState } from "../lib/companionActions";
 
 interface Props {
   modelPath: string | null;
@@ -12,6 +13,7 @@ interface Props {
   userTyping: boolean;
   listening?: boolean;
   thinking?: boolean;
+  petMotion?: PetMotionState;
   uiMode?: "full" | "mini";
   background: string;
   zoom: number;
@@ -33,6 +35,7 @@ export const VRMCanvas = memo(function VRMCanvas({
   userTyping,
   listening = false,
   thinking = false,
+  petMotion,
   uiMode = "full",
   background,
   zoom,
@@ -55,6 +58,7 @@ export const VRMCanvas = memo(function VRMCanvas({
     resetOrbit,
     setTypingReaction,
     setAttentionState,
+    setPetMotion,
     handlePointerDown,
     handlePointerMove,
     handlePointerUp,
@@ -175,6 +179,12 @@ export const VRMCanvas = memo(function VRMCanvas({
   useEffect(() => {
     setAttentionState({ listening, thinking });
   }, [listening, thinking, setAttentionState]);
+
+  useEffect(() => {
+    setPetMotion(
+      petMotion ?? { walking: false, facing: "right", sleeping: false, speed: 0 },
+    );
+  }, [petMotion, setPetMotion]);
 
   useEffect(() => {
     if (!wheelZoom || !modelPath) return;

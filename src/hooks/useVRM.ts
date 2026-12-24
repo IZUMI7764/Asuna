@@ -12,6 +12,7 @@ import { withHtmlImageTextures, patchGltfImageBitmapLoader } from "../lib/gltfTe
 import { VrmAnimationPlayer } from "../lib/vrmAnimations";
 import { ANIMATION_MAPPING_PREFIX } from "../lib/vrmAnimationOptions";
 import { resolveVrmExpressionName } from "../utils/vrmExpressions";
+import type { PetMotionState } from "../lib/companionActions";
 import {
   applyVrmCamera,
   clientToNdc,
@@ -163,6 +164,17 @@ export function useVRM(
   const weightShiftRef = useRef({ x: 0, targetX: 0, nextMs: Date.now() + 9000 });
   // Previous frame's additive bone offsets (undone before mixer.update to prevent runaway += accumulation)
   const prevBoneOffsetsRef = useRef<Record<string, { x: number; y: number; z: number }>>({});
+  // Pet mode procedural locomotion state (ITEM 0)
+  const petMotionRef = useRef<PetMotionState>({
+    walking: false,
+    facing: "right",
+    sleeping: false,
+    speed: 0,
+  });
+  const walkPhaseRef = useRef(0);
+  const walkYawRef = useRef(0);
+  const walkBlendRef = useRef(0);
+  const prevHipsBobYRef = useRef(0);
 
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
@@ -503,18 +515,19 @@ export function useVRM(
     animatingRef.current = true;
 
     const TARGET_FPS = 30;
-    const FRAME_INTERVAL = 1000 / TARGET_FPS;
     let lastFrameTime = 0;
 
     const tick = (timestamp: number) => {
       if (!animatingRef.current || loopGenerationRef.current !== generation) return;
 
+      const targetFps = walkBlendRef.current > 0.01 ? 60 : TARGET_FPS;
+      const interval = 1000 / targetFps;
       const elapsed = timestamp - lastFrameTime;
-      if (elapsed < FRAME_INTERVAL) {
+      if (elapsed < interval) {
         animFrameRef.current = requestAnimationFrame(tick);
         return;
       }
-      lastFrameTime = timestamp - (elapsed % FRAME_INTERVAL);
+      lastFrameTime = timestamp - (elapsed % interval);
 
       const renderer = rendererRef.current;
       const scene = sceneRef.current;
@@ -543,6 +556,11 @@ export function useVRM(
             bone.rotation.y -= off.y;
             bone.rotation.z -= off.z;
           }
+        }
+        if (prevHipsBobYRef.current !== 0) {
+          const hipsUndo = vrm.humanoid.getNormalizedBoneNode("hips");
+          if (hipsUndo) hipsUndo.position.y -= prevHipsBobYRef.current;
+          prevHipsBobYRef.current = 0;
         }
       }
       prevBoneOffsetsRef.current = {};
@@ -586,7 +604,9 @@ export function useVRM(
         const chest = vrm.humanoid.getNormalizedBoneNode("chest");
         const spine = vrm.humanoid.getNormalizedBoneNode("spine");
         const hips = vrm.humanoid.getNormalizedBoneNode("hips");
-        const breathSine = Math.sin((tSec * Math.PI * 2) / 4.2);
+        const pm = petMotionRef.current;
+        const breathPeriod = pm.sleeping ? 6.0 : 4.2;
+        const breathSine = Math.sin((tSec * Math.PI * 2) / breathPeriod);
         const nextOffsets = prevBoneOffsetsRef.current;
         if (chest) {
           const dx = breathSine * 0.015;
@@ -608,6 +628,63 @@ export function useVRM(
           ws.x = lerp(ws.x, ws.targetX, Math.min(1, dt * 1.2));
           hips.rotation.z += ws.x;
           nextOffsets.hips = { x: 0, y: 0, z: ws.x };
+        }
+
+        // ========== ITEM 0: REAL 3D PROCEDURAL WALK CYCLE & TURN-YAW ==========
+        const targetBlend = pm.walking && !pm.sleeping ? (pm.speed ?? 1) : 0;
+        walkBlendRef.current = lerp(walkBlendRef.current, targetBlend, Math.min(1, dt * 6));
+        const wb = walkBlendRef.current;
+
+        const baseYaw = vrm.meta?.metaVersion === "1" ? 0 : Math.PI;
+        const targetYawOffset = wb > 0.02 ? (pm.facing === "right" ? 0.95 : -0.95) : 0;
+        walkYawRef.current = lerp(walkYawRef.current, targetYawOffset, Math.min(1, dt * 5));
+        vrm.scene.rotation.y = baseYaw + walkYawRef.current;
+
+        const addBone = (name: string, x = 0, y = 0, z = 0) => {
+          const bone = vrm.humanoid?.getNormalizedBoneNode(name as any);
+          if (!bone) return;
+          bone.rotation.x += x;
+          bone.rotation.y += y;
+          bone.rotation.z += z;
+          const prev = nextOffsets[name] ?? { x: 0, y: 0, z: 0 };
+          nextOffsets[name] = { x: prev.x + x, y: prev.y + y, z: prev.z + z };
+        };
+
+        if (wb > 0.01) {
+          walkPhaseRef.current += dt * 7.2 * wb;
+          const p = walkPhaseRef.current;
+          const s = Math.sin(p);
+          const c = Math.cos(p);
+
+          // Opposite-phase legs + knee bend on swing phase
+          addBone("leftUpperLeg", s * 0.48 * wb, 0, 0);
+          addBone("rightUpperLeg", -s * 0.48 * wb, 0, 0);
+          addBone("leftLowerLeg", Math.max(0, -s) * 0.58 * wb, 0, 0);
+          addBone("rightLowerLeg", Math.max(0, s) * 0.58 * wb, 0, 0);
+          addBone("leftFoot", Math.max(0, s) * 0.18 * wb, 0, 0);
+          addBone("rightFoot", Math.max(0, -s) * 0.18 * wb, 0, 0);
+
+          // Counter-phase arm swing + soft natural elbow bend
+          addBone("leftUpperArm", -s * 0.42 * wb, 0, 0.08 * wb);
+          addBone("rightUpperArm", s * 0.42 * wb, 0, -0.08 * wb);
+          addBone("leftLowerArm", (-0.25 - Math.max(0, -s) * 0.28) * wb, 0, 0);
+          addBone("rightLowerArm", (-0.25 - Math.max(0, s) * 0.28) * wb, 0, 0);
+
+          // Torso counter-twist, hip sway, head stabilization
+          addBone("hips", 0, s * 0.12 * wb, c * 0.04 * wb);
+          addBone("spine", 0.06 * wb, -s * 0.1 * wb, 0);
+          addBone("chest", 0, -s * 0.08 * wb, 0);
+          addBone("head", 0, -walkYawRef.current * 0.32, Math.sin(p * 2) * 0.018 * wb);
+
+          // Vertical double-frequency stride bob (undone before mixer.update)
+          if (hips) {
+            const bobY = Math.abs(s) * 0.028 * wb;
+            hips.position.y += bobY;
+            prevHipsBobYRef.current = bobY;
+          }
+        } else if (pm.sleeping) {
+          addBone("head", -0.28, 0, 0.08);
+          vrm.expressionManager?.setValue(VRMExpressionPresetName.Blink, 1);
         }
       }
 
@@ -1115,6 +1192,10 @@ export function useVRM(
     if (opts.thinking !== undefined) thinkingRef.current = opts.thinking;
   }, []);
 
+  const setPetMotion = useCallback((motion: PetMotionState) => {
+    petMotionRef.current = motion;
+  }, []);
+
   return {
     loadModel,
     setExpression,
@@ -1126,6 +1207,7 @@ export function useVRM(
     resetOrbit: resetOrbitRotation,
     setTypingReaction,
     setAttentionState,
+    setPetMotion,
     handlePointerDown,
     handlePointerMove,
     handlePointerUp: endPointerDrag,
