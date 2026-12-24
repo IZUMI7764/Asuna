@@ -918,8 +918,13 @@ export function Live2DStudioDrawer({
                       setAutoMapping(true);
                       void autoMapLive2DModel(mid, true)
                         .then((mapped) => {
-                          onModelChanged?.(mid);
-                          flash(`Auto-mapped ${Object.keys(mapped).length} expressions`);
+                          const count = Object.keys(mapped).length;
+                          if (count === 0) {
+                            flash("No standard facial params matched — kept existing mapping");
+                          } else {
+                            onModelChanged?.(mid);
+                            flash(`Auto-mapped ${count} expressions`);
+                          }
                         })
                         .catch((err) => flash(err instanceof Error ? err.message : String(err)))
                         .finally(() => setAutoMapping(false));
