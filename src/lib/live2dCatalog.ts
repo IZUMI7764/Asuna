@@ -1,3 +1,5 @@
+import { isDividerParam, type Live2DModelBundle } from "./live2dBundle";
+
 export type Live2DParamCategory =
   | "face"
   | "eyes"
@@ -13,6 +15,10 @@ export type Live2DParamCategory =
 
 export interface Live2DParamInfo {
   id: string;
+  displayName?: string;
+  groupId?: string;
+  groupName?: string;
+  isDivider?: boolean;
   index: number;
   min: number;
   max: number;
@@ -23,6 +29,7 @@ export interface Live2DParamInfo {
 
 export interface Live2DPartInfo {
   id: string;
+  displayName?: string;
   index: number;
   opacity: number;
   isToggleLike: boolean;
@@ -39,6 +46,9 @@ export interface Live2DExpressionInfo {
   name: string;
   file: string;
   normalized: string; // lowercased stem without .exp3.json / f01_ prefix
+  source?: "model3" | "vtube" | "loose" | "custom";
+  hotkey?: string | null;
+  fadeSec?: number | null;
 }
 
 export interface Live2DCatalog {
@@ -51,6 +61,47 @@ export interface Live2DCatalog {
   parameters: Live2DParamInfo[];
   parts: Live2DPartInfo[];
   detectedProps: Live2DParamInfo[];
+  bundle?: Live2DModelBundle | null;
+}
+
+export function enrichCatalogWithBundle(
+  catalog: Live2DCatalog,
+  bundle: Live2DModelBundle,
+): Live2DCatalog {
+  const paramMeta = new Map(bundle.cdi?.parameters.map((p) => [p.id, p]) ?? []);
+  const groupNames = new Map(bundle.cdi?.parameterGroups.map((g) => [g.id, g.name || g.id]) ?? []);
+  const partMeta = new Map(bundle.cdi?.parts.map((p) => [p.id, p]) ?? []);
+  const exprMeta = new Map(bundle.expressions.map((e) => [e.name.toLowerCase(), e]));
+
+  const parameters = catalog.parameters.map((p) => {
+    const m = paramMeta.get(p.id);
+    const displayName = m?.name?.trim() || undefined;
+    const groupId = m?.groupId || undefined;
+    const groupName = groupId ? groupNames.get(groupId) || groupId : undefined;
+    return { ...p, displayName, groupId, groupName, isDivider: isDividerParam(p.id, displayName) };
+  });
+
+  const parts = catalog.parts.map((p) => ({
+    ...p,
+    displayName: partMeta.get(p.id)?.name?.trim() || undefined,
+  }));
+
+  const expressions = catalog.expressions.map((e) => {
+    const b = exprMeta.get(e.name.toLowerCase());
+    return b ? { ...e, source: b.source, hotkey: b.hotkey, fadeSec: b.fadeSec } : e;
+  });
+
+  return {
+    ...catalog,
+    modelName: bundle.displayName || catalog.modelName,
+    parameters,
+    parts,
+    detectedProps: parameters.filter(
+      (p) => !p.isDivider && catalog.detectedProps.some((d) => d.id === p.id),
+    ),
+    expressions,
+    bundle,
+  };
 }
 
 export type ImpulseKind =

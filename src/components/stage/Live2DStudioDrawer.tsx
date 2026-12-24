@@ -19,7 +19,7 @@ import {
   setCompanionLive2DModel,
   type Live2DModelEntry,
 } from "../../lib/live2dModels";
-import { clearLive2DBundleCache } from "../../lib/live2dBundle";
+import { autoMapLive2DModel, clearLive2DBundleCache } from "../../lib/live2dBundle";
 import type {
   ChoreographyMode,
   Live2DCatalog,
@@ -38,7 +38,7 @@ import {
 } from "./WardrobeStrip";
 import { KeyframeTimeline, type TimelineKeyframe } from "./KeyframeTimeline";
 
-type StudioTab = "models" | "motions" | "expressions" | "params" | "creator" | "hits";
+type StudioTab = "models" | "motions" | "expressions" | "params" | "creator" | "hits" | "files";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -121,6 +121,10 @@ export function Live2DStudioDrawer({
   const [partValues, setPartValues] = useState<Record<string, number>>({});
   const [paramSearch, setParamSearch] = useState("");
   const [paramCategory, setParamCategory] = useState<Live2DParamCategory | "all" | "parts">("all");
+  const [showAllParams, setShowAllParams] = useState(false);
+  const [showAllParts, setShowAllParts] = useState(false);
+  const [showAllProps, setShowAllProps] = useState(false);
+  const [autoMapping, setAutoMapping] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   // Motion controls
@@ -185,7 +189,16 @@ export function Live2DStudioDrawer({
     setPinnedProps({});
     setCustomMotions([]);
     setCustomExprs([]);
+    setShowAllParams(false);
+    setShowAllParts(false);
+    setShowAllProps(false);
     setWardrobePresets(studioId ? loadWardrobePresets(studioId) : []);
+    if (catalog?.parameters.length) {
+      const firstReal = catalog.parameters.find((p) => !p.isDivider) ?? catalog.parameters[0];
+      setCreatorParam((cur) =>
+        catalog.parameters.some((p) => p.id === cur && !p.isDivider) ? cur : firstReal.id,
+      );
+    }
     if (!open || !studioId) return;
     live2dListCustomAssets(studioId)
       .then((res) => {
@@ -203,12 +216,30 @@ export function Live2DStudioDrawer({
       .catch(() => {});
   }, [open, studioId]);
 
+  const visibleCategories = useMemo(() => {
+    if (!catalog) return [];
+    const counts = new Map<string, number>();
+    for (const p of catalog.parameters) {
+      if (p.isDivider) continue;
+      counts.set(p.category, (counts.get(p.category) ?? 0) + 1);
+    }
+    return PARAM_CATEGORIES.filter((c) => {
+      if (c.id === "all") return true;
+      if (c.id === "parts") return catalog.parts.length > 0;
+      return (counts.get(c.id) ?? 0) > 0;
+    });
+  }, [catalog]);
+
   const filteredParams = useMemo(() => {
     if (!catalog || paramCategory === "parts") return [];
     const q = paramSearch.trim().toLowerCase();
     return catalog.parameters.filter((p) => {
+      if (p.isDivider) return false;
       if (paramCategory !== "all" && p.category !== paramCategory) return false;
-      if (q && !p.id.toLowerCase().includes(q)) return false;
+      if (q) {
+        const hay = `${p.id} ${p.displayName ?? ""} ${p.groupName ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return true;
     });
   }, [catalog, paramCategory, paramSearch]);
@@ -216,7 +247,10 @@ export function Live2DStudioDrawer({
   const filteredParts = useMemo(() => {
     if (!catalog || paramCategory !== "parts") return [];
     const q = paramSearch.trim().toLowerCase();
-    return catalog.parts.filter((p) => !q || p.id.toLowerCase().includes(q));
+    return catalog.parts.filter((p) => {
+      if (!q) return true;
+      return `${p.id} ${p.displayName ?? ""}`.toLowerCase().includes(q);
+    });
   }, [catalog, paramCategory, paramSearch]);
 
   const handleImportFromPath = useCallback(async (sourcePath: string) => {
@@ -447,6 +481,7 @@ export function Live2DStudioDrawer({
     { id: "params", label: "Props" },
     { id: "creator", label: "Creator" },
     { id: "hits", label: "Hits" },
+    { id: "files", label: "Files" },
   ];
 
   const activeCreatorParam = catalog?.parameters.find((p) => p.id === creatorParam);
@@ -786,30 +821,10 @@ export function Live2DStudioDrawer({
 
             <div>
               <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
-                Built-in Gestures ({Object.keys(LIVE2D_GESTURES).length})
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {Object.keys(LIVE2D_GESTURES).map((name) => (
-                  <button
-                    key={name}
-                    type="button"
-                    onClick={() => {
-                      controller?.playClip(LIVE2D_GESTURES[name], { loop: loopClip, speed: clipSpeed });
-                    }}
-                    className="rounded-full bg-well px-2.5 py-1 text-xs font-medium text-ink-2 transition-colors hover:bg-accent-100 hover:text-accent-700"
-                  >
-                    {name.replace(/_/g, " ")}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
                 Model Motion Groups
               </p>
               {Object.keys(catalog.motionGroups).length === 0 ? (
-                <p className="text-xs text-ink-3">No embedded motion groups.</p>
+                <p className="text-xs text-ink-3">No embedded or loose motion files in this model.</p>
               ) : (
                 <div className="flex flex-wrap gap-1.5">
                   {Object.entries(catalog.motionGroups).map(([group, count]) => (
@@ -825,6 +840,26 @@ export function Live2DStudioDrawer({
                 </div>
               )}
             </div>
+
+            <details className="rounded-card bg-surface-2/60 p-2.5">
+              <summary className="cursor-pointer select-none text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+                App Procedural Gestures ({Object.keys(LIVE2D_GESTURES).length})
+              </summary>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {Object.keys(LIVE2D_GESTURES).map((name) => (
+                  <button
+                    key={name}
+                    type="button"
+                    onClick={() => {
+                      controller?.playClip(LIVE2D_GESTURES[name], { loop: loopClip, speed: clipSpeed });
+                    }}
+                    className="rounded-full bg-well px-2.5 py-1 text-xs font-medium text-ink-2 transition-colors hover:bg-accent-100 hover:text-accent-700"
+                  >
+                    {name.replace(/_/g, " ")}
+                  </button>
+                ))}
+              </div>
+            </details>
 
             <div>
               <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
@@ -867,9 +902,32 @@ export function Live2DStudioDrawer({
         ) : tab === "expressions" ? (
           <>
             <div>
-              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
-                Model Expressions ({catalog.expressions.length})
-              </p>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+                  Model Expressions ({catalog.expressions.length})
+                </p>
+                {catalog.bundle?.modelId && (
+                  <button
+                    type="button"
+                    disabled={autoMapping}
+                    onClick={() => {
+                      const mid = catalog.bundle?.modelId;
+                      if (!mid) return;
+                      setAutoMapping(true);
+                      void autoMapLive2DModel(mid, true)
+                        .then((mapped) => {
+                          onModelChanged?.(mid);
+                          flash(`Auto-mapped ${Object.keys(mapped).length} expressions`);
+                        })
+                        .catch((err) => flash(err instanceof Error ? err.message : String(err)))
+                        .finally(() => setAutoMapping(false));
+                    }}
+                    className="rounded-full bg-accent-100 px-2 py-0.5 text-[10px] font-semibold text-accent-700 hover:bg-accent-200 disabled:opacity-50"
+                  >
+                    {autoMapping ? "Mapping…" : "Auto-map from files"}
+                  </button>
+                )}
+              </div>
               <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
@@ -883,19 +941,27 @@ export function Live2DStudioDrawer({
                     key={ex.name}
                     type="button"
                     onClick={() => controller?.setExpression(ex.name)}
-                    className="rounded-full bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink shadow-soft hover:bg-accent-100 hover:text-accent-700"
+                    className="inline-flex items-center gap-1 rounded-full bg-surface-2 px-2.5 py-1 text-xs font-medium text-ink shadow-soft hover:bg-accent-100 hover:text-accent-700"
                   >
-                    {ex.name}
+                    <span>{ex.name}</span>
+                    {ex.hotkey && (
+                      <span className="rounded bg-well px-1 font-mono text-[9px] text-ink-3">
+                        {ex.hotkey}
+                      </span>
+                    )}
+                    {ex.source && ex.source !== "model3" && (
+                      <span className="text-[9px] uppercase text-ink-3">{ex.source}</span>
+                    )}
                   </button>
                 ))}
               </div>
             </div>
 
-            <div>
-              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
-                Friendly Emotions
-              </p>
-              <div className="flex flex-wrap gap-1.5">
+            <details className="rounded-card bg-surface-2/60 p-2.5">
+              <summary className="cursor-pointer select-none text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+                App Procedural Fallbacks (not model files)
+              </summary>
+              <div className="mt-2 flex flex-wrap gap-1.5">
                 {FRIENDLY_EXPRESSIONS.map((e) => (
                   <button
                     key={e}
@@ -907,7 +973,7 @@ export function Live2DStudioDrawer({
                   </button>
                 ))}
               </div>
-            </div>
+            </details>
 
             {customExprs.length > 0 && (
               <div>
@@ -964,24 +1030,34 @@ export function Live2DStudioDrawer({
             {catalog.detectedProps.length > 0 && (
               <div>
                 <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
-                  Detected Props
+                  Detected Props ({catalog.detectedProps.length})
                 </p>
                 <div className="flex flex-wrap gap-1.5">
-                  {catalog.detectedProps.slice(0, 12).map((p) => {
+                  {(showAllProps ? catalog.detectedProps : catalog.detectedProps.slice(0, 12)).map((p) => {
                     const on = Boolean(pinnedProps[p.id]);
                     return (
                       <button
                         key={p.id}
                         type="button"
                         onClick={() => handleToggleProp(p.id, !on)}
+                        title={p.id}
                         className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
                           on ? "bg-accent-100 text-accent-700" : "bg-well text-ink-2 hover:bg-well-2"
                         }`}
                       >
-                        {p.id}
+                        {p.displayName || p.id}
                       </button>
                     );
                   })}
+                  {catalog.detectedProps.length > 12 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllProps((v) => !v)}
+                      className="rounded-full bg-surface-2 px-2.5 py-1 text-[10px] font-semibold text-ink-3 hover:text-ink"
+                    >
+                      {showAllProps ? "Show less" : `Show all (${catalog.detectedProps.length})`}
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -990,11 +1066,11 @@ export function Live2DStudioDrawer({
               type="search"
               value={paramSearch}
               onChange={(e) => setParamSearch(e.target.value)}
-              placeholder="Search parameters…"
+              placeholder="Search parameters, labels, groups…"
               className="w-full rounded-full bg-well px-3 py-1.5 text-xs text-ink outline-none placeholder:text-ink-3"
             />
             <div className="flex flex-wrap gap-1">
-              {PARAM_CATEGORIES.map((c) => (
+              {visibleCategories.map((c) => (
                 <button
                   key={c.id}
                   type="button"
@@ -1010,12 +1086,21 @@ export function Live2DStudioDrawer({
 
             {paramCategory === "parts" ? (
               <div className="space-y-2">
-                {filteredParts.slice(0, 50).map((part) => {
+                {(showAllParts ? filteredParts : filteredParts.slice(0, 50)).map((part) => {
                   const val = partValues[part.id] ?? part.opacity;
                   return (
                     <div key={part.id} className="rounded-lg bg-surface-2 px-3 py-2 text-xs shadow-soft">
-                      <div className="mb-1 flex justify-between">
-                        <span className="truncate font-mono text-[11px] text-ink">{part.id}</span>
+                      <div className="mb-1 flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="block truncate text-[11px] font-medium text-ink">
+                            {part.displayName || part.id}
+                          </span>
+                          {part.displayName && (
+                            <span className="block truncate font-mono text-[9px] text-ink-3">
+                              {part.id}
+                            </span>
+                          )}
+                        </div>
                         <span className="text-ink-3">{val.toFixed(2)}</span>
                       </div>
                       <input
@@ -1034,16 +1119,34 @@ export function Live2DStudioDrawer({
                     </div>
                   );
                 })}
+                {filteredParts.length > 50 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllParts((v) => !v)}
+                    className="w-full rounded-full bg-well py-1.5 text-[11px] font-semibold text-ink-2 hover:bg-well-2"
+                  >
+                    {showAllParts ? "Show fewer parts" : `Show all (${filteredParts.length})`}
+                  </button>
+                )}
               </div>
             ) : (
               <div className="space-y-2">
-                {filteredParams.slice(0, 60).map((p) => {
+                {(showAllParams ? filteredParams : filteredParams.slice(0, 60)).map((p) => {
                   const val = paramValues[p.id] ?? p.value;
                   return (
                     <div key={p.id} className="rounded-lg bg-surface-2 px-3 py-2 text-xs shadow-soft">
-                      <div className="mb-1 flex items-center justify-between gap-2">
-                        <span className="truncate font-mono text-[11px] text-ink">{p.id}</span>
-                        <div className="flex items-center gap-1.5">
+                      <div className="mb-1 flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="block truncate text-[11px] font-medium text-ink">
+                            {p.displayName || p.id}
+                          </span>
+                          {p.displayName && (
+                            <span className="block truncate font-mono text-[9px] text-ink-3">
+                              {p.groupName ? `${p.groupName} · ${p.id}` : p.id}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
                           <span className="text-[11px] text-ink-3">{val.toFixed(2)}</span>
                           <button
                             type="button"
@@ -1073,6 +1176,15 @@ export function Live2DStudioDrawer({
                     </div>
                   );
                 })}
+                {filteredParams.length > 60 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllParams((v) => !v)}
+                    className="w-full rounded-full bg-well py-1.5 text-[11px] font-semibold text-ink-2 hover:bg-well-2"
+                  >
+                    {showAllParams ? "Show fewer parameters" : `Show all (${filteredParams.length})`}
+                  </button>
+                )}
               </div>
             )}
           </>
@@ -1107,11 +1219,13 @@ export function Live2DStudioDrawer({
                 onChange={(e) => setCreatorParam(e.target.value)}
                 className="w-full rounded-field bg-well px-2.5 py-1.5 text-ink outline-none"
               >
-                {catalog.parameters.slice(0, 80).map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.id} ({p.min}..{p.max})
-                  </option>
-                ))}
+                {catalog.parameters
+                  .filter((p) => !p.isDivider)
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.displayName || p.id} ({p.min}..{p.max})
+                    </option>
+                  ))}
               </select>
             </label>
             <label className="flex items-center gap-1.5 text-ink-2">
@@ -1257,10 +1371,14 @@ export function Live2DStudioDrawer({
               </div>
             </div>
           </div>
-        ) : (
+        ) : tab === "hits" ? (
           <div className="space-y-2">
-            {(catalog.hitAreas.length > 0 ? catalog.hitAreas : ["Head", "Face", "Hand", "Body"]).map(
-              (area) => (
+            {catalog.hitAreas.length === 0 ? (
+              <p className="rounded-card bg-surface-2 p-3 text-xs text-ink-3 shadow-soft">
+                This model does not define any HitAreas in its model3.json.
+              </p>
+            ) : (
+              catalog.hitAreas.map((area) => (
                 <div
                   key={area}
                   className="flex items-center justify-between gap-2 rounded-card bg-surface-2 px-3 py-2 text-xs shadow-soft"
@@ -1279,7 +1397,68 @@ export function Live2DStudioDrawer({
                     ))}
                   </select>
                 </div>
-              ),
+              ))
+            )}
+          </div>
+        ) : (
+          <div className="space-y-3 text-xs">
+            <div className="flex items-center justify-between gap-2 rounded-card bg-surface-2 p-2.5 shadow-soft">
+              <div className="min-w-0">
+                <p className="truncate font-semibold text-ink">
+                  {catalog.bundle?.displayName || catalog.modelName}
+                </p>
+                <span className="mt-0.5 inline-block rounded-full bg-well px-2 py-0.5 text-[10px] font-medium text-ink-2">
+                  {catalog.bundle?.isVtsBundle ? "VTS Bundle" : "Cubism Bundle"}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void openLive2DModelsFolder().catch((err) => flash(String(err)))}
+                className="shrink-0 rounded-full bg-well px-2.5 py-1 text-[11px] font-medium text-ink-2 hover:bg-well-2 hover:text-ink"
+              >
+                Open folder
+              </button>
+            </div>
+            {!catalog.bundle || catalog.bundle.files.length === 0 ? (
+              <p className="py-6 text-center text-xs text-ink-3">
+                No bundle manifest available for this model.
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {catalog.bundle.files.map((f) => {
+                  const badgeClass =
+                    f.status === "active"
+                      ? "bg-sage-100 text-sage-700"
+                      : f.status === "merged"
+                        ? "bg-accent-100 text-accent-700"
+                        : f.status === "display"
+                          ? "bg-well text-ink-2"
+                          : f.status === "unsupported"
+                            ? "bg-peach-100 text-peach-700"
+                            : "bg-well text-ink-3";
+                  return (
+                    <div
+                      key={f.relativePath}
+                      className="rounded-lg bg-surface-2 px-3 py-2 shadow-soft"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-mono text-[10px] text-ink">
+                          {f.relativePath}
+                        </span>
+                        <span className="shrink-0 text-[10px] text-ink-3">
+                          {formatBytes(f.sizeBytes)}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex items-center gap-2">
+                        <span className={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase ${badgeClass}`}>
+                          {f.status}
+                        </span>
+                        <span className="truncate text-[10px] text-ink-3">{f.note}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         )}

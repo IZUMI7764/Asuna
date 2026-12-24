@@ -2,9 +2,11 @@ import { useRef, useEffect, useState, memo, useMemo } from "react";
 import { useLive2D } from "../hooks/useLive2D";
 import {
   computeLive2DStudioId,
+  enrichCatalogWithBundle,
   type Live2DCatalog,
   type Live2DController,
 } from "../lib/live2dCatalog";
+import { inspectLive2DModelBundle } from "../lib/live2dBundle";
 import {
   live2dGetOverrides,
   live2dListCustomAssets,
@@ -124,15 +126,23 @@ export const Live2DCanvas = memo(function Live2DCanvas({
     setModelLoading(true);
     setLoadError(null);
     loadModel(modelPath, modelMapping || undefined)
-      .then((catalog) => {
+      .then(async (catalog) => {
         if (cancelled) return;
         if (catalog) {
           const idSource = studioSourcePathRef.current || modelPath;
           const studioId = computeLive2DStudioId(idSource, catalog.modelName || "live2d");
           catalog.modelId = studioId;
-          onCatalogReady?.(catalog);
+          const folderMatch = studioSourcePathRef.current
+            ?.replace(/\\/g, "/")
+            .match(/models\/live2d\/([^/]+)\//);
+          const bundle = folderMatch
+            ? await inspectLive2DModelBundle(folderMatch[1]).catch(() => null)
+            : null;
+          if (cancelled) return;
+          const finalCatalog = bundle ? enrichCatalogWithBundle(catalog, bundle) : catalog;
+          onCatalogReady?.(finalCatalog);
           void live2dSetActiveModel(studioId).catch(() => {});
-          void live2dSaveCatalog(studioId, catalog).catch(() => {});
+          void live2dSaveCatalog(studioId, finalCatalog).catch(() => {});
           void live2dListCustomAssets(studioId)
             .then((assets) => {
               if (cancelled) return;
