@@ -93,5 +93,12 @@ describe("live2dCatalog", () => {
     expect(a).toBe("folderA_model");
     expect(b).toBe("folderB_model");
     expect(a).not.toBe(b);
+
+    const cn = computeLive2DStudioId("models/live2d/雪熊企划_八千代辉夜姬/kaguya.model3.json");
+    const jp = computeLive2DStudioId("models/live2d/初音ミク_v2/miku.model3.json");
+    expect(cn).not.toBe(jp);
+    expect(cn).toMatch(/_[0-9a-f]{8}$/);
+    expect(jp).toMatch(/_[0-9a-f]{8}$/);
+    expect(cn).toBe(computeLive2DStudioId("models/live2d/雪熊企划_八千代辉夜姬/kaguya.model3.json"));
   });
 });

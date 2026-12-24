@@ -934,23 +934,44 @@ mod tests {
         fs::create_dir_all(&comp_dir).unwrap();
         fs::write(
             comp_dir.join("character.yaml"),
-            "name: Asuna\nlive2d_model: haru\nvoice: default\n",
+            "name: Asuna\nlive2d_model: haru\nvoice: default\ndefault_emotion: warm\n",
         )
         .unwrap();
 
-        // Switch companion to m1 (preserves name/voice)
+        // Switch companion to m1 (preserves name/voice/default_emotion)
         let switched = set_companion_live2d_model_impl(&data_dir, None, "asuna", &m1.id).unwrap();
         assert!(switched.is_active);
         let yaml = fs::read_to_string(comp_dir.join("character.yaml")).unwrap();
         assert!(yaml.contains("name: Asuna"));
         assert!(yaml.contains("voice: default"));
+        assert!(yaml.contains("default_emotion: warm"));
         assert!(yaml.contains(&format!("live2d_model: \"{}\"", m1.id)));
+
+        // Create second companion referencing m2 -> deleting m2 must also be blocked
+        let other_dir = data_dir.join("characters").join("mira");
+        fs::create_dir_all(&other_dir).unwrap();
+        fs::write(
+            other_dir.join("character.yaml"),
+            format!("name: Mira\nlive2d_model: \"{}\"\n", m2.id),
+        )
+        .unwrap();
+        assert!(delete_live2d_model_impl(&data_dir, &m2.id, true).is_err());
+
+        // Free m2 from other companion so cleanup test can delete it
+        set_companion_live2d_model_impl(&data_dir, None, "mira", "haru").unwrap_or_else(|_| {
+            // haru doesn't exist in temp data_dir; update yaml directly for test
+            fs::write(other_dir.join("character.yaml"), "name: Mira\nlive2d_model: other\n").unwrap();
+            switched.clone()
+        });
 
         // Delete m1 while active -> blocked
         assert!(delete_live2d_model_impl(&data_dir, &m1.id, true).is_err());
 
         // Delete builtin haru -> blocked
         assert!(delete_live2d_model_impl(&data_dir, "haru", true).is_err());
+
+        // Delete path traversal -> blocked
+        assert!(delete_live2d_model_impl(&data_dir, "../x", true).is_err());
 
         // Delete unused m2 + mapping -> succeeds
         let map_path = data_dir.join("models").join("expression_mappings").join(format!("{}.json", m2.id));
