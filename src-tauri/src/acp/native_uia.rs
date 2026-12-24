@@ -163,8 +163,8 @@ fn uia_worker_tx() -> &'static std::sync::mpsc::Sender<UiaWorkerReq> {
                             }
 
                             let needle = req.query.trim().to_lowercase();
-                            let max_depth = 12usize;
-                            let max_visited = 400usize;
+                            let max_depth = 10usize;
+                            let max_visited = 250usize;
                             let max_visible = 250usize;
                             let limit = if req.limit == 0 {
                                 100

@@ -2428,6 +2428,8 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
                 "engine": "native-rust",
                 "ok": true,
                 "hash": s.hash,
+                "captureMs": s.capture_ms,
+                "hashMs": s.hash_ms,
                 "meanLuma": (s.mean_luma * 100.0).round() / 100.0
             }),
             None => json!({ "engine": "native-rust", "ok": false, "error": "hash_window_region failed" }),

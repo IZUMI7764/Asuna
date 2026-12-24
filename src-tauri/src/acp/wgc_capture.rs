@@ -26,18 +26,25 @@ pub struct RawFrame {
     pub data: Vec<u8>,
 }
 
-/// Compact 64x36 sampled region signature for ~1–3ms change verification (zero OCR overhead).
+const SIG_GRID_X: usize = 64;
+const SIG_GRID_Y: usize = 36;
+const SIG_GRID_LEN: usize = SIG_GRID_X * SIG_GRID_Y;
+
+/// Compact 64x36 sampled region signature for ~1–3ms change verification (zero OCR overhead, zero heap alloc).
 #[derive(Debug, Clone)]
 pub struct RegionSignature {
     pub hash: u64,
     pub mean_luma: f32,
-    samples: Vec<u8>,
+    pub capture_ms: u64,
+    pub hash_ms: u64,
+    sample_len: usize,
+    samples: [u8; SIG_GRID_LEN],
 }
 
 impl RegionSignature {
     /// Returns `(changed, diff_pct)` comparing two signatures of the same region.
     pub fn diff(&self, other: &RegionSignature) -> (bool, f32) {
-        if self.samples.len() != other.samples.len() || self.samples.is_empty() {
+        if self.sample_len != other.sample_len || self.sample_len == 0 {
             let changed = self.hash != other.hash;
             return (changed, if changed { 100.0 } else { 0.0 });
         }
@@ -45,12 +52,15 @@ impl RegionSignature {
             return (false, 0.0);
         }
         let mut changed_pts = 0usize;
-        for (a, b) in self.samples.iter().zip(other.samples.iter()) {
+        for (a, b) in self.samples[..self.sample_len]
+            .iter()
+            .zip(other.samples[..other.sample_len].iter())
+        {
             if (*a as i32 - *b as i32).abs() > 6 {
                 changed_pts += 1;
             }
         }
-        let diff_pct = (changed_pts as f32 * 100.0) / (self.samples.len() as f32);
+        let diff_pct = (changed_pts as f32 * 100.0) / (self.sample_len as f32);
         let mean_delta = (self.mean_luma - other.mean_luma).abs();
         let changed = changed_pts > 0 || mean_delta > 0.5;
         (changed, (diff_pct * 100.0).round() / 100.0)
@@ -59,22 +69,24 @@ impl RegionSignature {
 
 #[cfg(windows)]
 pub fn hash_window_region(hwnd_raw: isize, crop: Option<CropRect>) -> Option<RegionSignature> {
+    let cap_t0 = std::time::Instant::now();
     let frame = capture_gdi_bgra(hwnd_raw, crop, false).ok()?;
+    let capture_ms = cap_t0.elapsed().as_millis() as u64;
     if frame.width == 0 || frame.height == 0 {
         return None;
     }
-    const GRID_X: usize = 64;
-    const GRID_Y: usize = 36;
+    let hash_t0 = std::time::Instant::now();
     let w = frame.width as usize;
     let h = frame.height as usize;
     let mut hash: u64 = 0xcbf29ce484222325;
     let mut sum_luma: u64 = 0;
-    let mut samples = Vec::with_capacity(GRID_X * GRID_Y);
+    let mut samples = [0u8; SIG_GRID_LEN];
+    let mut sample_len = 0usize;
 
-    for gy in 0..GRID_Y {
-        let py = (gy * h) / GRID_Y;
-        for gx in 0..GRID_X {
-            let px = (gx * w) / GRID_X;
+    for gy in 0..SIG_GRID_Y {
+        let py = (gy * h) / SIG_GRID_Y;
+        for gx in 0..SIG_GRID_X {
+            let px = (gx * w) / SIG_GRID_X;
             let off = (py * w + px) * 4;
             if off + 2 < frame.data.len() {
                 let b = frame.data[off] as u32;
@@ -82,18 +94,23 @@ pub fn hash_window_region(hwnd_raw: isize, crop: Option<CropRect>) -> Option<Reg
                 let r = frame.data[off + 2] as u32;
                 let luma = ((r * 299 + g * 587 + b * 114) / 1000) as u8;
                 sum_luma += luma as u64;
-                samples.push(luma);
+                samples[sample_len] = luma;
+                sample_len += 1;
                 hash ^= (luma >> 2) as u64;
                 hash = hash.wrapping_mul(0x100000001b3);
             }
         }
     }
-    if samples.is_empty() {
+    if sample_len == 0 {
         return None;
     }
+    let hash_ms = hash_t0.elapsed().as_millis() as u64;
     Some(RegionSignature {
         hash,
-        mean_luma: sum_luma as f32 / samples.len() as f32,
+        mean_luma: sum_luma as f32 / sample_len as f32,
+        capture_ms,
+        hash_ms,
+        sample_len,
         samples,
     })
 }

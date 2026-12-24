@@ -165,6 +165,13 @@ fn main() {
         r#"{"command":"screen-read","mode":"ocr","region":{"x":0,"y":0,"width":1920,"height":1080}}"#,
         350,
     );
+    all_ok &= bench(
+        &mut stream,
+        &token,
+        "cdp-url (dead-port < 250ms)",
+        r#"{"command":"cdp-url"}"#,
+        250,
+    );
 
     if include_gui {
         all_ok &= bench(
