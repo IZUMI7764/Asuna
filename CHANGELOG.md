@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.0.2] - 2026-12-24
+
+Real Pet Mode locomotion, living stage & chat UX overhaul (Groups 1–5), and faster/safer CDP, OCR, and UIA automation.
+
+### Highlights
+- **Real Pet Mode Locomotion**: Added shared `PetMotionState` driving a real 3D procedural VRM walk cycle (3/4 turn yaw, opposite-phase legs/knees/feet, counter-phase arms/elbows, torso counter-twist, vertical bob, dynamic 60 FPS while walking, sleep pose) and Live2D side-to-side stride & physics-friendly arm sway.
+- **Stage & Presence (Group 1)**: Living time-of-day circadian backdrop, mood-synced radial rim glow, natural eye-contact shyness dwell/blush micro-reactions, phrase-paced `SubtitleBar` with replay, and GPU-animated hit-area touch ripples/particles.
+- **Conversation & Chat Feel (Group 2)**: Quote-reply & pinned favorites, zero-rerender 5-bar `VoiceWaveform`, persistent emoji reactions, rich `[play_song:]` & `.txt`/`.md` file cards, flicker-free full-window drag-and-drop media overlay, 5-min smart message grouping with unread Jump-to-latest pill, and `/` slash command palette.
+- **Bond, Memory & Daily Life (Group 3)**: Visual relationship timeline with day grouping & mood-colored rail, segmented filter pills & search, collapsible `TodayPill`, persisted `FocusTimerPill` Pomodoro ring, and `WardrobeStrip` preset helpers.
+- **Mini Mode, Freeroam Pet & Desktop Presence (Group 4)**: DPI-aware multi-monitor position persistence, magnetic edge-dock with Auto-tuck `36px` peek tab, `MiniToolPill` v2 with friendly command labels & auto-fade, `Zzz` sleep particles, radial right-click menu, and `get_active_window_rect` window-ledge perching.
+- **Studio, Polish & Delight (Group 5)**: Interactive `KeyframeTimeline` scrubber with undo/redo, `Ctrl+K` global `CommandPalette`, live custom theme preview with WCAG `contrastRatio()` guard, procedural Web Audio UI chimes (muted by default), `--ease-spring` easing, and `BondPanel` loading skeletons.
+- **Native Automation Reliability**: Fast-fail dead CDP port check (`<150ms`), persistent `cdp-profile` with login detection & `cdp-status`, no retry on mutating CDP `Input.*`, cropped dark-mode OCR preprocessing & diagnostics, WinRT OCR warm-up + 5s timeout/deadline, verify-before-type DM guard, `automate` `abortOnFail`/CDP assertions, `GET /doctor` (`asuna-act --doctor`), `IUIAutomation2` 250ms OS timeout + 450ms `recv_timeout` + lean cache for Explorer `ui-find`, and 64×36 `StretchBlt` stack thumbnail hashing (`captureMs`/`hashMs`).
+
 ## [2.0.1] - 2026-12-23
 
 Native Windows daemon performance overhaul, one-click bundled installers, and Live2D/UI polish.
