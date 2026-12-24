@@ -113,16 +113,22 @@ export function FreeroamPet({
         const mon = await currentMonitor();
         if (!rect || !mon || cancelled) return;
         const scale = mon.scaleFactor || 1;
+        const monX = mon.position.x / scale;
+        const monY = mon.position.y / scale;
         const screenW = mon.size.width / scale;
         const screenH = mon.size.height / scale;
         const top = rect.top / scale;
         const left = rect.left / scale;
         const winW = rect.width / scale;
-        // Clamp away from top-right window close/min buttons
-        const targetX = Math.max(12, Math.min(screenW - 252, left + Math.min(Math.max(40, winW * 0.25), Math.max(40, winW - 320))));
-        const targetY = Math.max(12, Math.min(screenH - 330, top - 300));
+        // Clamp inside current monitor & away from top-right close/min buttons
+        const targetX = Math.max(
+          monX + 12,
+          Math.min(monX + screenW - 252, left + Math.min(Math.max(40, winW * 0.25), Math.max(40, winW - 320))),
+        );
+        const targetY = Math.max(monY + 12, Math.min(monY + screenH - 330, top - 300));
         posRef.current.x = targetX;
         posRef.current.y = targetY;
+        setIsWalking(false);
         await getCurrentWindow().setPosition(new LogicalPosition(Math.round(targetX), Math.round(targetY)));
       } catch {
         // ignore
@@ -167,7 +173,7 @@ export function FreeroamPet({
 
   // Autonomous sideways roaming loop along the screen
   useEffect(() => {
-    if (!roaming || isSleeping || hovered || chatOpen || actionsOpen || listening || speaking || isStreaming) {
+    if (!roaming || perching || isSleeping || hovered || chatOpen || actionsOpen || listening || speaking || isStreaming) {
       setIsWalking(false);
       return;
     }
@@ -239,7 +245,7 @@ export function FreeroamPet({
       setIsWalking(false);
       window.clearInterval(id);
     };
-  }, [roaming, isSleeping, hovered, chatOpen, actionsOpen, listening, speaking, isStreaming, desktopItems]);
+  }, [roaming, perching, isSleeping, hovered, chatOpen, actionsOpen, listening, speaking, isStreaming, desktopItems]);
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("[data-pet-ui='true']")) return;
