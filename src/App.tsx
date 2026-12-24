@@ -769,7 +769,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedModel?.path, selectedModel?.type]);
+  }, [selectedModel?.path, selectedModel?.type, selectedModel?.id]);
 
   useEffect(() => {
     return () => {

@@ -693,9 +693,36 @@ pub(crate) fn inspect_live2d_model_bundle_impl(
             } else if lower.ends_with("mapping.json") {
                 ("mapping", "metadata", "Legacy bundled expression map")
             } else if lower.ends_with(".xyplugin.json") {
-                ("plugin", "unsupported", "VTube Studio third-party plugin sidecar")
+                let is_empty = read_json_file(p)
+                    .map(|j| {
+                        let acts = j
+                            .get("TriggerActionData")
+                            .and_then(|v| v.as_array())
+                            .map(|a| a.is_empty())
+                            .unwrap_or(true);
+                        let drops = j
+                            .get("OverrideDropItemDataBase")
+                            .and_then(|d| d.get("DropItems"))
+                            .and_then(|v| v.as_array())
+                            .map(|a| a.is_empty())
+                            .unwrap_or(true);
+                        acts && drops
+                    })
+                    .unwrap_or(false);
+                if is_empty {
+                    ("plugin", "metadata", "Empty VTS plugin sidecar (safe to ignore)")
+                } else {
+                    ("plugin", "unsupported", "VTube Studio third-party plugin sidecar")
+                }
             } else if lower.ends_with("items_pinned_to_model.json") {
-                ("pinned_items", "unsupported", "VTube Studio pinned-items sidecar")
+                let is_empty = read_json_file(p)
+                    .and_then(|j| j.get("Items").and_then(|v| v.as_array()).map(|a| a.is_empty()))
+                    .unwrap_or(false);
+                if is_empty {
+                    ("pinned_items", "metadata", "Empty VTS pinned-items sidecar (safe to ignore)")
+                } else {
+                    ("pinned_items", "unsupported", "VTube Studio pinned-items sidecar")
+                }
             } else if lower.ends_with("license") || lower.ends_with("readme.txt") || lower.ends_with("readme.md") {
                 ("metadata", "metadata", "License / readme")
             } else {

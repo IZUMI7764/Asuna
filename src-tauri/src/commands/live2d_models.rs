@@ -793,6 +793,9 @@ fn auto_generate_expression_mapping_with_opts(
     }
 
     if mapping.is_empty() {
+        if overwrite && mapping_path.is_file() {
+            let _ = fs::remove_file(&mapping_path);
+        }
         return None;
     }
     if let Some(parent) = mapping_path.parent() {
@@ -1431,6 +1434,51 @@ mod tests {
         assert_eq!(map_json.get("smirk").map(String::as_str), Some("wink_l"));
         // Multiply=0.0 cheek never mapped to blush
         assert_eq!(map_json.get("blush"), None);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn auto_map_overwrite_clears_stale_file() {
+        let tmp = std::env::temp_dir().join(format!("asuna_l2d_stale_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let data_dir = tmp.join("data");
+        let model_dir = data_dir.join("models/live2d/custom_only");
+        fs::create_dir_all(&model_dir).unwrap();
+
+        fs::write(
+            model_dir.join("toggle.exp3.json"),
+            serde_json::json!({
+                "Type": "Live2D Expression",
+                "Parameters": [{ "Id": "ParamCustomToggle", "Value": 1.0, "Blend": "Add" }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            model_dir.join("model.model3.json"),
+            serde_json::json!({
+                "Version": 3,
+                "FileReferences": { "Moc": "model.moc3" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(model_dir.join("model.moc3"), b"MOC3").unwrap();
+
+        let map_path = data_dir.join("models/expression_mappings/custom_only.json");
+        fs::create_dir_all(map_path.parent().unwrap()).unwrap();
+        fs::write(&map_path, r#"{ "neutral": "toggle" }"#).unwrap();
+        assert!(map_path.is_file());
+
+        let result = auto_generate_expression_mapping_with_opts(
+            &data_dir,
+            "custom_only",
+            &model_dir,
+            true,
+        );
+        assert!(result.is_none());
+        assert!(!map_path.exists());
 
         let _ = fs::remove_dir_all(&tmp);
     }

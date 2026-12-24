@@ -193,12 +193,6 @@ export function Live2DStudioDrawer({
     setShowAllParts(false);
     setShowAllProps(false);
     setWardrobePresets(studioId ? loadWardrobePresets(studioId) : []);
-    if (catalog?.parameters.length) {
-      const firstReal = catalog.parameters.find((p) => !p.isDivider) ?? catalog.parameters[0];
-      setCreatorParam((cur) =>
-        catalog.parameters.some((p) => p.id === cur && !p.isDivider) ? cur : firstReal.id,
-      );
-    }
     if (!open || !studioId) return;
     live2dListCustomAssets(studioId)
       .then((res) => {
@@ -215,6 +209,14 @@ export function Live2DStudioDrawer({
       })
       .catch(() => {});
   }, [open, studioId]);
+
+  useEffect(() => {
+    if (!catalog?.parameters.length) return;
+    const firstReal = catalog.parameters.find((p) => !p.isDivider) ?? catalog.parameters[0];
+    setCreatorParam((cur) =>
+      catalog.parameters.some((p) => p.id === cur && !p.isDivider) ? cur : firstReal.id,
+    );
+  }, [catalog?.parameters]);
 
   const visibleCategories = useMemo(() => {
     if (!catalog) return [];
