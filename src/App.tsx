@@ -1541,6 +1541,7 @@ function App() {
           void listModels().then((data) => setModels(data)).catch(() => {});
           void refreshCharacters(selectedCharIdRef.current || undefined);
         }}
+        onOpenExpressionMapping={() => setSettingsOpen(true)}
         choreographyMode={choreographyMode}
         onChoreographyModeChange={handleChoreographyModeChange}
         debugHudEnabled={debugHudEnabled}

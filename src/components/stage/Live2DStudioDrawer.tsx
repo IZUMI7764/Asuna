@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   live2dDeleteCustomAsset,
   live2dGetOverrides,
@@ -81,6 +82,7 @@ export function Live2DStudioDrawer({
   catalog,
   activeCompanionId,
   onModelChanged,
+  onOpenExpressionMapping,
   choreographyMode,
   onChoreographyModeChange,
   debugHudEnabled,
@@ -92,6 +94,7 @@ export function Live2DStudioDrawer({
   catalog: Live2DCatalog | null;
   activeCompanionId?: string;
   onModelChanged?: (modelId: string) => void;
+  onOpenExpressionMapping?: () => void;
   choreographyMode: ChoreographyMode;
   onChoreographyModeChange: (mode: ChoreographyMode) => void;
   debugHudEnabled: boolean;
@@ -361,7 +364,7 @@ export function Live2DStudioDrawer({
     }
   };
 
-  const handleImportFromPath = async (sourcePath: string) => {
+  const handleImportFromPath = useCallback(async (sourcePath: string) => {
     setImportingModel(true);
     setModelsError(null);
     setModelsSuccess(null);
@@ -380,11 +383,37 @@ export function Live2DStudioDrawer({
     } finally {
       setImportingModel(false);
     }
-  };
+  }, [switchAfterImport, activeCompanionId, onModelChanged, loadModels]);
 
-  const handleImportModelClick = async () => {
+  const importFromPathRef = useRef(handleImportFromPath);
+  importFromPathRef.current = handleImportFromPath;
+
+  useEffect(() => {
+    if (!open || tab !== "models") return;
+    let active = true;
+    const unlistenPromise = getCurrentWebviewWindow().onDragDropEvent((event) => {
+      if (!active) return;
+      if (event.payload.type === "over" || event.payload.type === "enter") {
+        setModelsDragOver(true);
+      } else if (event.payload.type === "leave") {
+        setModelsDragOver(false);
+      } else if (event.payload.type === "drop") {
+        setModelsDragOver(false);
+        const dropped = event.payload.paths?.[0];
+        if (dropped) {
+          void importFromPathRef.current(dropped);
+        }
+      }
+    });
+    return () => {
+      active = false;
+      void unlistenPromise.then((fn) => fn());
+    };
+  }, [open, tab]);
+
+  const handleImportModelClick = async (mode: "folder" | "file" = "folder") => {
     try {
-      const picked = await pickLive2DModelSource("folder");
+      const picked = await pickLive2DModelSource(mode);
       if (!picked) return;
       await handleImportFromPath(picked);
     } catch (err) {
@@ -510,31 +539,24 @@ export function Live2DStudioDrawer({
             className={`space-y-3 rounded-card transition ${
               modelsDragOver ? "ring-2 ring-accent-500 ring-offset-2 ring-offset-surface" : ""
             }`}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setModelsDragOver(true);
-            }}
-            onDragLeave={() => setModelsDragOver(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setModelsDragOver(false);
-              const file = e.dataTransfer.files?.[0] as (File & { path?: string }) | undefined;
-              const droppedPath = file?.path;
-              if (droppedPath) {
-                void handleImportFromPath(droppedPath);
-              } else {
-                setModelsError("Use + Import model to choose a local folder or .model3.json file.");
-              }
-            }}
           >
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 disabled={importingModel}
-                onClick={() => void handleImportModelClick()}
+                onClick={() => void handleImportModelClick("folder")}
                 className="rounded-full bg-ink px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-ink-2 disabled:opacity-50"
               >
                 {importingModel ? "Importing…" : "+ Import model"}
+              </button>
+              <button
+                type="button"
+                disabled={importingModel}
+                onClick={() => void handleImportModelClick("file")}
+                className="rounded-full bg-well px-2.5 py-1.5 text-[11px] font-medium text-ink-2 transition hover:bg-well-2 hover:text-ink disabled:opacity-50"
+                title="Pick a .model3.json file directly"
+              >
+                Pick .model3.json
               </button>
               <button
                 type="button"
@@ -658,7 +680,11 @@ export function Live2DStudioDrawer({
                             {m.isActive && !m.hasMapping && (
                               <button
                                 type="button"
-                                onClick={() => setTab("expressions")}
+                                onClick={() =>
+                                  onOpenExpressionMapping
+                                    ? onOpenExpressionMapping()
+                                    : setTab("expressions")
+                                }
                                 className="rounded-full bg-accent-200 px-2 py-0.5 text-[10px] font-semibold text-ink transition hover:bg-accent-300"
                               >
                                 Map faces
