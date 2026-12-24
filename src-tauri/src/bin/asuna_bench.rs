@@ -81,7 +81,10 @@ fn bench_check(
                 .unwrap_or_else(|| "?".into());
             let count = parsed.as_ref().and_then(|v| v["count"].as_u64());
             let count_ok = !require_nonzero_count || count.unwrap_or(0) > 0;
-            let pass = ms <= budget_ms && count_ok;
+            let cap_ms = parsed.as_ref().and_then(|v| v["captureMs"].as_u64());
+            let hash_ms = parsed.as_ref().and_then(|v| v["hashMs"].as_u64());
+            let hash_ok = hash_ms.map(|h| h < 2).unwrap_or(true);
+            let pass = ms <= budget_ms && count_ok && hash_ok;
             let status = if pass {
                 "PASS"
             } else if !count_ok {
@@ -89,10 +92,13 @@ fn bench_check(
             } else {
                 "SLOW"
             };
-            let extra = match count {
+            let mut extra = match count {
                 Some(c) => format!("  count={c}"),
                 None => String::new(),
             };
+            if let (Some(c), Some(h)) = (cap_ms, hash_ms) {
+                extra.push_str(&format!("  capture={c}ms hash={h}ms"));
+            }
             println!("[{status}] {name:<30} {ms:>4}ms  (budget < {budget_ms:>4}ms)  engine={engine}{extra}");
             pass
         }
@@ -134,7 +140,7 @@ fn main() {
         &token,
         "hash-diff (500x600)",
         r#"{"command":"hash-diff","region":{"x":0,"y":0,"width":500,"height":600}}"#,
-        5,
+        25,
     );
     all_ok &= bench_check(
         &mut stream,

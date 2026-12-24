@@ -68,8 +68,144 @@ impl RegionSignature {
 }
 
 #[cfg(windows)]
+fn capture_gdi_thumbnail_64x36(
+    hwnd_raw: isize,
+    crop: Option<CropRect>,
+) -> Option<[u8; SIG_GRID_LEN * 4]> {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+        ReleaseDC, SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER,
+        BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, SRCCOPY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, GetWindowRect, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
+
+    unsafe {
+        let (base_x, base_y, full_w, full_h) = if hwnd_raw != 0 {
+            let mut r = RECT::default();
+            if GetWindowRect(HWND(hwnd_raw as *mut core::ffi::c_void), &mut r).is_err() {
+                return None;
+            }
+            (r.left, r.top, r.right - r.left, r.bottom - r.top)
+        } else {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        let (cx, cy, w, h) = clamp_crop(full_w, full_h, crop).ok()?;
+        let src_dc = GetDC(HWND(std::ptr::null_mut()));
+        if src_dc.0.is_null() {
+            return None;
+        }
+        let mem_dc = CreateCompatibleDC(src_dc);
+        if mem_dc.0.is_null() {
+            let _ = ReleaseDC(HWND(std::ptr::null_mut()), src_dc);
+            return None;
+        }
+        let bmp = CreateCompatibleBitmap(src_dc, SIG_GRID_X as i32, SIG_GRID_Y as i32);
+        if bmp.0.is_null() {
+            let _ = DeleteDC(mem_dc);
+            let _ = ReleaseDC(HWND(std::ptr::null_mut()), src_dc);
+            return None;
+        }
+        let old_obj = SelectObject(mem_dc, bmp);
+        let _ = SetStretchBltMode(mem_dc, COLORONCOLOR);
+        let ok = StretchBlt(
+            mem_dc,
+            0,
+            0,
+            SIG_GRID_X as i32,
+            SIG_GRID_Y as i32,
+            src_dc,
+            base_x + cx,
+            base_y + cy,
+            w,
+            h,
+            SRCCOPY,
+        )
+        .as_bool();
+
+        let mut bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: SIG_GRID_X as i32,
+                biHeight: -(SIG_GRID_Y as i32), // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            bmiColors: [Default::default()],
+        };
+        let mut buf = [0u8; SIG_GRID_LEN * 4];
+        let lines = if ok {
+            GetDIBits(
+                mem_dc,
+                bmp,
+                0,
+                SIG_GRID_Y as u32,
+                Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+                &mut bi,
+                DIB_RGB_COLORS,
+            )
+        } else {
+            0
+        };
+
+        let _ = SelectObject(mem_dc, old_obj);
+        let _ = DeleteObject(bmp);
+        let _ = DeleteDC(mem_dc);
+        let _ = ReleaseDC(HWND(std::ptr::null_mut()), src_dc);
+
+        if ok && lines > 0 {
+            Some(buf)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
 pub fn hash_window_region(hwnd_raw: isize, crop: Option<CropRect>) -> Option<RegionSignature> {
     let cap_t0 = std::time::Instant::now();
+    if let Some(thumb) = capture_gdi_thumbnail_64x36(hwnd_raw, crop) {
+        let capture_ms = cap_t0.elapsed().as_millis() as u64;
+        let hash_t0 = std::time::Instant::now();
+        let mut hash: u64 = 0xcbf29ce484222325;
+        let mut sum_luma: u64 = 0;
+        let mut samples = [0u8; SIG_GRID_LEN];
+        for i in 0..SIG_GRID_LEN {
+            let off = i * 4;
+            let b = thumb[off] as u32;
+            let g = thumb[off + 1] as u32;
+            let r = thumb[off + 2] as u32;
+            let luma = ((r * 299 + g * 587 + b * 114) / 1000) as u8;
+            sum_luma += luma as u64;
+            samples[i] = luma;
+            hash ^= (luma >> 2) as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        let hash_ms = hash_t0.elapsed().as_millis() as u64;
+        return Some(RegionSignature {
+            hash,
+            mean_luma: sum_luma as f32 / SIG_GRID_LEN as f32,
+            capture_ms,
+            hash_ms,
+            sample_len: SIG_GRID_LEN,
+            samples,
+        });
+    }
+
     let frame = capture_gdi_bgra(hwnd_raw, crop, false).ok()?;
     let capture_ms = cap_t0.elapsed().as_millis() as u64;
     if frame.width == 0 || frame.height == 0 {
