@@ -667,7 +667,10 @@ pub(crate) fn set_companion_live2d_model_impl(
         .map_err(|e| format!("Failed to read companion config: {e}"))?;
     let updated = update_yaml_live2d_model(&original, model_id);
 
-    let tmp_path = target_yaml.with_extension("yaml.tmp");
+    let tmp_path = target_yaml.with_file_name(format!(
+        "{}.tmp",
+        target_yaml.file_name().unwrap().to_string_lossy()
+    ));
     fs::write(&tmp_path, updated).map_err(|e| format!("Failed to write temp config: {e}"))?;
     fs::rename(&tmp_path, &target_yaml).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
@@ -969,11 +972,8 @@ mod tests {
         assert!(delete_live2d_model_impl(&data_dir, &m2.id, true).is_err());
 
         // Free m2 from other companion so cleanup test can delete it
-        set_companion_live2d_model_impl(&data_dir, None, "mira", "haru").unwrap_or_else(|_| {
-            // haru doesn't exist in temp data_dir; update yaml directly for test
-            fs::write(other_dir.join("character.yaml"), "name: Mira\nlive2d_model: other\n").unwrap();
-            switched.clone()
-        });
+        create_sample_model(&data_dir.join("models/live2d/haru"), "haru", "haru.moc3");
+        set_companion_live2d_model_impl(&data_dir, None, "mira", "haru").unwrap();
 
         // Delete m1 while active -> blocked
         assert!(delete_live2d_model_impl(&data_dir, &m1.id, true).is_err());

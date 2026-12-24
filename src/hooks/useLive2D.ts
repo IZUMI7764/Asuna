@@ -90,14 +90,14 @@ const LIVE2D_EXPRESSION_PARAMS: Record<string, ExpressionParamTargets> = {
 };
 
 const EXPRESSION_ALIASES: Record<string, string[]> = {
-  happy: ["smile", "joy", "cheer", "laugh", "fun", "glad", "grin"],
-  blush: ["shy", "fluster", "embarrass", "tere", "pink", "cheek"],
-  smirk: ["tease", "wink", "smug", "playful", "doya", "evil"],
-  angry: ["mad", "pout", "annoy", "grumpy", "tsun", "oko", "puff"],
-  sad: ["cry", "tear", "sorrow", "down", "hurt", "gloom"],
-  surprised: ["shock", "gasp", "wow", "bikkuri", "amaze"],
-  sleepy: ["sleep", "tired", "drowsy", "yawn", "zzz", "nemui"],
-  thinking: ["think", "wonder", "hmm", "curious", "confuse", "question"],
+  happy: ["smile", "joy", "cheer", "laugh", "fun", "glad", "grin", "笑", "开心", "高兴", "喜", "乐", "微笑", "嬉", "楽"],
+  blush: ["shy", "fluster", "embarrass", "tere", "pink", "cheek", "害羞", "脸红", "羞", "照れ", "赤面", "红脸"],
+  smirk: ["tease", "wink", "smug", "playful", "doya", "evil", "眯眯眼", "坏笑", "得意", "调皮", "眨眼"],
+  angry: ["mad", "pout", "annoy", "grumpy", "tsun", "oko", "puff", "生气", "愤怒", "怒", "不满", "气鼓鼓", "鼓脸"],
+  sad: ["cry", "tear", "sorrow", "down", "hurt", "gloom", "泪珠", "眼泪", "哭", "伤心", "难过", "委屈", "泪", "泣"],
+  surprised: ["shock", "gasp", "wow", "bikkuri", "amaze", "惊讶", "吃惊", "惊", "震惊", "呆", "驚"],
+  sleepy: ["sleep", "tired", "drowsy", "yawn", "zzz", "nemui", "困", "睡", "累", "打哈欠", "眠"],
+  thinking: ["think", "wonder", "hmm", "curious", "confuse", "question", "思考", "疑惑", "问号", "迷茫", "想"],
 };
 
 function resolveExpressionParamTargets(expressionName: string): ExpressionParamTargets {
@@ -1344,7 +1344,11 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
         if (appRef.current) {
           appRef.current.stage.removeChildren();
         }
-        oldModel.destroy();
+        try {
+          oldModel.destroy({ children: true, texture: true, baseTexture: true });
+        } catch {
+          oldModel.destroy();
+        }
         modelRef.current = null;
         catalogRef.current = null;
         modelSizeRef.current = { width: 0, height: 0 };
@@ -1386,7 +1390,11 @@ export function useLive2D(hostRef: React.RefObject<HTMLElement | null>) {
         });
 
         if (generation !== loadGenerationRef.current) {
-          model.destroy();
+          try {
+            model.destroy({ children: true, texture: true, baseTexture: true });
+          } catch {
+            model.destroy();
+          }
           return null;
         }
 
