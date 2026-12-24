@@ -2429,9 +2429,15 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
     }
 
     // 7.1 + 7.2 Expanded CDP commands (cached WebSocket sessions, loopback-only)
-    if command == "ensure-cdp-browser" {
+    if command == "cdp-status" {
+        let res = crate::acp::cdp_browser::cdp_status_summary().await;
+        append_audit_log(&command, action, target, res.is_ok());
+        return res.map(|v| stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64));
+    } else if command == "ensure-cdp-browser" {
         let url = j["url"].as_str().or_else(|| j["query"].as_str());
-        let res = crate::acp::cdp_browser::ensure_cdp_browser(url).await;
+        let wait_for_text = j["waitForText"].as_str();
+        let wait_ready_ms = j["waitReadyMs"].as_u64().unwrap_or(5000);
+        let res = crate::acp::cdp_browser::ensure_cdp_browser(url, wait_for_text, wait_ready_ms).await;
         append_audit_log(&command, action, target, res.is_ok());
         return res.map(|v| stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64));
     } else if command == "cdp-url" {
@@ -2440,7 +2446,9 @@ async fn execute_payload(state: &DaemonState, j: &Value) -> Result<String, Strin
         return res.map(|v| stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64));
     } else if command == "cdp-navigate" {
         let url = j["url"].as_str().or_else(|| j["query"].as_str()).unwrap_or("");
-        let res = crate::acp::cdp_browser::cdp_navigate(target, url).await;
+        let wait_for_text = j["waitForText"].as_str();
+        let wait_ready_ms = j["waitReadyMs"].as_u64().unwrap_or(0);
+        let res = crate::acp::cdp_browser::cdp_navigate(target, url, wait_for_text, wait_ready_ms).await;
         append_audit_log(&command, action, target, res.is_ok());
         return res.map(|v| stamp_response(v.to_string(), "native-rust", started.elapsed().as_millis() as u64));
     } else if command == "cdp-scroll" {

@@ -7,14 +7,68 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 
 pub const CDP_PORT: u16 = 9222;
 pub const CDP_BASE: &str = "http://127.0.0.1:9222";
+const CDP_PROBE_TIMEOUT_MS: u64 = 150;
+const CDP_HTTP_TIMEOUT_MS: u64 = 500;
+const LOGIN_HINT: &str = "Sign in once in the Asuna CDP browser profile (%LOCALAPPDATA%\\Asuna\\cdp-profile)";
+
+/// Fast non-retrying IPv4 loopback TCP check (avoids Windows IPv6 `localhost` delays).
+pub fn cdp_port_alive(port: u16, timeout_ms: u64) -> bool {
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms)).is_ok()
+}
+
+fn cdp_inactive_json(t0: Instant) -> serde_json::Value {
+    serde_json::json!({
+        "ok": false,
+        "portActive": false,
+        "engine": "native-rust",
+        "elapsedMs": t0.elapsed().as_millis(),
+        "error": "CDP port 9222 not active",
+        "hint": "ensure-cdp-browser"
+    })
+}
+
+fn cdp_profile_dir() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join("Asuna").join("cdp-profile")
+}
+
+fn looks_like_login_url(url: &str) -> bool {
+    let u = url.to_lowercase();
+    u.contains("/accounts/login")
+        || u.contains("/login")
+        || u.contains("/signin")
+        || u.contains("accounts.google.com/v3/signin")
+}
+
+fn attach_login_status(val: &mut serde_json::Value, url: &str) {
+    let needs_login = looks_like_login_url(url);
+    val["needsLogin"] = serde_json::json!(needs_login);
+    if needs_login {
+        val["hint"] = serde_json::json!(LOGIN_HINT);
+    }
+}
+
+fn extract_url_host(url: &str) -> String {
+    let rest = url
+        .split_once("://")
+        .map(|(_, after)| after)
+        .unwrap_or(url);
+    rest.split(&['/', '?', '#'][..])
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
 
 struct CachedWs {
     stream: TcpStream,
@@ -52,8 +106,11 @@ pub fn platform_url(platform: &str) -> Option<(&'static str, &'static str)> {
 }
 
 pub async fn cdp_available() -> bool {
+    if !cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
+        return false;
+    }
     let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_millis(600))
+        .timeout(Duration::from_millis(CDP_HTTP_TIMEOUT_MS))
         .build()
     else {
         return false;
@@ -67,8 +124,11 @@ pub async fn cdp_available() -> bool {
 }
 
 pub async fn cdp_list_tabs() -> Result<Vec<CdpTab>, String> {
+    if !cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
+        return Err("CDP port 9222 not active".into());
+    }
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
+        .timeout(Duration::from_millis(CDP_HTTP_TIMEOUT_MS))
         .build()
         .map_err(|e| e.to_string())?;
     let resp = client
@@ -344,34 +404,140 @@ async fn resolve_page_tab(target: &str) -> Result<(CdpTab, String), String> {
     Ok((tab, ws))
 }
 
-/// 7.2 `cdp-url`: Return active tab URL & title in ~3ms (no OCR of address bar).
-pub async fn cdp_get_url(target: &str) -> Result<serde_json::Value, String> {
-    let (tab, _) = resolve_page_tab(target).await?;
+async fn wait_for_tab_ready(
+    ws_url: &str,
+    wait_for_text: Option<&str>,
+    wait_ready_ms: u64,
+) -> (String, String) {
+    let deadline = Instant::now() + Duration::from_millis(wait_ready_ms);
+    let needle = wait_for_text
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let needle_json = needle
+        .and_then(|s| serde_json::to_string(s).ok())
+        .unwrap_or_else(|| "\"\"".to_string());
+    let js = format!(
+        r#"(() => {{
+  const state = document.readyState || '';
+  const bodyText = document.body ? document.body.innerText : '';
+  const needle = {needle_json};
+  const hasText = !needle || bodyText.includes(needle);
+  return {{ ready: state === 'complete' && hasText, url: location.href, title: document.title || '' }};
+}})()"#
+    );
+    let mut last_url = String::new();
+    let mut last_title = String::new();
+    loop {
+        if let Ok(val) = cdp_eval_on_tab(ws_url, &js).await {
+            if let Some(u) = val["url"].as_str() {
+                last_url = u.to_string();
+            }
+            if let Some(t) = val["title"].as_str() {
+                last_title = t.to_string();
+            }
+            if val["ready"].as_bool() == Some(true) || Instant::now() >= deadline {
+                return (last_url, last_title);
+            }
+        } else if Instant::now() >= deadline {
+            return (last_url, last_title);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Privacy-safe `cdp-status`: returns only `portActive`, `tabCount`, and `{ tabId, host, title, needsLogin }`.
+pub async fn cdp_status_summary() -> Result<serde_json::Value, String> {
+    let t0 = Instant::now();
+    if !cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
+        return Ok(serde_json::json!({
+            "ok": true,
+            "portActive": false,
+            "tabCount": 0,
+            "tabs": [],
+            "engine": "native-rust",
+            "elapsedMs": t0.elapsed().as_millis()
+        }));
+    }
+    let tabs = cdp_list_tabs().await?;
+    let page_tabs: Vec<serde_json::Value> = tabs
+        .into_iter()
+        .filter(|t| t.tab_type.as_deref() == Some("page"))
+        .map(|t| {
+            serde_json::json!({
+                "tabId": t.id,
+                "host": extract_url_host(&t.url),
+                "title": t.title,
+                "needsLogin": looks_like_login_url(&t.url)
+            })
+        })
+        .collect();
     Ok(serde_json::json!({
         "ok": true,
+        "portActive": true,
+        "tabCount": page_tabs.len(),
+        "tabs": page_tabs,
+        "engine": "native-rust",
+        "elapsedMs": t0.elapsed().as_millis()
+    }))
+}
+
+/// 7.2 `cdp-url`: Return active tab URL & title in ~3ms (no OCR of address bar).
+pub async fn cdp_get_url(target: &str) -> Result<serde_json::Value, String> {
+    let t0 = Instant::now();
+    if !cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
+        return Ok(cdp_inactive_json(t0));
+    }
+    let (tab, _) = resolve_page_tab(target).await?;
+    let mut out = serde_json::json!({
+        "ok": true,
+        "portActive": true,
         "engine": "native-rust",
         "method": "cdp",
         "tabId": tab.id,
         "title": tab.title,
-        "url": tab.url
-    }))
+        "url": tab.url,
+        "elapsedMs": t0.elapsed().as_millis()
+    });
+    attach_login_status(&mut out, &tab.url);
+    Ok(out)
 }
 
-/// 7.2 `cdp-navigate`: Navigate active tab directly via `Page.navigate`.
-pub async fn cdp_navigate(target: &str, url: &str) -> Result<serde_json::Value, String> {
+/// 7.2 `cdp-navigate`: Navigate active tab directly via `Page.navigate` with optional ready/text wait.
+pub async fn cdp_navigate(
+    target: &str,
+    url: &str,
+    wait_for_text: Option<&str>,
+    wait_ready_ms: u64,
+) -> Result<serde_json::Value, String> {
+    let t0 = Instant::now();
+    if !cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
+        return Ok(cdp_inactive_json(t0));
+    }
     if url.trim().is_empty() {
         return Err("url is required for cdp-navigate".into());
     }
     let (tab, ws) = resolve_page_tab(target).await?;
     let res = cdp_send_cmd(&ws, "Page.navigate", serde_json::json!({ "url": url })).await?;
-    Ok(serde_json::json!({
+    let (final_url, final_title) = if wait_ready_ms > 0 || wait_for_text.is_some_and(|s| !s.trim().is_empty()) {
+        let timeout_ms = if wait_ready_ms == 0 { 5000 } else { wait_ready_ms };
+        let (u, t) = wait_for_tab_ready(&ws, wait_for_text, timeout_ms).await;
+        (if u.is_empty() { url.to_string() } else { u }, if t.is_empty() { tab.title } else { t })
+    } else {
+        (url.to_string(), tab.title)
+    };
+    let mut out = serde_json::json!({
         "ok": true,
+        "portActive": true,
         "engine": "native-rust",
         "method": "cdp",
         "tabId": tab.id,
-        "url": url,
-        "frameId": res["frameId"]
-    }))
+        "url": final_url,
+        "title": final_title,
+        "frameId": res["frameId"],
+        "elapsedMs": t0.elapsed().as_millis()
+    });
+    attach_login_status(&mut out, &final_url);
+    Ok(out)
 }
 
 /// 7.2 `cdp-scroll`: Scroll via `window.scrollBy` or `Input.dispatchKeyEvent(ArrowDown/Up)`.
@@ -382,6 +548,10 @@ pub async fn cdp_scroll(
     delay_ms: u64,
     use_keys: bool,
 ) -> Result<serde_json::Value, String> {
+    let t0 = Instant::now();
+    if !cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
+        return Ok(cdp_inactive_json(t0));
+    }
     let (_, ws) = resolve_page_tab(target).await?;
     let repeats = repeat.clamp(1, 50);
     let dy = if amount == 0 { 600 } else { amount };
@@ -434,6 +604,10 @@ pub async fn cdp_scroll(
 
 /// 7.2 `cdp-read-dom`: Return clean visible text and interactive elements with bounding rects.
 pub async fn cdp_read_dom(target: &str, limit: usize) -> Result<serde_json::Value, String> {
+    let t0 = Instant::now();
+    if !cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
+        return Ok(cdp_inactive_json(t0));
+    }
     let (tab, ws) = resolve_page_tab(target).await?;
     let cap = if limit == 0 { 80 } else { limit.min(250) };
     let js = format!(
@@ -461,9 +635,13 @@ pub async fn cdp_read_dom(target: &str, limit: usize) -> Result<serde_json::Valu
 }})()"#
     );
     let mut val = cdp_eval_on_tab(&ws, &js).await?;
+    val["portActive"] = serde_json::json!(true);
     val["engine"] = serde_json::json!("native-rust");
     val["method"] = serde_json::json!("cdp-dom");
     val["tabId"] = serde_json::json!(tab.id);
+    val["elapsedMs"] = serde_json::json!(t0.elapsed().as_millis());
+    let cur_url = val["url"].as_str().unwrap_or(&tab.url).to_string();
+    attach_login_status(&mut val, &cur_url);
     Ok(val)
 }
 
@@ -473,6 +651,10 @@ pub async fn cdp_click(
     selector: &str,
     text: &str,
 ) -> Result<serde_json::Value, String> {
+    let t0 = Instant::now();
+    if !cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
+        return Ok(cdp_inactive_json(t0));
+    }
     if selector.trim().is_empty() && text.trim().is_empty() {
         return Err("selector or text is required for cdp-click".into());
     }
@@ -545,6 +727,10 @@ pub async fn cdp_type(
     text: &str,
     press_enter: bool,
 ) -> Result<serde_json::Value, String> {
+    let t0 = Instant::now();
+    if !cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
+        return Ok(cdp_inactive_json(t0));
+    }
     let (_, ws) = resolve_page_tab(target).await?;
     if !selector.trim().is_empty() {
         let sel_json = serde_json::to_string(selector.trim()).map_err(|e| e.to_string())?;
@@ -582,28 +768,105 @@ pub async fn cdp_type(
     }))
 }
 
-/// 7.1 Ensure a loopback-only CDP browser is running on port 9222.
-pub async fn ensure_cdp_browser(url: Option<&str>) -> Result<serde_json::Value, String> {
-    if cdp_available().await {
-        return Ok(serde_json::json!({ "ok": true, "status": "already_running", "port": CDP_PORT }));
+/// 7.1 Ensure a loopback-only CDP browser is running on port 9222 using the persistent profile.
+pub async fn ensure_cdp_browser(
+    url: Option<&str>,
+    wait_for_text: Option<&str>,
+    wait_ready_ms: u64,
+) -> Result<serde_json::Value, String> {
+    let t0 = Instant::now();
+    let max_wait = if wait_ready_ms == 0 { 5000 } else { wait_ready_ms };
+    let requested_url = url.map(str::trim).filter(|s| !s.is_empty());
+
+    if cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
+        if let Some(nav_url) = requested_url {
+            if let Ok((tab, ws)) = resolve_page_tab("").await {
+                let _ = cdp_send_cmd(&ws, "Page.navigate", serde_json::json!({ "url": nav_url })).await;
+                let remaining = max_wait.saturating_sub(t0.elapsed().as_millis() as u64);
+                let (final_url, final_title) = wait_for_tab_ready(&ws, wait_for_text, remaining).await;
+                let eff_url = if final_url.is_empty() { nav_url.to_string() } else { final_url };
+                let eff_title = if final_title.is_empty() { tab.title } else { final_title };
+                let mut out = serde_json::json!({
+                    "ok": true,
+                    "portActive": true,
+                    "status": "already_running",
+                    "port": CDP_PORT,
+                    "tabId": tab.id,
+                    "url": eff_url,
+                    "title": eff_title,
+                    "elapsedMs": t0.elapsed().as_millis()
+                });
+                attach_login_status(&mut out, &eff_url);
+                return Ok(out);
+            }
+        }
+        if let Ok((tab, _)) = resolve_page_tab("").await {
+            let mut out = serde_json::json!({
+                "ok": true,
+                "portActive": true,
+                "status": "already_running",
+                "port": CDP_PORT,
+                "tabId": tab.id,
+                "url": tab.url,
+                "title": tab.title,
+                "elapsedMs": t0.elapsed().as_millis()
+            });
+            attach_login_status(&mut out, &tab.url);
+            return Ok(out);
+        }
+        return Ok(serde_json::json!({
+            "ok": true,
+            "portActive": true,
+            "status": "already_running",
+            "port": CDP_PORT,
+            "elapsedMs": t0.elapsed().as_millis()
+        }));
     }
+
     #[cfg(windows)]
     {
-        let start_url = url
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("https://www.instagram.com/direct/inbox/");
+        let start_url = requested_url.unwrap_or("https://www.instagram.com/direct/inbox/");
         launch_browser_with_cdp(start_url)?;
-        for _ in 0..16 {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            if cdp_available().await {
-                return Ok(serde_json::json!({ "ok": true, "status": "launched", "port": CDP_PORT, "url": start_url }));
+        let deadline = t0 + Duration::from_millis(max_wait);
+        while Instant::now() < deadline {
+            if cdp_port_alive(CDP_PORT, 100) {
+                let remaining = deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis() as u64;
+                if let Ok((tab, ws)) = resolve_page_tab("").await {
+                    let (final_url, final_title) =
+                        wait_for_tab_ready(&ws, wait_for_text, remaining).await;
+                    let eff_url = if final_url.is_empty() { tab.url } else { final_url };
+                    let eff_title = if final_title.is_empty() { tab.title } else { final_title };
+                    let mut out = serde_json::json!({
+                        "ok": true,
+                        "portActive": true,
+                        "status": "launched",
+                        "port": CDP_PORT,
+                        "tabId": tab.id,
+                        "url": eff_url,
+                        "title": eff_title,
+                        "elapsedMs": t0.elapsed().as_millis()
+                    });
+                    attach_login_status(&mut out, &eff_url);
+                    return Ok(out);
+                }
+                return Ok(serde_json::json!({
+                    "ok": true,
+                    "portActive": true,
+                    "status": "launched",
+                    "port": CDP_PORT,
+                    "url": start_url,
+                    "elapsedMs": t0.elapsed().as_millis()
+                }));
             }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         Err("Launched browser but CDP port 9222 did not come online in time".into())
     }
     #[cfg(not(windows))]
     {
-        let _ = url;
+        let _ = (requested_url, wait_for_text, max_wait);
         Err("CDP browser launch is only supported on Windows".into())
     }
 }
@@ -615,11 +878,11 @@ pub async fn try_cdp_send_dm(
     recipient: &str,
     message: &str,
 ) -> Result<serde_json::Value, String> {
-    let (domain, _default_url) =
-        platform_url(platform).ok_or_else(|| format!("Unsupported CDP platform: {platform}"))?;
-    if !cdp_available().await {
+    if !cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
         return Err("CDP port 9222 not active".into());
     }
+    let (domain, _default_url) =
+        platform_url(platform).ok_or_else(|| format!("Unsupported CDP platform: {platform}"))?;
     let tabs = cdp_list_tabs().await?;
     let tab = tabs
         .into_iter()
@@ -690,11 +953,11 @@ pub async fn try_cdp_send_dm(
 
 /// 4.5b Read recent chat messages directly from DOM via CDP for auto-reply monitoring.
 pub async fn try_cdp_check_dm(platform: &str) -> Result<serde_json::Value, String> {
-    let (domain, _) =
-        platform_url(platform).ok_or_else(|| format!("Unsupported CDP platform: {platform}"))?;
-    if !cdp_available().await {
+    if !cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
         return Err("CDP port 9222 not active".into());
     }
+    let (domain, _) =
+        platform_url(platform).ok_or_else(|| format!("Unsupported CDP platform: {platform}"))?;
     let tabs = cdp_list_tabs().await?;
     let tab = tabs
         .into_iter()
@@ -729,11 +992,11 @@ pub async fn try_cdp_react_dm(
     recipient: &str,
     reaction: &str,
 ) -> Result<serde_json::Value, String> {
-    let (domain, _) =
-        platform_url(platform).ok_or_else(|| format!("Unsupported CDP platform: {platform}"))?;
-    if !cdp_available().await {
+    if !cdp_port_alive(CDP_PORT, CDP_PROBE_TIMEOUT_MS) {
         return Err("CDP port 9222 not active".into());
     }
+    let (domain, _) =
+        platform_url(platform).ok_or_else(|| format!("Unsupported CDP platform: {platform}"))?;
     let tabs = cdp_list_tabs().await?;
     let tab = tabs
         .into_iter()
@@ -802,9 +1065,7 @@ pub async fn try_cdp_react_dm(
 pub fn launch_browser_with_cdp(url: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let profile_dir = std::env::var("LOCALAPPDATA")
-        .map(|base| std::path::PathBuf::from(base).join("Asuna").join("cdp-profile"))
-        .map_err(|_| "LOCALAPPDATA not set".to_string())?;
+    let profile_dir = cdp_profile_dir();
     let _ = std::fs::create_dir_all(&profile_dir);
     let user_data_arg = format!("--user-data-dir={}", profile_dir.to_string_lossy());
     let candidates = [
@@ -819,6 +1080,9 @@ pub fn launch_browser_with_cdp(url: &str) -> Result<(), String> {
                     "--remote-debugging-address=127.0.0.1",
                     &format!("--remote-debugging-port={CDP_PORT}"),
                     &user_data_arg,
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--restore-last-session",
                     url,
                 ])
                 .creation_flags(CREATE_NO_WINDOW)
@@ -849,5 +1113,38 @@ pub async fn cdp_launch_browser(url: Option<String>) -> Result<bool, String> {
     {
         let _ = url;
         Err("CDP browser launch is only supported on Windows.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_url_detection_works() {
+        assert!(looks_like_login_url("https://www.instagram.com/accounts/login/?next=/direct/inbox/"));
+        assert!(looks_like_login_url("https://accounts.google.com/v3/signin/identifier"));
+        assert!(looks_like_login_url("https://example.com/login"));
+        assert!(looks_like_login_url("https://example.com/signin"));
+        assert!(!looks_like_login_url("https://www.instagram.com/direct/inbox/"));
+        assert!(!looks_like_login_url("https://web.telegram.org/k/"));
+    }
+
+    #[test]
+    fn extract_host_strips_path_and_query() {
+        assert_eq!(
+            extract_url_host("https://www.instagram.com/direct/inbox/?token=secret#frag"),
+            "www.instagram.com"
+        );
+        assert_eq!(extract_url_host("http://127.0.0.1:9222/json/list"), "127.0.0.1:9222");
+    }
+
+    #[test]
+    fn dead_port_check_fast_fails() {
+        let t0 = Instant::now();
+        // Port 1 on loopback is guaranteed closed on standard Windows dev machines.
+        let alive = cdp_port_alive(1, 150);
+        assert!(!alive);
+        assert!(t0.elapsed() < Duration::from_millis(250));
     }
 }
