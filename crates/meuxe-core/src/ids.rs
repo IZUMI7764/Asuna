@@ -5,17 +5,17 @@ pub fn validate_id(id: &str) -> Result<&str> {
     if id.is_empty() {
         return Err(MeuxeError::InvalidId("id must not be empty".into()));
     }
-    if id == "." || id == ".." {
-        return Err(MeuxeError::InvalidId(format!("invalid id: {id}")));
+    if id == "." || id == ".." || id.contains("..") {
+        return Err(MeuxeError::InvalidId(id.to_string()));
     }
     if id.contains('/') || id.contains('\\') || id.contains('\0') {
-        return Err(MeuxeError::InvalidId(format!("invalid id: {id}")));
+        return Err(MeuxeError::InvalidId(id.to_string()));
     }
     if !id
         .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+        .all(|c| c.is_alphanumeric() || c == '.' || c == '_' || c == '-')
     {
-        return Err(MeuxeError::InvalidId(format!("invalid id: {id}")));
+        return Err(MeuxeError::InvalidId(id.to_string()));
     }
     Ok(id)
 }
@@ -33,7 +33,16 @@ mod tests {
 
     #[test]
     fn accepts_known_ids() {
-        for good in ["rika", "default-user", "Hiyori_v2", "aria_nova", "haru"] {
+        for good in [
+            "rika",
+            "default-user",
+            "Hiyori_v2",
+            "aria_nova",
+            "haru",
+            "雪熊企划_八千代辉夜姬",
+            "初音ミク_v2",
+            "하츠네",
+        ] {
             assert!(validate_id(good).is_ok(), "expected Ok for {good:?}");
         }
     }

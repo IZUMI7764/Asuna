@@ -88,7 +88,7 @@ fn sanitize_segment(raw: &str) -> Result<String, String> {
     let clean: String = trimmed
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            if c.is_alphanumeric() || c == '_' || c == '-' {
                 c
             } else {
                 '_'
@@ -387,6 +387,7 @@ mod tests {
         assert!(sanitize_segment("a/b").is_err());
         assert!(sanitize_segment("a\\b").is_err());
         assert_eq!(sanitize_segment("haru_v2-test").unwrap(), "haru_v2-test");
+        assert_eq!(sanitize_segment("雪熊企划_八千代辉夜姬").unwrap(), "雪熊企划_八千代辉夜姬");
     }
 
     #[test]

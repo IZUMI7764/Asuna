@@ -152,7 +152,7 @@ export function computeLive2DStudioId(modelPath: string, fallback = "live2d"): s
   const parts = modelPath.replace(/\\/g, "/").split("/").filter(Boolean);
   const stem = (parts.pop() || fallback).replace(/\.model3\.json$/i, "");
   const folder = parts.pop() || "";
-  return (folder ? `${folder}_${stem}` : stem).replace(/[^a-zA-Z0-9_-]/g, "_");
+  return (folder ? `${folder}_${stem}` : stem).replace(/[^\p{L}\p{N}_-]/gu, "_");
 }
 
 export function normalizeExpressionStem(raw: string): string {
