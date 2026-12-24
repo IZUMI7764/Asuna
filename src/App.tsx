@@ -21,6 +21,8 @@ import { FocusTimerPill } from "./components/stage/FocusTimerPill";
 import { VibePopover, type StageModesState } from "./components/stage/VibePopover";
 import { BondPanel } from "./components/stage/BondPanel";
 import { KeyboardCheatsheet } from "./components/stage/KeyboardCheatsheet";
+import { CommandPalette, type CommandPaletteItem } from "./components/ui/CommandPalette";
+import { applyAppTheme, getAllThemes } from "./lib/appThemes";
 import { Live2DStudioDrawer } from "./components/stage/Live2DStudioDrawer";
 import { ambientAudioEngine, loadAmbientSoundSettings } from "./lib/ambientAudio";
 import { WhisperDownloadCard } from "./components/voice/WhisperDownloadCard";
@@ -157,6 +159,17 @@ function App() {
   selectedCharIdRef.current = selectedCharId;
   const [charSelectOpen, setCharSelectOpen] = useState(false);
   const [addCharacterOpen, setAddCharacterOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const [currentExpression, setCurrentExpression] = useState("neutral");
   const dragDepthRef = useRef(0);
   const [dragOverlayOpen, setDragOverlayOpen] = useState(false);
@@ -1529,6 +1542,27 @@ function App() {
       )}
 
       <KeyboardCheatsheet open={cheatsheetOpen} onClose={() => setCheatsheetOpen(false)} />
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => {
+          setPaletteOpen(false);
+          window.setTimeout(() => fullChatInputRef.current?.focus(), 20);
+        }}
+        items={[
+          { id: "action-mini", label: "Toggle Mini mode", group: "Quick", onRun: () => void toggleMini(selectedCharId || undefined) },
+          { id: "action-pet", label: "Toggle Pet mode", group: "Quick", onRun: () => void toggleFreeroam(selectedCharId || undefined) },
+          { id: "action-studio", label: "Open Live2D Studio", group: "Quick", onRun: () => setStudioOpen(true) },
+          { id: "action-bond", label: "Open Bond & Favorites", group: "Quick", onRun: () => setHistoryOpen(true) },
+          { id: "action-settings", label: "Open Settings", group: "Quick", onRun: () => setSettingsOpen(true) },
+          ...getAllThemes().map<CommandPaletteItem>((t) => ({
+            id: `theme-${t.id}`,
+            label: `Theme: ${t.name}`,
+            group: "Themes",
+            hint: t.ambient !== "none" ? t.ambient : t.category,
+            onRun: () => applyAppTheme(t),
+          })),
+        ]}
+      />
     </div>
   );
 }

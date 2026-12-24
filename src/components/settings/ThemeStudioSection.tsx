@@ -3,6 +3,7 @@ import {
   applyAppTheme,
   buildCustomTheme,
   BUILTIN_THEMES,
+  contrastRatio,
   deleteCustomTheme,
   getActiveThemeId,
   loadCustomThemes,
@@ -13,7 +14,10 @@ import {
   AMBIENT_SOUND_OPTIONS,
   ambientAudioEngine,
   loadAmbientSoundSettings,
+  loadUiChimesEnabled,
+  playUiChime,
   saveAmbientSoundSettings,
+  saveUiChimesEnabled,
   type AmbientSoundSettings,
 } from "../../lib/ambientAudio";
 import {
@@ -44,6 +48,8 @@ export function ThemeStudioSection() {
   const [sound, setSound] = useState<AmbientSoundSettings>(() => loadAmbientSoundSettings());
   const [circadianOn, setCircadianOn] = useState<boolean>(() => loadCircadianEnabled());
   const [moodRimOn, setMoodRimOn] = useState<boolean>(() => loadMoodRimEnabled());
+  const [chimesOn, setChimesOn] = useState<boolean>(() => loadUiChimesEnabled());
+  const draftContrast = contrastRatio(ink, surface);
   const [notice, setNotice] = useState<string | null>(null);
 
   const updateSound = (next: AmbientSoundSettings) => {
@@ -139,6 +145,32 @@ export function ThemeStudioSection() {
           <Field label="Theme name">
             <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="My custom vibe" />
           </Field>
+
+          {/* Live draft preview + WCAG contrast guard */}
+          <div
+            className="space-y-2 rounded-2xl border border-line/60 p-3"
+            style={{ backgroundColor: canvas }}
+          >
+            <div
+              className="max-w-[78%] rounded-xl px-3 py-1.5 text-xs shadow-sm"
+              style={{ backgroundColor: surface, color: ink }}
+            >
+              Previewing your custom vibe!
+            </div>
+            <div className="flex justify-end">
+              <span
+                className="rounded-xl px-3 py-1.5 text-xs font-medium text-white"
+                style={{ backgroundColor: accent }}
+              >
+                Looks cozy
+              </span>
+            </div>
+          </div>
+          {draftContrast < 4.5 && (
+            <Notice tone="warning">
+              Text contrast is low ({draftContrast.toFixed(1)}:1) — consider adjusting Text or Surface.
+            </Notice>
+          )}
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <label className="space-y-1 text-xs text-ink-2">
@@ -309,6 +341,32 @@ export function ThemeStudioSection() {
               <span
                 className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
                   moodRimOn ? "left-5" : "left-0.5"
+                }`}
+              />
+            </button>
+          </div>
+          <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
+            <div>
+              <p className="text-sm font-medium text-ink">Soft UI chimes</p>
+              <p className="text-xs text-ink-3">Gentle procedural sine tones on send, reply, and rituals.</p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={chimesOn}
+              onClick={() => {
+                const next = !chimesOn;
+                setChimesOn(next);
+                saveUiChimesEnabled(next);
+                if (next) playUiChime("ritual");
+              }}
+              className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                chimesOn ? "bg-accent-500" : "bg-well-2"
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                  chimesOn ? "left-5" : "left-0.5"
                 }`}
               />
             </button>

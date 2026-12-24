@@ -16,6 +16,52 @@ export const AMBIENT_SOUND_OPTIONS: Array<{ id: AmbientSoundId; label: string; i
   { id: "crickets", label: "Night", icon: "🦗" },
 ];
 
+export type UiChimeKind = "send" | "reply" | "ritual";
+
+const UI_CHIMES_KEY = "asuna.ui_chimes.v1";
+
+export function loadUiChimesEnabled(): boolean {
+  try {
+    return localStorage.getItem(UI_CHIMES_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function saveUiChimesEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(UI_CHIMES_KEY, String(enabled));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Tiny procedural Web Audio sine chimes (zero external MP3 assets, muted by default). */
+export function playUiChime(kind: UiChimeKind): void {
+  if (!loadUiChimesEnabled()) return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    const freq = kind === "send" ? 520 : kind === "reply" ? 660 : 784;
+    osc.frequency.setValueAtTime(freq, ctx.currentTime);
+    gain.gain.setValueAtTime(0.001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.05, ctx.currentTime + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.18);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.2);
+    window.setTimeout(() => void ctx.close().catch(() => {}), 260);
+  } catch {
+    /* ignore */
+  }
+}
+
 export function loadAmbientSoundSettings(): AmbientSoundSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);

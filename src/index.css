@@ -419,6 +419,10 @@ button:disabled {
   animation: asuna-touch-ring 560ms ease-out forwards;
 }
 
+:root {
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .animate-fade-in {
-  animation: asuna-subtitle-fade 240ms ease-out both;
+  animation: asuna-subtitle-fade 240ms var(--ease-spring) both;
 }

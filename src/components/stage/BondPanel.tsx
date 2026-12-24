@@ -129,8 +129,22 @@ export function BondPanel({
 
   if (loading) {
     return (
-      <div className="flex flex-1 items-center justify-center p-6 text-xs text-ink-3">
-        Loading our story…
+      <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+        <div className="h-8 rounded-full bg-well animate-pulse" />
+        <div className="flex gap-1.5">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-6 w-16 rounded-full bg-well animate-pulse" />
+          ))}
+        </div>
+        <div className="space-y-2 rounded-card bg-surface-2 p-3.5 shadow-soft">
+          <div className="h-3 w-24 rounded bg-well animate-pulse" />
+          <div className="h-10 rounded-lg bg-well animate-pulse" />
+          <div className="h-10 rounded-lg bg-well animate-pulse" />
+        </div>
+        <div className="space-y-2 rounded-card bg-surface-2 p-3.5 shadow-soft">
+          <div className="h-3 w-20 rounded bg-well animate-pulse" />
+          <div className="h-8 rounded-lg bg-well animate-pulse" />
+        </div>
       </div>
     );
   }

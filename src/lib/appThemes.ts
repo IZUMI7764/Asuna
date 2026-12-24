@@ -369,3 +369,27 @@ export function applySavedAppTheme(): void {
   const found = getAllThemes().find((t) => t.id === id) ?? BUILTIN_THEMES[0];
   applyAppTheme(found);
 }
+
+/** WCAG 2.1 relative-luminance contrast ratio between two hex colors (1..21). */
+export function contrastRatio(hexA: string, hexB: string): number {
+  const luminance = (hex: string): number => {
+    const clean = hex.trim().replace(/^#/, "");
+    const full =
+      clean.length === 3
+        ? clean
+            .split("")
+            .map((c) => c + c)
+            .join("")
+        : clean;
+    const n = parseInt(full, 16);
+    if (!Number.isFinite(n)) return 0.5;
+    const channels = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
+      const s = c / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  };
+  const l1 = luminance(hexA);
+  const l2 = luminance(hexB);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
