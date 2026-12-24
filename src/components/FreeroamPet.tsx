@@ -268,7 +268,14 @@ export function FreeroamPet({
       className="relative h-screen w-screen overflow-hidden select-none"
       style={{ background: "transparent" }}
     >
-      <div className="h-full w-full">
+      <div className="relative h-full w-full">
+        {isSleeping && (
+          <div className="pointer-events-none absolute right-6 top-6 z-20 flex flex-col items-end gap-0.5 text-xs font-semibold text-accent-600/80 animate-pulse">
+            <span className="text-sm">Z</span>
+            <span className="mr-2 text-xs">z</span>
+            <span className="mr-4 text-[10px]">z</span>
+          </div>
+        )}
         <div className={`h-full w-full ${isSleeping ? "freeroam-sleep" : ""}`}>
           {avatarComponent}
         </div>
@@ -388,6 +395,9 @@ export function FreeroamPet({
         </Button>
         <Button size="sm" variant="ghost" onClick={triggerInteract}>
           Icons
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => triggerAction(COMPANION_ACTIONS[isSleeping ? 0 : 1])}>
+          {isSleeping ? "Wake" : "Sleep"}
         </Button>
         <Button
           size="sm"

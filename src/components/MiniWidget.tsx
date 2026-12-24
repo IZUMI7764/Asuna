@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
-import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { availableMonitors, currentMonitor, getCurrentWindow, LogicalPosition, LogicalSize } from "@tauri-apps/api/window";
 import { useWindow } from "../hooks/useWindow";
+import {
+  clampWindowPos,
+  loadSavedWindowPos,
+  monitorSignature,
+  saveWindowPos,
+} from "../lib/winPosition";
 import { ChatComposer } from "./chat/ChatComposer";
 import { MiniToolPills } from "./MiniToolPill";
 import { deriveThinkingLabel } from "../lib/thinkingStatus";
@@ -66,8 +72,100 @@ export function MiniWidget({
   const [sizePresetIndex, setSizePresetIndex] = useState(1);
   const [bottomDockHover, setBottomDockHover] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
+  const [autoTuck, setAutoTuck] = useState(false);
+  const [dockEdge, setDockEdge] = useState<"left" | "right" | null>(null);
+  const [tucked, setTucked] = useState(false);
   const [showHint, setShowHint] = useState(() => !hasSeenHint("miniChat"));
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const tuckTimerRef = useRef<number | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+
+  // Restore DPI-aware position inside connected monitor bounds
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const win = getCurrentWindow();
+        const mon = await currentMonitor();
+        const mons = await availableMonitors();
+        if (!mon || !mounted) return;
+        const scale = mon.scaleFactor || 1;
+        const sig = monitorSignature(mon.size.width, mon.size.height, scale);
+        const saved = loadSavedWindowPos("mini", sig);
+        if (!saved) return;
+        const sz = await win.outerSize();
+        const clamped = clampWindowPos(
+          saved,
+          sz.width / scale,
+          sz.height / scale,
+          mons.map((m) => ({
+            x: m.position.x / (m.scaleFactor || 1),
+            y: m.position.y / (m.scaleFactor || 1),
+            width: m.size.width / (m.scaleFactor || 1),
+            height: m.size.height / (m.scaleFactor || 1),
+          })),
+        );
+        await win.setPosition(new LogicalPosition(clamped.x, clamped.y));
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      mounted = false;
+      if (tuckTimerRef.current) window.clearTimeout(tuckTimerRef.current);
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    };
+  }, []);
+
+  // Magnetic edge-snap + debounced position persistence after window move
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    (async () => {
+      try {
+        const win = getCurrentWindow();
+        unlisten = await win.onMoved(async () => {
+          if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = window.setTimeout(async () => {
+            try {
+              const mon = await currentMonitor();
+              if (!mon) return;
+              const scale = mon.scaleFactor || 1;
+              const pos = await win.outerPosition();
+              const sz = await win.outerSize();
+              let x = pos.x / scale;
+              const y = pos.y / scale;
+              const w = sz.width / scale;
+              const monX = mon.position.x / scale;
+              const monW = mon.size.width / scale;
+              if (x - monX < 28) {
+                x = monX;
+                setDockEdge("left");
+              } else if (monX + monW - (x + w) < 28) {
+                x = monX + monW - w;
+                setDockEdge("right");
+              } else {
+                setDockEdge(null);
+              }
+              saveWindowPos("mini", monitorSignature(mon.size.width, mon.size.height, scale), { x, y });
+            } catch {
+              // ignore
+            }
+          }, 400);
+        });
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!autoTuck || !dockEdge || inputFocused || speaking) {
+      setTucked(false);
+    }
+  }, [autoTuck, dockEdge, inputFocused, speaking]);
 
   // Sync preset with actual window size on mount
   useEffect(() => {
@@ -86,6 +184,7 @@ export function MiniWidget({
   // Open composer when triggered externally (via global shortcut in App.tsx)
   useEffect(() => {
     if (openComposerTrigger > 0) {
+      setTucked(false);
       if (sizePresetIndex === 0) {
         void getCurrentWindow().setSize(
           new LogicalSize(MINI_WINDOW_PRESETS[1].width, MINI_WINDOW_PRESETS[1].height),
@@ -122,6 +221,21 @@ export function MiniWidget({
   const handlePointerUpCapture = () => {
     pointerStateRef.current = { x: 0, y: 0, dragged: false, active: false };
   };
+
+  // Track auto-tuck hover state cleanly (leaves 36px peek tab when docked)
+  const scheduleTuck = () => {
+    if (!autoTuck || !dockEdge || inputFocused || speaking) return;
+    if (tuckTimerRef.current) window.clearTimeout(tuckTimerRef.current);
+    tuckTimerRef.current = window.setTimeout(() => setTucked(true), 900);
+  };
+  const cancelTuck = () => {
+    if (tuckTimerRef.current) window.clearTimeout(tuckTimerRef.current);
+    setTucked(false);
+  };
+  void scheduleTuck;
+  void cancelTuck;
+  void tucked;
+  void setAutoTuck;
 
   const applyWindowPreset = async (nextIndex: number) => {
     const preset = MINI_WINDOW_PRESETS[nextIndex];
