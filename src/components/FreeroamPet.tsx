@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { currentMonitor, getCurrentWindow, LogicalPosition } from "@tauri-apps/api/window";
-import { listDesktopItems, openDesktopItem, type DesktopItem } from "../api/tauri";
+import { getActiveWindowRect, listDesktopItems, openDesktopItem, type DesktopItem } from "../api/tauri";
 import {
   COMPANION_ACTIONS,
   getTouchReaction,
@@ -46,6 +46,8 @@ export function FreeroamPet({
   const [chatOpen, setChatOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [activeAction, setActiveAction] = useState<CompanionActionId>("idle");
+  const [perching, setPerching] = useState(false);
+  const [radialMenu, setRadialMenu] = useState<{ x: number; y: number } | null>(null);
   const [input, setInput] = useState("");
   const [desktopItems, setDesktopItems] = useState<DesktopItem[]>([]);
   const [spottedItem, setSpottedItem] = useState<DesktopItem | null>(null);
@@ -99,6 +101,54 @@ export function FreeroamPet({
   }, []);
 
   const isSleeping = activeAction === "sleep";
+
+  // 1s throttled perch onto active foreground window's top edge
+  useEffect(() => {
+    if (!perching || isSleeping) return;
+    let cancelled = false;
+    const perchTick = async () => {
+      if (cancelled || draggingRef.current) return;
+      try {
+        const rect = await getActiveWindowRect();
+        const mon = await currentMonitor();
+        if (!rect || !mon || cancelled) return;
+        const scale = mon.scaleFactor || 1;
+        const screenW = mon.size.width / scale;
+        const screenH = mon.size.height / scale;
+        const top = rect.top / scale;
+        const left = rect.left / scale;
+        const winW = rect.width / scale;
+        // Clamp away from top-right window close/min buttons
+        const targetX = Math.max(12, Math.min(screenW - 252, left + Math.min(Math.max(40, winW * 0.25), Math.max(40, winW - 320))));
+        const targetY = Math.max(12, Math.min(screenH - 330, top - 300));
+        posRef.current.x = targetX;
+        posRef.current.y = targetY;
+        await getCurrentWindow().setPosition(new LogicalPosition(Math.round(targetX), Math.round(targetY)));
+      } catch {
+        // ignore
+      }
+    };
+    void perchTick();
+    const id = window.setInterval(() => void perchTick(), 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [perching, isSleeping]);
+
+  useEffect(() => {
+    if (!radialMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setRadialMenu(null);
+    };
+    const onClick = () => setRadialMenu(null);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onClick);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onClick);
+    };
+  }, [radialMenu]);
 
   useEffect(() => {
     onMotionChange?.({
@@ -262,6 +312,13 @@ export function FreeroamPet({
     <div
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setRadialMenu({
+          x: Math.max(60, Math.min(window.innerWidth - 60, e.clientX)),
+          y: Math.max(60, Math.min(window.innerHeight - 60, e.clientY)),
+        });
+      }}
       onPointerDownCapture={handlePointerDown}
       onPointerMoveCapture={handlePointerMove}
       onPointerUpCapture={handlePointerUp}
@@ -371,6 +428,43 @@ export function FreeroamPet({
               setChatOpen(false);
             }}
           />
+        </div>
+      )}
+
+      {radialMenu && (
+        <div
+          data-pet-ui="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="fixed z-50"
+          style={{ left: radialMenu.x, top: radialMenu.y }}
+        >
+          {[
+            { label: "Chat", angle: -90, onClick: () => { setChatOpen(true); setActionsOpen(false); } },
+            { label: "Headpat", angle: -30, onClick: () => { onExpressionChange?.("happy"); showBubble("Ehehe~ thanks for the headpat!", 3000); } },
+            { label: isSleeping ? "Wake" : "Sleep", angle: 30, onClick: () => triggerAction(COMPANION_ACTIONS[isSleeping ? 0 : 1]) },
+            { label: perching ? "Unperch" : "Perch", angle: 90, onClick: () => setPerching((p) => !p) },
+            { label: roaming ? "Pause" : "Walk", angle: 150, onClick: () => setRoaming((r) => !r) },
+            { label: "Stage", angle: 210, onClick: () => void expand() },
+          ].map((item) => {
+            const rad = (item.angle * Math.PI) / 180;
+            const r = 54;
+            return (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => {
+                  item.onClick();
+                  setRadialMenu(null);
+                }}
+                style={{
+                  transform: `translate(-50%, -50%) translate(${Math.round(Math.cos(rad) * r)}px, ${Math.round(Math.sin(rad) * r)}px)`,
+                }}
+                className="absolute rounded-full border border-line bg-surface-2/95 px-2.5 py-1 text-[10px] font-semibold text-ink shadow-float backdrop-blur-md transition hover:bg-accent-100 hover:text-accent-700"
+              >
+                {item.label}
+              </button>
+            );
+          })}
         </div>
       )}
 

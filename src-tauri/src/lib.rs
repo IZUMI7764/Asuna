@@ -427,6 +427,7 @@ pub fn run() {
             commands::live2d_studio::live2d_delete_custom_asset,
             commands::live2d_studio::live2d_set_active_model,
             acp::proactive::set_watch_along,
+            acp::native_daemon::get_active_window_rect,
             get_data_dir,
             broadcast_event,
             resolve_asset_path,

@@ -492,6 +492,12 @@ export async function soulEnsureDaemon() {
   return invoke<boolean>("soul_ensure_daemon");
 }
 
+export async function getActiveWindowRect() {
+  return invoke<{ left: number; top: number; width: number; height: number } | null>(
+    "get_active_window_rect",
+  );
+}
+
 // Phase 13 Heart & Presence Engine
 export async function heartGetStatus() {
   return invoke<Record<string, unknown>>("heart_get_status");

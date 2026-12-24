@@ -232,10 +232,6 @@ export function MiniWidget({
     if (tuckTimerRef.current) window.clearTimeout(tuckTimerRef.current);
     setTucked(false);
   };
-  void scheduleTuck;
-  void cancelTuck;
-  void tucked;
-  void setAutoTuck;
 
   const applyWindowPreset = async (nextIndex: number) => {
     const preset = MINI_WINDOW_PRESETS[nextIndex];
@@ -284,6 +280,8 @@ export function MiniWidget({
 
   return (
     <div
+      onMouseEnter={cancelTuck}
+      onMouseLeave={scheduleTuck}
       onPointerDownCapture={handlePointerDownCapture}
       onPointerMoveCapture={handlePointerMoveCapture}
       onPointerUpCapture={handlePointerUpCapture}
@@ -300,7 +298,52 @@ export function MiniWidget({
       }}
     >
       {/* Avatar canvas */}
-      {avatarComponent}
+      <div
+        className="h-full w-full transition-transform duration-200 ease-out"
+        style={{
+          transform:
+            tucked && dockEdge
+              ? dockEdge === "left"
+                ? "translateX(calc(-100% + 36px))"
+                : "translateX(calc(100% - 36px))"
+              : "translateX(0px)",
+        }}
+      >
+        {avatarComponent}
+      </div>
+
+      {/* Auto-tuck peek tab when docked off-edge */}
+      {tucked && dockEdge && (
+        <button
+          type="button"
+          data-mini-interactive="true"
+          onMouseEnter={cancelTuck}
+          onClick={cancelTuck}
+          aria-label="Expand mini widget"
+          className={`absolute top-1/2 z-40 flex h-20 w-9 -translate-y-1/2 items-center justify-center rounded-2xl border border-line bg-surface-2/85 text-xs font-semibold text-ink-2 shadow-float backdrop-blur-md transition hover:bg-surface-2 ${
+            dockEdge === "left" ? "left-0 rounded-l-none" : "right-0 rounded-r-none"
+          }`}
+        >
+          {dockEdge === "left" ? "›" : "‹"}
+        </button>
+      )}
+
+      {/* Subtle Auto-tuck toggle pin when docked to screen edge */}
+      {dockEdge && !tucked && (
+        <button
+          type="button"
+          data-mini-interactive="true"
+          onClick={() => setAutoTuck((v) => !v)}
+          title={autoTuck ? "Auto-tuck ON (click to keep pinned)" : "Enable auto-tuck on unhover"}
+          className={`absolute left-3 top-3 z-20 rounded-full border border-line/70 px-2 py-0.5 text-[10px] font-medium shadow-soft backdrop-blur transition ${
+            autoTuck
+              ? "bg-accent-100 text-accent-700"
+              : "bg-surface-2/80 text-ink-3 hover:text-ink"
+          }`}
+        >
+          {autoTuck ? "Tuck: on" : "Tuck"}
+        </button>
+      )}
 
       {/* Status pill: top right, subtle */}
       {(listening || showThinkingStatus || (speaking && !caption)) && (

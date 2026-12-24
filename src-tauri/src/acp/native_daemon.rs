@@ -2963,6 +2963,47 @@ async fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
     }
 }
 
+/// Lightweight foreground window bounds for FreeroamPet window-ledge perching (<0.1ms).
+#[tauri::command]
+pub fn get_active_window_rect() -> Option<Value> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct Rect {
+            left: i32,
+            top: i32,
+            right: i32,
+            bottom: i32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetForegroundWindow() -> isize;
+            fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
+            fn IsIconic(hwnd: isize) -> i32;
+        }
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg == 0 || IsIconic(fg) != 0 {
+                return None;
+            }
+            let mut r = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+            if GetWindowRect(fg, &mut r) == 0 {
+                return None;
+            }
+            let w = r.right - r.left;
+            let h = r.bottom - r.top;
+            if w < 120 || h < 80 {
+                return None;
+            }
+            Some(json!({ "left": r.left, "top": r.top, "width": w, "height": h }))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// 2.2b Start the native async Rust daemon on `127.0.0.1:47891`.
 /// Uses an AtomicBool guard so if binding fails or the daemon exits later, it can self-heal.
 pub fn ensure_native_daemon_started(companion_home: &Path, script_path: &Path) {
