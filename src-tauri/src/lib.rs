@@ -432,6 +432,8 @@ pub fn run() {
             commands::live2d_models::delete_live2d_model,
             commands::live2d_models::pick_live2d_model_source,
             commands::live2d_models::open_live2d_models_folder,
+            commands::live2d_bundle::inspect_live2d_model_bundle,
+            commands::live2d_models::auto_map_live2d_model,
             acp::proactive::set_watch_along,
             acp::native_daemon::get_active_window_rect,
             get_data_dir,

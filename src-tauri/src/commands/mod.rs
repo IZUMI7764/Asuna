@@ -3,6 +3,7 @@ pub mod characters;
 pub mod chat;
 pub mod config;
 pub mod expressions;
+pub mod live2d_bundle;
 pub mod live2d_models;
 pub mod live2d_studio;
 pub mod memory;

@@ -153,7 +153,7 @@ fn studio_id_for_entry(entry_path: &Path, fallback: &str) -> String {
     }
 }
 
-fn find_model3_json(dir: &Path, max_depth: usize) -> Option<PathBuf> {
+pub(crate) fn find_model3_json(dir: &Path, max_depth: usize) -> Option<PathBuf> {
     if !dir.is_dir() {
         return None;
     }
@@ -1112,6 +1112,19 @@ pub async fn pick_live2d_model_source(mode: Option<String>) -> Result<Option<Str
         .await
         .map_err(|e| e.to_string())?
     }
+}
+
+#[tauri::command]
+pub fn auto_map_live2d_model(
+    state: State<Arc<AppState>>,
+    model_id: String,
+) -> Result<HashMap<String, String>, String> {
+    require_id(&model_id)?;
+    let model_dir = state.data_dir.join("models").join("live2d").join(&model_id);
+    if !model_dir.is_dir() {
+        return Err(format!("Model folder not found: {model_id}"));
+    }
+    Ok(auto_generate_expression_mapping(&state.data_dir, &model_id, &model_dir).unwrap_or_default())
 }
 
 #[tauri::command]
