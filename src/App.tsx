@@ -90,6 +90,7 @@ type AvatarStageProps = {
   modelPath: string | null;
   canvasProps: {
     modelPath: string | null;
+    studioSourcePath?: string | null;
     expression: string;
     speaking: boolean;
     userTyping: boolean;
@@ -105,6 +106,7 @@ type AvatarStageProps = {
     onFramingChange: (framing: "full" | "half") => void;
     onControllerReady?: (ctrl: Live2DController | null) => void;
     onCatalogReady?: (catalog: Live2DCatalog | null) => void;
+    onLoadError?: (message: string) => void;
     getAudioLevels: () => { volume: number; mouthOpen: number; mouthForm: number };
   };
   animations?: import("./types").AnimationInfo[];
@@ -879,6 +881,7 @@ function App() {
   const canvasProps = useMemo(
     () => ({
       modelPath,
+      studioSourcePath: selectedModel?.path ?? null,
       expression: currentExpression,
       speaking,
       userTyping,
@@ -898,7 +901,7 @@ function App() {
       onLoadError: handleLive2DLoadError,
       getAudioLevels,
     }),
-    [modelPath, currentExpression, speaking, userTyping, listening, isStreaming, isFreeroamMode, petMotion, isMiniMode, background, zoom, framing, viewResetTick, getAudioLevels, handleFramingChange, handleLive2DCatalogReady, handleLive2DLoadError]
+    [modelPath, selectedModel?.path, currentExpression, speaking, userTyping, listening, isStreaming, isFreeroamMode, petMotion, isMiniMode, background, zoom, framing, viewResetTick, getAudioLevels, handleFramingChange, handleLive2DCatalogReady, handleLive2DLoadError]
   );
 
   const avatarCanvas = (

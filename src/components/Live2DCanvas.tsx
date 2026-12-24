@@ -19,6 +19,7 @@ import { Notice } from "./ui";
 
 interface Props {
   modelPath: string | null;
+  studioSourcePath?: string | null;
   modelMapping: ModelMapping | null;
   expression: string;
   speaking: boolean;
@@ -43,6 +44,7 @@ interface Props {
 
 export const Live2DCanvas = memo(function Live2DCanvas({
   modelPath,
+  studioSourcePath,
   modelMapping,
   expression,
   speaking,
@@ -98,6 +100,8 @@ export const Live2DCanvas = memo(function Live2DCanvas({
   const prevExpression = useRef<string>("");
   const expressionRef = useRef(expression);
   expressionRef.current = expression;
+  const studioSourcePathRef = useRef(studioSourcePath);
+  studioSourcePathRef.current = studioSourcePath;
   const [modelLoading, setModelLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [bursts, setBursts] = useState<TouchBurst[]>([]);
@@ -123,7 +127,8 @@ export const Live2DCanvas = memo(function Live2DCanvas({
       .then((catalog) => {
         if (cancelled) return;
         if (catalog) {
-          const studioId = computeLive2DStudioId(modelPath, catalog.modelName || "live2d");
+          const idSource = studioSourcePathRef.current || modelPath;
+          const studioId = computeLive2DStudioId(idSource, catalog.modelName || "live2d");
           catalog.modelId = studioId;
           onCatalogReady?.(catalog);
           void live2dSetActiveModel(studioId).catch(() => {});

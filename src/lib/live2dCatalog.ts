@@ -159,7 +159,8 @@ function fnv1aHex(input: string): string {
 }
 
 export function computeLive2DStudioId(modelPath: string, fallback = "live2d"): string {
-  const parts = modelPath.replace(/\\/g, "/").split("/").filter(Boolean);
+  const source = modelPath.startsWith("blob:") ? fallback : modelPath;
+  const parts = source.replace(/\\/g, "/").split("/").filter(Boolean);
   const stem = (parts.pop() || fallback).replace(/\.model3\.json$/i, "");
   const folder = parts.pop() || "";
   const raw = folder ? `${folder}_${stem}` : stem;

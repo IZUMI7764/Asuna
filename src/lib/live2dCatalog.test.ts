@@ -100,5 +100,6 @@ describe("live2dCatalog", () => {
     expect(cn).toMatch(/_[0-9a-f]{8}$/);
     expect(jp).toMatch(/_[0-9a-f]{8}$/);
     expect(cn).toBe(computeLive2DStudioId("models/live2d/雪熊企划_八千代辉夜姬/kaguya.model3.json"));
+    expect(computeLive2DStudioId("blob:http://tauri.localhost/1234-5678", "haru")).toBe("haru");
   });
 });

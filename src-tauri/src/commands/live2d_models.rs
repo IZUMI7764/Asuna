@@ -70,11 +70,18 @@ pub(crate) fn sanitize_model_folder_name(raw: &str) -> Result<String, String> {
     if trimmed.contains("..") || trimmed.contains('/') || trimmed.contains('\\') {
         return Err("Model name contains invalid path characters.".into());
     }
-    let cleaned: String = trimmed
-        .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
-        .collect();
-    let cleaned = cleaned.trim().trim_end_matches('.').to_string();
+    let mut cleaned = String::with_capacity(trimmed.len());
+    let mut prev_underscore = false;
+    for c in trimmed.chars() {
+        if c.is_alphanumeric() || c == '-' || c == '.' {
+            cleaned.push(c);
+            prev_underscore = false;
+        } else if !prev_underscore {
+            cleaned.push('_');
+            prev_underscore = true;
+        }
+    }
+    let cleaned = cleaned.trim_matches(|c| c == '_' || c == '.').to_string();
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
         return Err("Model name contained no valid characters.".into());
     }
@@ -905,10 +912,14 @@ mod tests {
             sanitize_model_folder_name("雪熊企划_八千代辉夜姬").unwrap(),
             "雪熊企划_八千代辉夜姬"
         );
+        assert_eq!(sanitize_model_folder_name("My Cool Model").unwrap(), "My_Cool_Model");
+        assert!(meuxe_core::ids::validate_id("My_Cool_Model").is_ok());
+        assert_eq!(sanitize_model_folder_name("Model (v2) [CN]").unwrap(), "Model_v2_CN");
+        assert!(meuxe_core::ids::validate_id("Model_v2_CN").is_ok());
         assert!(sanitize_model_folder_name("CON").is_err());
         assert!(sanitize_model_folder_name("../evil").is_err());
         assert!(sanitize_model_folder_name("").is_err());
-        assert_eq!(sanitize_model_folder_name("my:cool*model").unwrap(), "mycoolmodel");
+        assert_eq!(sanitize_model_folder_name("my:cool*model").unwrap(), "my_cool_model");
     }
 
     #[test]
