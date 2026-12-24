@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { resolveMoodPalette } from "../../lib/moodTheme";
+import { VoiceWaveform } from "../ui/VoiceWaveform";
 
 interface SubtitleBarProps {
   caption: string;
@@ -7,6 +8,7 @@ interface SubtitleBarProps {
   expression: string;
   speaking: boolean;
   onReplay?: (text: string, expression?: string) => void;
+  getAudioLevels?: () => { volume: number; mouthOpen: number; mouthForm: number };
   compact?: boolean;
 }
 
@@ -26,6 +28,7 @@ export function SubtitleBar({
   expression,
   speaking,
   onReplay,
+  getAudioLevels,
   compact = false,
 }: SubtitleBarProps) {
   const [visible, setVisible] = useState(false);
@@ -76,6 +79,14 @@ export function SubtitleBar({
         className="h-2 w-2 shrink-0 rounded-full transition-colors duration-500"
         style={{ backgroundColor: palette.accent500 }}
       />
+      {speaking && (
+        <VoiceWaveform
+          active={speaking}
+          getAudioLevels={getAudioLevels}
+          color={palette.accent500}
+          className="shrink-0"
+        />
+      )}
       <div className="min-w-0 flex-1">
         {speaker && (
           <span className="mr-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">

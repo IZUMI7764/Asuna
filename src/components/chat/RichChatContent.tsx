@@ -1,7 +1,8 @@
 import { memo, useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { mediaGenerateImage, mediaProxyUrl } from "../../api/tauri";
+import { mediaGenerateImage, mediaProxyUrl, openDesktopItem } from "../../api/tauri";
+import { openExternalUrl } from "../../lib/openExternal";
 
 const STICKER_MAP: Record<string, { emoji: string; label: string; bg: string }> = {
   happy: { emoji: "😊", label: "Happy", bg: "bg-accent-100 text-accent-700" },
@@ -23,11 +24,11 @@ const STICKER_MAP: Record<string, { emoji: string; label: string; bg: string }> 
 const generatedImageCache = new Map<string, string>();
 const proxiedImageCache = new Map<string, string>();
 
-const TOKEN_RE = /\[(gen_image|image|video|gif|sticker):\s*([^\]]+)\]/gi;
+const TOKEN_RE = /\[(gen_image|image|video|gif|sticker|play_song):\s*([^\]]+)\]|(file:\/\/\/[^\s)>\]]+\.(?:txt|md))/gi;
 
 type Segment =
   | { type: "md"; content: string }
-  | { type: "image" | "video" | "gif" | "sticker" | "gen_image"; value: string };
+  | { type: "image" | "video" | "gif" | "sticker" | "gen_image" | "play_song" | "file"; value: string };
 
 function splitRichSegments(raw: string): Segment[] {
   const out: Segment[] = [];
@@ -38,10 +39,14 @@ function splitRichSegments(raw: string): Segment[] {
     if (match.index > lastIndex) {
       out.push({ type: "md", content: raw.slice(lastIndex, match.index) });
     }
-    const kind = match[1].toLowerCase() as Segment["type"];
-    const val = match[2].trim();
-    if (kind !== "md" && val) {
-      out.push({ type: kind, value: val });
+    if (match[3]) {
+      out.push({ type: "file", value: match[3].trim() });
+    } else {
+      const kind = match[1].toLowerCase() as Segment["type"];
+      const val = match[2].trim();
+      if (kind !== "md" && val) {
+        out.push({ type: kind, value: val });
+      }
     }
     lastIndex = match.index + match[0].length;
   }
@@ -175,6 +180,59 @@ function GeneratedImageCard({ prompt }: { prompt: string }) {
   return <ZoomableImage src={src} alt={prompt} />;
 }
 
+function SongCard({ query }: { query: string }) {
+  const parts = query.split(/\s+[-–—]\s+/);
+  const title = parts[0]?.trim() || query;
+  const artist = parts[1]?.trim() || "Play on YouTube";
+  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+  return (
+    <div className="my-2 flex items-center gap-3 rounded-2xl border border-line bg-surface-2 px-3 py-2.5 shadow-soft">
+      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-100 text-base text-accent-700">
+        ♪
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-xs font-semibold text-ink">{title}</p>
+        <p className="truncate text-[11px] text-ink-3">{artist}</p>
+      </div>
+      <button
+        type="button"
+        onClick={() => void openExternalUrl(url)}
+        className="shrink-0 rounded-full bg-well px-2.5 py-1 text-[11px] font-medium text-ink transition hover:bg-accent-100 hover:text-accent-700"
+      >
+        Open
+      </button>
+    </div>
+  );
+}
+
+function LocalFileCard({ fileUrl }: { fileUrl: string }) {
+  let cleanPath = fileUrl.replace(/^file:\/\/\//i, "");
+  try {
+    cleanPath = decodeURIComponent(cleanPath);
+  } catch {
+    // keep raw path
+  }
+  if (!/\.(txt|md)$/i.test(cleanPath)) return null;
+  const basename = cleanPath.split(/[\\/]/).pop() || cleanPath;
+  return (
+    <div className="my-2 flex items-center gap-2.5 rounded-2xl border border-line bg-surface-2 px-3 py-2 shadow-soft">
+      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-well text-xs font-semibold text-ink-2">
+        {cleanPath.toLowerCase().endsWith(".md") ? "MD" : "TXT"}
+      </span>
+      <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink" title={cleanPath}>
+        {basename}
+      </span>
+      <button
+        type="button"
+        onClick={() => void openDesktopItem(cleanPath)}
+        className="shrink-0 rounded-full bg-well px-2.5 py-1 text-[11px] font-medium text-ink transition hover:bg-accent-100 hover:text-accent-700"
+      >
+        Open
+      </button>
+    </div>
+  );
+}
+
 function StickerCard({ name }: { name: string }) {
   const key = name.trim().toLowerCase();
   const s = STICKER_MAP[key] ?? {
@@ -227,6 +285,12 @@ export const RichChatContent = memo(function RichChatContent({
         }
         if (seg.type === "sticker") {
           return <StickerCard key={i} name={seg.value} />;
+        }
+        if (seg.type === "play_song") {
+          return <SongCard key={i} query={seg.value} />;
+        }
+        if (seg.type === "file") {
+          return <LocalFileCard key={i} fileUrl={seg.value} />;
         }
         if (seg.type === "video") {
           return (

@@ -12,6 +12,15 @@ import { RichChatContent } from "./chat/RichChatContent";
 import { relativeTime } from "../lib/relativeTime";
 import { deriveThinkingLabel } from "../lib/thinkingStatus";
 import {
+  QUICK_REACTIONS,
+  loadPinnedMessages,
+  loadReactionsMap,
+  parseReplyMessage,
+  toggleMessageReaction,
+  togglePinnedMessage,
+  type ReplyTarget,
+} from "../lib/chatExtras";
+import {
   AsciiAccent,
   Button,
   Dots,
@@ -24,6 +33,7 @@ interface Props {
   loading: boolean;
   streamingText: string;
   characterName: string;
+  characterId?: string;
   onSend: (text: string) => void;
   onTypingChange: (isTyping: boolean) => void;
   listening: boolean;
@@ -31,6 +41,7 @@ interface Props {
   onToolConfirm?: (permissionId: string, approved: boolean) => void;
   onCancel?: () => void;
   onReplayVoice?: (text: string, expression?: string) => void;
+  onSlashAction?: (id: import("./chat/SlashCommandMenu").SlashCommandDef["id"], arg?: string) => void;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
   /** Timeline only: for sidebar layout with external input bar */
   hideInput?: boolean;
@@ -148,47 +159,69 @@ const MarkdownContent = memo(({ content }: { content: string }) => (
 // works properly. Previously, passing a newly created `msg` object on every render
 // defeated memoization, causing O(N) re-renders of the chat history on every token.
 const MessageBubble = memo(function MessageBubble({
+  id,
   role,
   text,
   expression,
   timestamp,
   characterName,
+  sameSenderPrev,
+  sameSenderNext,
+  reactions,
+  pinned,
   onCopy,
+  onReply,
+  onPin,
+  onToggleReaction,
   onRegenerate,
   onReplayVoice,
 }: {
+  id: string;
   role: "user" | "assistant";
   text: string;
   expression?: string;
   timestamp?: string;
   characterName: string;
   dark?: boolean;
+  sameSenderPrev?: boolean;
+  sameSenderNext?: boolean;
+  reactions?: string[];
+  pinned?: boolean;
   onCopy?: (text: string) => void;
+  onReply?: (target: ReplyTarget) => void;
+  onPin?: (id: string, speaker: string, text: string, timestamp?: string) => void;
+  onToggleReaction?: (id: string, emoji: string) => void;
   onRegenerate?: () => void;
   onReplayVoice?: (text: string, expression?: string) => void;
 }) {
   const isUser = role === "user";
   const [copied, setCopied] = useState(false);
+  const { quote, body } = parseReplyMessage(text);
+  const speaker = isUser ? "You" : characterName;
 
   const handleCopy = () => {
-    void navigator.clipboard?.writeText(text);
-    onCopy?.(text);
+    void navigator.clipboard?.writeText(body);
+    onCopy?.(body);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1500);
   };
 
+  const cornerCls = isUser
+    ? `${sameSenderPrev ? "rounded-tr-md" : "rounded-tr-[10px]"} ${sameSenderNext ? "rounded-br-md" : ""}`
+    : `${sameSenderPrev ? "rounded-tl-md" : "rounded-tl-[10px]"} ${sameSenderNext ? "rounded-bl-md" : ""}`;
+
   return (
     <div
-      className={`group flex flex-col ${isUser ? "items-end" : "items-start"} animate-in fade-in slide-in-from-bottom-1 duration-200`}
+      className={`group flex flex-col ${isUser ? "items-end" : "items-start"} ${sameSenderPrev ? "!mt-1" : ""} animate-in fade-in slide-in-from-bottom-1 duration-200`}
     >
       <div
-        className={`max-w-[88%] rounded-card px-4 py-3 ${
+        className={`relative max-w-[88%] rounded-card px-4 py-3 ${cornerCls} ${
           isUser
-            ? "rounded-tr-[10px] bg-peach-100 text-ink"
-            : "rounded-tl-[10px] bg-surface-2 shadow-soft text-ink"
+            ? "bg-peach-100 text-ink"
+            : "bg-surface-2 shadow-soft text-ink"
         }`}
       >
-        {!isUser && (
+        {!isUser && !sameSenderPrev && (
           <div className="mb-1.5 flex items-center gap-2">
             <span className="text-[12px] font-semibold text-ink-3">
               {characterName}
@@ -198,20 +231,78 @@ const MessageBubble = memo(function MessageBubble({
             )}
           </div>
         )}
+        {quote && (
+          <div className="mb-1.5 border-l-2 border-accent-300 bg-well/60 px-2.5 py-1 text-[11px] italic text-ink-2 rounded-r-md">
+            {quote}
+          </div>
+        )}
         <div className="text-[14px] leading-relaxed break-words">
           {isUser ? (
-            <p>{text}</p>
+            <p>{body}</p>
           ) : (
-            <MarkdownContent content={text} />
+            <MarkdownContent content={body} />
           )}
         </div>
+        {onToggleReaction && (
+          <div
+            className={`pointer-events-none absolute -top-3 z-10 flex items-center gap-0.5 rounded-full bg-surface-2 px-1 py-0.5 opacity-0 shadow-pop transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 ${
+              isUser ? "right-2" : "left-2"
+            }`}
+          >
+            {QUICK_REACTIONS.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                onClick={() => onToggleReaction(id, emoji)}
+                className="rounded-full px-1 text-xs leading-5 transition-transform hover:scale-125"
+                aria-label={`React ${emoji}`}
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
+      {reactions && reactions.length > 0 && (
+        <div className={`mt-1 flex flex-wrap gap-1 px-1 ${isUser ? "justify-end" : "justify-start"}`}>
+          {reactions.map((emoji) => (
+            <button
+              key={emoji}
+              type="button"
+              onClick={() => onToggleReaction?.(id, emoji)}
+              className="rounded-full bg-accent-50 px-1.5 py-0.5 text-[11px] leading-none shadow-soft transition hover:bg-accent-100"
+            >
+              {emoji}
+            </button>
+          ))}
+        </div>
+      )}
       <div
         className={`mt-1 flex items-center gap-2 px-1 text-[11px] text-ink-3 opacity-0 transition-opacity group-hover:opacity-100 ${
           isUser ? "justify-end" : "justify-start"
         }`}
       >
         {timestamp && <span>{relativeTime(timestamp)}</span>}
+        {onReply && (
+          <button
+            type="button"
+            onClick={() => onReply({ id, speaker, preview: body.slice(0, 90) })}
+            title="Reply"
+            className="rounded px-1 py-0.5 transition-colors hover:bg-well hover:text-ink"
+          >
+            Reply
+          </button>
+        )}
+        {onPin && (
+          <button
+            type="button"
+            onClick={() => onPin(id, speaker, body, timestamp)}
+            title={pinned ? "Unpin" : "Pin favorite"}
+            className={`rounded px-1 py-0.5 transition-colors hover:bg-well hover:text-ink ${pinned ? "text-accent-600 font-medium" : ""}`}
+          >
+            {pinned ? "Pinned" : "Pin"}
+          </button>
+        )}
         <button
           type="button"
           onClick={handleCopy}
@@ -223,7 +314,7 @@ const MessageBubble = memo(function MessageBubble({
         {!isUser && onReplayVoice && (
           <button
             type="button"
-            onClick={() => onReplayVoice(text, expression)}
+            onClick={() => onReplayVoice(body, expression)}
             title="Replay voice"
             className="rounded px-1 py-0.5 transition-colors hover:bg-well hover:text-ink"
           >
@@ -256,6 +347,9 @@ const ChatInput = memo(function ChatInput({
   onMicToggle,
   inputRef,
   floating = false,
+  replyTarget,
+  onClearReply,
+  onSlashAction,
 }: {
   isProcessing: boolean;
   isStreaming?: boolean;
@@ -266,6 +360,9 @@ const ChatInput = memo(function ChatInput({
   onMicToggle: () => void;
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
   floating?: boolean;
+  replyTarget?: ReplyTarget | null;
+  onClearReply?: () => void;
+  onSlashAction?: (id: import("./chat/SlashCommandMenu").SlashCommandDef["id"], arg?: string) => void;
 }) {
   const [input, setInput] = useState("");
 
@@ -280,6 +377,9 @@ const ChatInput = memo(function ChatInput({
         disabled={isProcessing}
         onTypingChange={onTypingChange}
         inputRef={inputRef}
+        replyTarget={replyTarget}
+        onClearReply={onClearReply}
+        onSlashAction={onSlashAction}
         voice={{ isRecording: listening, onToggle: onMicToggle }}
         placeholder="Say something..."
         className={floating ? "shadow-float" : `shadow-soft ${floating ? "" : "mx-4"}`}
@@ -306,6 +406,7 @@ export function ChatPanel({
   loading,
   streamingText,
   characterName,
+  characterId = "default",
   onSend,
   onTypingChange,
   listening,
@@ -313,6 +414,7 @@ export function ChatPanel({
   onToolConfirm,
   onCancel,
   onReplayVoice,
+  onSlashAction,
   inputRef: externalInputRef,
   hideInput = false,
   appearance = "light",
@@ -327,20 +429,56 @@ export function ChatPanel({
   const [windowSize, setWindowSize] = useState(CHAT_TIMELINE_WINDOW);
   const [searchQuery, setSearchQuery] = useState("");
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+  const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
+  const [reactionsMap, setReactionsMap] = useState<Record<string, string[]>>(() => loadReactionsMap());
+  const [pinnedIds, setPinnedIds] = useState<Set<string>>(
+    () => new Set(loadPinnedMessages(characterId).map((p) => p.id)),
+  );
+  const prevLenRef = useRef(timeline.length);
+
+  useEffect(() => {
+    const syncPins = () => setPinnedIds(new Set(loadPinnedMessages(characterId).map((p) => p.id)));
+    syncPins();
+    window.addEventListener("asuna:pinned-change", syncPins);
+    return () => window.removeEventListener("asuna:pinned-change", syncPins);
+  }, [characterId]);
+
+  const handleToggleReaction = useCallback((id: string, emoji: string) => {
+    setReactionsMap(toggleMessageReaction(id, emoji));
+  }, []);
+
+  const handlePin = useCallback(
+    (id: string, speaker: string, text: string, timestamp?: string) => {
+      const next = togglePinnedMessage(characterId, { id, speaker, text, timestamp });
+      setPinnedIds(new Set(next.map((p) => p.id)));
+    },
+    [characterId],
+  );
 
   const isNearBottom = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return true;
-    return el.scrollHeight - el.scrollTop - el.clientHeight < 150;
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 120;
   }, []);
 
   const handleScroll = useCallback(() => {
-    setShowJumpToLatest(!isNearBottom());
+    const near = isNearBottom();
+    setShowJumpToLatest(!near);
+    if (near) setHasUnreadBelow(false);
   }, [isNearBottom]);
+
+  useEffect(() => {
+    if (timeline.length > prevLenRef.current && !isNearBottom()) {
+      setHasUnreadBelow(true);
+    }
+    prevLenRef.current = timeline.length;
+  }, [timeline.length, isNearBottom]);
 
   const jumpToLatest = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     setShowJumpToLatest(false);
+    setHasUnreadBelow(false);
   }, []);
 
   useEffect(() => {
@@ -425,6 +563,19 @@ export function ChatPanel({
       const bubble = timelineItemToBubble(item);
       if (!bubble) return null;
 
+      const isCloseInTime = (a?: string, b?: string) => {
+        if (!a || !b) return true;
+        const da = Date.parse(a);
+        const db = Date.parse(b);
+        return Number.isFinite(da) && Number.isFinite(db) && Math.abs(db - da) < 5 * 60 * 1000;
+      };
+      const prevItem = idx > 0 ? visibleTimeline[idx - 1] : null;
+      const nextItem = idx + 1 < visibleTimeline.length ? visibleTimeline[idx + 1] : null;
+      const sameSenderPrev =
+        !!prevItem && prevItem.kind === item.kind && isCloseInTime(prevItem.timestamp, item.timestamp);
+      const sameSenderNext =
+        !!nextItem && nextItem.kind === item.kind && isCloseInTime(item.timestamp, nextItem.timestamp);
+
       let prevUserText: string | undefined;
       if (bubble.role === "assistant") {
         for (let i = idx - 1; i >= 0; i--) {
@@ -439,18 +590,41 @@ export function ChatPanel({
       return (
         <MessageBubble
           key={item.id}
+          id={item.id}
           role={bubble.role}
           text={bubble.text}
           expression={bubble.expression}
           timestamp={bubble.timestamp}
           characterName={characterName}
           dark={dark}
+          sameSenderPrev={sameSenderPrev}
+          sameSenderNext={sameSenderNext}
+          reactions={reactionsMap[item.id]}
+          pinned={pinnedIds.has(item.id)}
+          onReply={(target) => {
+            setReplyTarget(target);
+            inputRef.current?.focus();
+          }}
+          onPin={handlePin}
+          onToggleReaction={handleToggleReaction}
           onReplayVoice={onReplayVoice}
           onRegenerate={prevUserText ? () => onSend(prevUserText!) : undefined}
         />
       );
     });
-  }, [visibleTimeline, onToolConfirm, characterName, dark, onReplayVoice, onSend]);
+  }, [
+    visibleTimeline,
+    onToolConfirm,
+    characterName,
+    dark,
+    reactionsMap,
+    pinnedIds,
+    handlePin,
+    handleToggleReaction,
+    inputRef,
+    onReplayVoice,
+    onSend,
+  ]);
 
   return (
     <div className="flex-1 flex flex-col bg-transparent relative h-full">
@@ -531,9 +705,10 @@ export function ChatPanel({
           <button
             type="button"
             onClick={jumpToLatest}
-            className="pointer-events-auto rounded-full bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink shadow-float transition hover:bg-accent-100 hover:text-accent-700"
+            className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-3 py-1.5 text-xs font-medium text-ink shadow-float transition hover:bg-accent-100 hover:text-accent-700"
           >
-            Jump to latest ↓
+            {hasUnreadBelow && <span className="h-2 w-2 rounded-full bg-accent-500" />}
+            ↓ Jump to latest
           </button>
         </div>
       )}
@@ -547,6 +722,9 @@ export function ChatPanel({
           onTypingChange={onTypingChange}
           listening={listening}
           onMicToggle={onMicToggle}
+          replyTarget={replyTarget}
+          onClearReply={() => setReplyTarget(null)}
+          onSlashAction={onSlashAction}
           inputRef={inputRef as React.RefObject<HTMLTextAreaElement | null>}
         />
       )}

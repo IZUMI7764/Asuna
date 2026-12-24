@@ -156,6 +156,8 @@ function App() {
   const [charSelectOpen, setCharSelectOpen] = useState(false);
   const [addCharacterOpen, setAddCharacterOpen] = useState(false);
   const [currentExpression, setCurrentExpression] = useState("neutral");
+  const dragDepthRef = useRef(0);
+  const [dragOverlayOpen, setDragOverlayOpen] = useState(false);
   const [circadianEnabled, setCircadianEnabled] = useState<boolean>(() => loadCircadianEnabled());
   const [moodRimEnabled, setMoodRimEnabled] = useState<boolean>(() => loadMoodRimEnabled());
   const [circadianPreset, setCircadianPreset] = useState(() => getCircadianPreset());
@@ -1019,6 +1021,28 @@ function App() {
                   "radial-gradient(circle at 50% 42%, var(--asuna-mood-glow, transparent) 0%, transparent 62%)",
                 transition: "background 1.2s ease",
               }}
+              onDragEnter={(e) => {
+                if (!e.dataTransfer?.types?.includes("Files")) return;
+                dragDepthRef.current += 1;
+                setDragOverlayOpen(true);
+              }}
+              onDragOver={(e) => {
+                if (e.dataTransfer?.types?.includes("Files")) e.preventDefault();
+              }}
+              onDragLeave={() => {
+                dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+                if (dragDepthRef.current === 0) setDragOverlayOpen(false);
+              }}
+              onDrop={(e) => {
+                dragDepthRef.current = 0;
+                setDragOverlayOpen(false);
+                if (e.dataTransfer?.files?.length) {
+                  e.preventDefault();
+                  window.dispatchEvent(
+                    new CustomEvent("asuna:drop-files", { detail: e.dataTransfer.files }),
+                  );
+                }
+              }}
               onPointerDownCapture={(e) => {
                 stageTapRef.current = { x: e.clientX, y: e.clientY };
                 const rect = e.currentTarget.getBoundingClientRect();
@@ -1118,6 +1142,12 @@ function App() {
                   opacity: moodRimEnabled ? (speaking ? 0.97 : 0.85) : 0,
                 }}
               />
+              {/* Group 2.10: Full-window drag-and-drop media overlay */}
+              {dragOverlayOpen && (
+                <div className="pointer-events-none absolute inset-4 z-40 flex items-center justify-center rounded-panel border-2 border-dashed border-accent-400 bg-surface/80 backdrop-blur-sm">
+                  <p className="text-sm font-semibold text-ink">Drop images or clips to share</p>
+                </div>
+              )}
               {!addCharacterOpen ? avatarCanvas : null}
               {/* 5.4 Subtle time-of-day lighting tint overlay */}
               <div
@@ -1318,6 +1348,7 @@ function App() {
                     speaker={charName}
                     expression={currentExpression}
                     speaking={speaking}
+                    getAudioLevels={getAudioLevels}
                     onReplay={replayVoice}
                   />
                 </div>
@@ -1364,6 +1395,7 @@ function App() {
             loading={isStreaming}
             streamingText={streamingText}
             characterName={charName}
+            characterId={selectedCharId}
             onSend={handleSend}
             onTypingChange={handleTypingChange}
             listening={listening}

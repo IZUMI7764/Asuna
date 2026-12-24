@@ -11,7 +11,17 @@ import {
 } from "react";
 import { MicButton } from "../MicButton";
 import { SendIcon, Spinner, Textarea } from "../ui";
+import { VoiceWaveform } from "../ui/VoiceWaveform";
 import { StickerPickerButton } from "./StickerPicker";
+import {
+  SlashCommandMenu,
+  filterSlashCommands,
+  type SlashCommandDef,
+} from "./SlashCommandMenu";
+import {
+  formatReplyMessage,
+  type ReplyTarget,
+} from "../../lib/chatExtras";
 import {
   filesToPendingAttachments,
   formatMessageWithAttachments,
@@ -32,6 +42,9 @@ export type ChatComposerProps = {
     onToggle: () => void;
     supported?: boolean;
   };
+  replyTarget?: ReplyTarget | null;
+  onClearReply?: () => void;
+  onSlashAction?: (id: SlashCommandDef["id"], arg?: string) => void;
   compact?: boolean;
   autoFocus?: boolean;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
@@ -50,6 +63,9 @@ export function ChatComposer({
   disabled = false,
   placeholder = "Say something...",
   voice,
+  replyTarget,
+  onClearReply,
+  onSlashAction,
   compact = false,
   autoFocus = false,
   inputRef,
@@ -65,6 +81,12 @@ export function ChatComposer({
   const typingTimeoutRef = useRef<number | null>(null);
   const [attachments, setAttachments] = useState<PendingMediaAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const slashItems = filterSlashCommands(value);
+
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [value]);
 
   useEffect(() => {
     return () => {
@@ -99,6 +121,15 @@ export function ChatComposer({
       setAttachments((prev) => [...prev, ...next]);
     }
   }, []);
+
+  useEffect(() => {
+    const onDroppedFiles = (e: Event) => {
+      const files = (e as CustomEvent<FileList | File[]>).detail;
+      if (files && files.length > 0) addFiles(files);
+    };
+    window.addEventListener("asuna:drop-files", onDroppedFiles);
+    return () => window.removeEventListener("asuna:drop-files", onDroppedFiles);
+  }, [addFiles]);
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     if (event.target.files) {
@@ -147,10 +178,11 @@ export function ChatComposer({
       }
     }
 
-    onSend(finalMessage);
+    onSend(formatReplyMessage(replyTarget ?? null, finalMessage));
+    onClearReply?.();
     onChange("");
     textareaRef.current?.focus();
-  }, [value, attachments, disabled, isStreaming, uploading, notifyTyping, onChange, onSend, textareaRef]);
+  }, [value, attachments, disabled, isStreaming, uploading, notifyTyping, onChange, onSend, replyTarget, onClearReply, textareaRef]);
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -161,11 +193,56 @@ export function ChatComposer({
     submit();
   };
 
+  const applySlashCommand = useCallback(
+    (cmd: SlashCommandDef) => {
+      if (cmd.hasArg) {
+        onChange(`${cmd.cmd} `);
+        textareaRef.current?.focus();
+        return;
+      }
+      onChange("");
+      if (onSlashAction) {
+        onSlashAction(cmd.id);
+      } else {
+        onSend(cmd.cmd);
+      }
+    },
+    [onChange, onSend, onSlashAction, textareaRef],
+  );
+
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slashItems.length > 0 && !composingRef.current) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setSlashIndex((i) => (i + 1) % slashItems.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setSlashIndex((i) => (i - 1 + slashItems.length) % slashItems.length);
+        return;
+      }
+      if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+        event.preventDefault();
+        applySlashCommand(slashItems[slashIndex] ?? slashItems[0]);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onChange("");
+        return;
+      }
+    }
     if (event.key !== "Enter" || event.shiftKey || composingRef.current) return;
     event.preventDefault();
     if (isStreaming && onStop) {
       onStop();
+      return;
+    }
+    if (value.trim().toLowerCase().startsWith("/play ") && onSlashAction) {
+      const arg = value.trim().slice(6).trim();
+      onChange("");
+      onSlashAction("play", arg);
       return;
     }
     submit();
@@ -176,23 +253,51 @@ export function ChatComposer({
 
   return (
     <div className="flex flex-col gap-1.5">
+      {slashItems.length > 0 && (
+        <SlashCommandMenu
+          items={slashItems}
+          activeIndex={slashIndex}
+          onSelect={applySlashCommand}
+        />
+      )}
+      {replyTarget && (
+        <div className="mx-1 flex items-center justify-between gap-2 rounded-xl bg-surface-2 px-3 py-1.5 text-xs text-ink-2 shadow-soft">
+          <span className="min-w-0 truncate">
+            Replying to <strong className="text-ink">{replyTarget.speaker}:</strong>{" "}
+            <span className="italic">{replyTarget.preview}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => onClearReply?.()}
+            aria-label="Cancel reply"
+            className="shrink-0 rounded-full px-1 text-ink-3 hover:bg-well hover:text-ink"
+          >
+            ×
+          </button>
+        </div>
+      )}
       {attachments.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 px-2">
+        <div className="flex flex-wrap gap-2 px-2">
           {attachments.map((att) => (
             <div
               key={att.id}
-              className="flex items-center gap-1.5 rounded-xl bg-surface-2 px-2 py-1 text-xs text-ink shadow-soft"
+              className="relative flex items-center gap-1.5 rounded-control bg-surface-2 p-1 text-xs text-ink shadow-soft"
             >
               {att.previewUrl ? (
-                <img src={att.previewUrl} alt={att.file.name} className="h-6 w-6 rounded object-cover" />
+                <img
+                  src={att.previewUrl}
+                  alt={att.file.name}
+                  className="aspect-square h-14 rounded-control object-cover"
+                />
               ) : (
-                <span className="rounded bg-ink/10 px-1.5 py-0.5 text-[10px] font-medium">VIDEO</span>
+                <div className="flex aspect-square h-14 items-center justify-center rounded-control bg-well text-[10px] font-semibold text-ink-2">
+                  VIDEO
+                </div>
               )}
-              <span className="max-w-[120px] truncate">{att.file.name}</span>
               <button
                 type="button"
                 onClick={() => removeAttachment(att.id)}
-                className="ml-0.5 rounded-full px-1 text-ink-3 hover:bg-ink/10 hover:text-ink"
+                className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-ink text-[11px] text-white shadow hover:bg-ink-2"
                 aria-label="Remove attachment"
               >
                 ×
@@ -214,7 +319,10 @@ export function ChatComposer({
           onChange={handleFileChange}
         />
         {voice?.supported !== false && voice ? (
-          <MicButton listening={voice.isRecording} onToggle={voice.onToggle} variant="stage" />
+          <div className="flex items-center gap-1 pl-1">
+            {voice.isRecording && <VoiceWaveform active className="mr-0.5" />}
+            <MicButton listening={voice.isRecording} onToggle={voice.onToggle} variant="stage" />
+          </div>
         ) : null}
         <button
           type="button"

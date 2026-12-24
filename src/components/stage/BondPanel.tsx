@@ -7,6 +7,11 @@ import {
   longMemoryGet,
 } from "../../api/tauri";
 import type { MemorySnapshot } from "../../types";
+import {
+  loadPinnedMessages,
+  unpinMessage,
+  type PinnedMessage,
+} from "../../lib/chatExtras";
 
 interface RitualItem {
   id: string;
@@ -38,6 +43,16 @@ export function BondPanel({
   const [loading, setLoading] = useState(true);
   const [newFirst, setNewFirst] = useState("");
   const [addingFirst, setAddingFirst] = useState(false);
+  const [pinned, setPinned] = useState<PinnedMessage[]>(() =>
+    characterId ? loadPinnedMessages(characterId) : [],
+  );
+
+  useEffect(() => {
+    setPinned(characterId ? loadPinnedMessages(characterId) : []);
+    const onChange = () => setPinned(characterId ? loadPinnedMessages(characterId) : []);
+    window.addEventListener("asuna:pinned-change", onChange);
+    return () => window.removeEventListener("asuna:pinned-change", onChange);
+  }, [characterId]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -200,6 +215,36 @@ export function BondPanel({
             {threads.slice(0, 5).map((t) => (
               <li key={t.id} className="rounded-lg bg-well px-2.5 py-1.5">
                 {t.text}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="rounded-card bg-surface-2 p-3.5 shadow-soft">
+        <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+          Favorites ({pinned.length})
+        </p>
+        {pinned.length === 0 ? (
+          <p className="text-xs text-ink-3">Pin a chat bubble to keep favorite lines here.</p>
+        ) : (
+          <ul className="space-y-1.5 text-xs text-ink-2">
+            {pinned.slice(0, 8).map((p) => (
+              <li key={p.id} className="flex items-start justify-between gap-2 rounded-lg bg-well px-2.5 py-2">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-ink-3">
+                    {p.speaker}
+                  </p>
+                  <p className="mt-0.5 line-clamp-2 text-ink">{p.text}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPinned(unpinMessage(characterId, p.id))}
+                  aria-label="Unpin message"
+                  className="shrink-0 rounded px-1 text-ink-3 hover:bg-well-2 hover:text-ink"
+                >
+                  ×
+                </button>
               </li>
             ))}
           </ul>
