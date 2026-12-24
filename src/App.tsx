@@ -1403,8 +1403,6 @@ function App() {
                 listening={listening}
                 onMicToggle={handleMicToggle}
                 inputRef={fullChatInputRef}
-                caption={spokenCaption}
-                captionSpeaker={spokenCaption ? charName : undefined}
                 placeholder={agentReady ? `Say hello to ${charName}` : "Set up an assistant in Settings to chat"}
               />
             </div>
