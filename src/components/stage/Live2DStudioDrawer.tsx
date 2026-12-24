@@ -18,6 +18,12 @@ import { LIVE2D_GESTURES } from "../../lib/live2dGestures";
 import { motion3JsonToLive2DClip, type Motion3Json } from "../../lib/live2dClipEngine";
 import { buildExp3Json, buildMotion3Json, type SimpleKeyframe } from "../../lib/motion3Builder";
 import { CloseIcon, IconButton } from "../ui";
+import {
+  WardrobeStrip,
+  loadWardrobePresets,
+  saveWardrobePreset,
+  type WardrobePreset,
+} from "./WardrobeStrip";
 
 type StudioTab = "motions" | "expressions" | "params" | "creator" | "hits";
 
@@ -73,6 +79,7 @@ export function Live2DStudioDrawer({
   const [customMotions, setCustomMotions] = useState<CustomAssetEntry[]>([]);
   const [customExprs, setCustomExprs] = useState<CustomAssetEntry[]>([]);
   const [pinnedProps, setPinnedProps] = useState<Record<string, boolean>>({});
+  const [wardrobePresets, setWardrobePresets] = useState<WardrobePreset[]>([]);
   const [paramValues, setParamValues] = useState<Record<string, number>>({});
   const [partValues, setPartValues] = useState<Record<string, number>>({});
   const [paramSearch, setParamSearch] = useState("");
@@ -116,6 +123,7 @@ export function Live2DStudioDrawer({
   useEffect(() => {
     setParamValues({});
     setPartValues({});
+    setWardrobePresets(studioId ? loadWardrobePresets(studioId) : []);
     if (!open || !studioId) return;
     live2dListCustomAssets(studioId)
       .then((res) => {
@@ -164,6 +172,42 @@ export function Live2DStudioDrawer({
     const updated = { ...pinnedProps, [paramId]: next };
     setPinnedProps(updated);
     void persistOverrides(updated).catch(() => {});
+  };
+
+  const handleSaveWardrobe = () => {
+    if (!studioId) return;
+    const name = window.prompt("Name this look:", "Cozy Focus");
+    if (!name?.trim()) return;
+    const preset: WardrobePreset = {
+      id: `${Date.now()}`,
+      name: name.trim(),
+      moodTag: "custom",
+      overrides: { ...pinnedProps },
+      params: { ...paramValues },
+    };
+    setWardrobePresets(saveWardrobePreset(studioId, preset));
+    flash(`Saved look "${preset.name}"`);
+  };
+
+  const handleApplyWardrobe = (preset: WardrobePreset) => {
+    if (!controller || !catalog) return;
+    const validParams = new Set(catalog.parameters.map((p) => p.id));
+    for (const [id, on] of Object.entries(preset.overrides)) {
+      controller.toggleProp(id, Boolean(on), 160);
+    }
+    for (const [id, value] of Object.entries(preset.params)) {
+      if (validParams.has(id)) {
+        controller.setParameter(id, value, 160);
+      }
+    }
+    if (preset.defaultExpression) {
+      controller.setExpression(preset.defaultExpression);
+    }
+    const nextProps = { ...preset.overrides };
+    setPinnedProps(nextProps);
+    setParamValues((prev) => ({ ...prev, ...preset.params }));
+    void persistOverrides(nextProps).catch(() => {});
+    flash(`Applied look "${preset.name}"`);
   };
 
   const handleSaveExpressionRecipe = async () => {
@@ -507,6 +551,28 @@ export function Live2DStudioDrawer({
           </>
         ) : tab === "params" ? (
           <>
+            <div>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+                  Wardrobe Looks
+                </p>
+                <button
+                  type="button"
+                  onClick={handleSaveWardrobe}
+                  className="rounded-full bg-well px-2.5 py-0.5 text-[10px] font-semibold text-ink-2 transition hover:bg-well-2 hover:text-ink"
+                >
+                  + Save look
+                </button>
+              </div>
+              {wardrobePresets.length > 0 ? (
+                <WardrobeStrip presets={wardrobePresets} onApply={handleApplyWardrobe} />
+              ) : (
+                <p className="text-[11px] text-ink-3">
+                  Toggle props or tweak sliders, then save your look here.
+                </p>
+              )}
+            </div>
+
             {catalog.detectedProps.length > 0 && (
               <div>
                 <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
