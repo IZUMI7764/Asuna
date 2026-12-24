@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense, memo } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { ChoreographyMode, Live2DCatalog, Live2DController } from "./lib/live2dCatalog";
+import { setCompanionLive2DModel } from "./lib/live2dModels";
 import { motion3JsonToLive2DClip, type Motion3Json } from "./lib/live2dClipEngine";
 import { ChatPanel } from "./components/ChatPanel";
 import { HistoryDrawer } from "./components/chat/HistoryDrawer";
@@ -250,9 +251,33 @@ function App() {
   const handleLive2DControllerReady = useCallback((ctrl: Live2DController | null) => {
     live2dCtrlRef.current = ctrl;
   }, []);
+  const lastWorkingLive2DRef = useRef<{ companionId: string; modelId: string } | null>(null);
+  const rollingBackModelRef = useRef(false);
   const handleLive2DCatalogReady = useCallback((cat: Live2DCatalog | null) => {
     setLive2dCatalog(cat);
-  }, []);
+    const curChar = characters.find((c) => c.id === selectedCharIdRef.current);
+    if (cat && curChar?.live2d_model) {
+      lastWorkingLive2DRef.current = {
+        companionId: curChar.id,
+        modelId: curChar.live2d_model,
+      };
+      rollingBackModelRef.current = false;
+    }
+  }, [characters]);
+  const handleLive2DLoadError = useCallback((message: string) => {
+    const prev = lastWorkingLive2DRef.current;
+    const cid = selectedCharIdRef.current;
+    if (!cid || rollingBackModelRef.current) return;
+    const fallbackModel = prev && prev.companionId === cid ? prev.modelId : "haru";
+    const curChar = characters.find((c) => c.id === cid);
+    if (!curChar?.live2d_model || curChar.live2d_model === fallbackModel) return;
+    rollingBackModelRef.current = true;
+    setStageReaction(`Failed to load model (${message}). Reverted to ${fallbackModel}.`);
+    window.setTimeout(() => setStageReaction(null), 4500);
+    void setCompanionLive2DModel(cid, fallbackModel).catch(() => {
+      rollingBackModelRef.current = false;
+    });
+  }, [characters]);
   const handleChoreographyModeChange = useCallback((mode: ChoreographyMode) => {
     setChoreographyMode(mode);
     live2dCtrlRef.current?.setChoreographyMode(mode);
@@ -614,6 +639,20 @@ function App() {
   }, []);
 
   useEffect(() => {
+    const unlisten = listen<{ companionId?: string; modelId?: string; entryPath?: string }>(
+      "asuna:model-changed",
+      () => {
+        setLive2dCatalog(null);
+        void listModels().then((data) => setModels(data)).catch(() => {});
+        void refreshCharacters(selectedCharIdRef.current || undefined);
+      },
+    );
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, [refreshCharacters]);
+
+  useEffect(() => {
     if (avatarPreview) {
       setOnboardingComplete(true);
       setExpressionsConfigured(true);
@@ -856,9 +895,10 @@ function App() {
       onFramingChange: handleFramingChange,
       onControllerReady: handleLive2DControllerReady,
       onCatalogReady: handleLive2DCatalogReady,
+      onLoadError: handleLive2DLoadError,
       getAudioLevels,
     }),
-    [modelPath, currentExpression, speaking, userTyping, listening, isStreaming, isFreeroamMode, petMotion, isMiniMode, background, zoom, framing, viewResetTick, getAudioLevels, handleFramingChange]
+    [modelPath, currentExpression, speaking, userTyping, listening, isStreaming, isFreeroamMode, petMotion, isMiniMode, background, zoom, framing, viewResetTick, getAudioLevels, handleFramingChange, handleLive2DCatalogReady, handleLive2DLoadError]
   );
 
   const avatarCanvas = (
@@ -1492,6 +1532,12 @@ function App() {
         onClose={() => setStudioOpen(false)}
         controller={live2dCtrlRef.current}
         catalog={live2dCatalog}
+        activeCompanionId={selectedCharId}
+        onModelChanged={() => {
+          setLive2dCatalog(null);
+          void listModels().then((data) => setModels(data)).catch(() => {});
+          void refreshCharacters(selectedCharIdRef.current || undefined);
+        }}
         choreographyMode={choreographyMode}
         onChoreographyModeChange={handleChoreographyModeChange}
         debugHudEnabled={debugHudEnabled}

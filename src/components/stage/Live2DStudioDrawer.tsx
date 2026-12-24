@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   live2dDeleteCustomAsset,
   live2dGetOverrides,
@@ -8,6 +9,15 @@ import {
   live2dSaveOverrides,
   type CustomAssetEntry,
 } from "../../api/tauri";
+import {
+  deleteLive2DModel,
+  importLive2DModel,
+  listLive2DModels,
+  openLive2DModelsFolder,
+  pickLive2DModelSource,
+  setCompanionLive2DModel,
+  type Live2DModelEntry,
+} from "../../lib/live2dModels";
 import type {
   ChoreographyMode,
   Live2DCatalog,
@@ -26,7 +36,14 @@ import {
 } from "./WardrobeStrip";
 import { KeyframeTimeline, type TimelineKeyframe } from "./KeyframeTimeline";
 
-type StudioTab = "motions" | "expressions" | "params" | "creator" | "hits";
+type StudioTab = "models" | "motions" | "expressions" | "params" | "creator" | "hits";
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 const HIT_BINDINGS_STORAGE_KEY = "asuna.live2d.hit_bindings.v1";
 
@@ -62,6 +79,8 @@ export function Live2DStudioDrawer({
   onClose,
   controller,
   catalog,
+  activeCompanionId,
+  onModelChanged,
   choreographyMode,
   onChoreographyModeChange,
   debugHudEnabled,
@@ -71,12 +90,25 @@ export function Live2DStudioDrawer({
   onClose: () => void;
   controller: Live2DController | null;
   catalog: Live2DCatalog | null;
+  activeCompanionId?: string;
+  onModelChanged?: (modelId: string) => void;
   choreographyMode: ChoreographyMode;
   onChoreographyModeChange: (mode: ChoreographyMode) => void;
   debugHudEnabled: boolean;
   onToggleDebugHud: () => void;
 }) {
   const [tab, setTab] = useState<StudioTab>("motions");
+  const [modelsList, setModelsList] = useState<Live2DModelEntry[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [importingModel, setImportingModel] = useState(false);
+  const [switchingModelId, setSwitchingModelId] = useState<string | null>(null);
+  const [switchAfterImport, setSwitchAfterImport] = useState(true);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleteStudioData, setDeleteStudioData] = useState(true);
+  const [deletingModelId, setDeletingModelId] = useState<string | null>(null);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [modelsSuccess, setModelsSuccess] = useState<string | null>(null);
+  const [modelsDragOver, setModelsDragOver] = useState(false);
   const [customMotions, setCustomMotions] = useState<CustomAssetEntry[]>([]);
   const [customExprs, setCustomExprs] = useState<CustomAssetEntry[]>([]);
   const [pinnedProps, setPinnedProps] = useState<Record<string, boolean>>({});
@@ -122,9 +154,33 @@ export function Live2DStudioDrawer({
     window.setTimeout(() => setStatusMsg(null), 2000);
   };
 
+  const loadModels = useCallback(async () => {
+    setModelsLoading(true);
+    setModelsError(null);
+    try {
+      const list = await listLive2DModels(activeCompanionId);
+      setModelsList(list);
+    } catch (err) {
+      setModelsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setModelsLoading(false);
+    }
+  }, [activeCompanionId]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (tab === "models" || modelsList.length === 0) {
+      void loadModels();
+    }
+  }, [open, tab, activeCompanionId, loadModels]);
+
   useEffect(() => {
     setParamValues({});
     setPartValues({});
+    setPlayheadSec(0);
+    setPinnedProps({});
+    setCustomMotions([]);
+    setCustomExprs([]);
     setWardrobePresets(studioId ? loadWardrobePresets(studioId) : []);
     if (!open || !studioId) return;
     live2dListCustomAssets(studioId)
@@ -285,7 +341,75 @@ export function Live2DStudioDrawer({
     }
   };
 
+  const handleSwitchModel = async (modelId: string) => {
+    if (!activeCompanionId) {
+      setModelsError("No active companion selected.");
+      return;
+    }
+    setSwitchingModelId(modelId);
+    setModelsError(null);
+    setModelsSuccess(null);
+    try {
+      await setCompanionLive2DModel(activeCompanionId, modelId);
+      setModelsSuccess(`Switched to "${modelId}".`);
+      onModelChanged?.(modelId);
+      await loadModels();
+    } catch (err) {
+      setModelsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSwitchingModelId(null);
+    }
+  };
+
+  const handleImportFromPath = async (sourcePath: string) => {
+    setImportingModel(true);
+    setModelsError(null);
+    setModelsSuccess(null);
+    try {
+      const imported = await importLive2DModel(sourcePath);
+      if (switchAfterImport && activeCompanionId) {
+        await setCompanionLive2DModel(activeCompanionId, imported.id);
+        onModelChanged?.(imported.id);
+        setModelsSuccess(`Imported and switched to "${imported.displayName}".`);
+      } else {
+        setModelsSuccess(`Imported "${imported.displayName}".`);
+      }
+      await loadModels();
+    } catch (err) {
+      setModelsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImportingModel(false);
+    }
+  };
+
+  const handleImportModelClick = async () => {
+    try {
+      const picked = await pickLive2DModelSource("folder");
+      if (!picked) return;
+      await handleImportFromPath(picked);
+    } catch (err) {
+      setModelsError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleConfirmDeleteModel = async (modelId: string) => {
+    setDeletingModelId(modelId);
+    setModelsError(null);
+    setModelsSuccess(null);
+    try {
+      await deleteLive2DModel(modelId, deleteStudioData);
+      setConfirmDeleteId(null);
+      setModelsSuccess(`Deleted "${modelId}".`);
+      await loadModels();
+    } catch (err) {
+      setModelsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingModelId(null);
+    }
+  };
+
   const tabs: Array<{ id: StudioTab; label: string }> = [
+    { id: "models", label: "Models" },
     { id: "motions", label: "Motions" },
     { id: "expressions", label: "Expr" },
     { id: "params", label: "Props" },
@@ -359,13 +483,13 @@ export function Live2DStudioDrawer({
         ))}
       </div>
 
-      <div className="flex gap-1 border-b border-line/60 px-4 pb-2">
+      <div className="flex flex-wrap gap-1 border-b border-line/60 px-4 pb-2">
         {tabs.map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
-            className={`rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+            className={`rounded-full px-2 py-1 text-[11px] font-medium transition-colors ${
               tab === t.id ? "bg-ink text-white" : "bg-well text-ink-2 hover:bg-well-2"
             }`}
           >
@@ -381,7 +505,217 @@ export function Live2DStudioDrawer({
       )}
 
       <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3 scrollbar-thin">
-        {!catalog ? (
+        {tab === "models" ? (
+          <div
+            className={`space-y-3 rounded-card transition ${
+              modelsDragOver ? "ring-2 ring-accent-500 ring-offset-2 ring-offset-surface" : ""
+            }`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setModelsDragOver(true);
+            }}
+            onDragLeave={() => setModelsDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setModelsDragOver(false);
+              const file = e.dataTransfer.files?.[0] as (File & { path?: string }) | undefined;
+              const droppedPath = file?.path;
+              if (droppedPath) {
+                void handleImportFromPath(droppedPath);
+              } else {
+                setModelsError("Use + Import model to choose a local folder or .model3.json file.");
+              }
+            }}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={importingModel}
+                onClick={() => void handleImportModelClick()}
+                className="rounded-full bg-ink px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-ink-2 disabled:opacity-50"
+              >
+                {importingModel ? "Importing…" : "+ Import model"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void loadModels()}
+                disabled={modelsLoading}
+                className="rounded-full bg-well px-2.5 py-1.5 text-[11px] font-medium text-ink-2 transition hover:bg-well-2 hover:text-ink disabled:opacity-50"
+                title="Refresh models list"
+              >
+                Refresh
+              </button>
+              <button
+                type="button"
+                onClick={() => void openLive2DModelsFolder().catch((err) => setModelsError(String(err)))}
+                className="rounded-full bg-well px-2.5 py-1.5 text-[11px] font-medium text-ink-2 transition hover:bg-well-2 hover:text-ink"
+                title="Open models folder"
+              >
+                Folder
+              </button>
+            </div>
+
+            <label className="flex items-center gap-1.5 text-[11px] text-ink-2">
+              <input
+                type="checkbox"
+                checked={switchAfterImport}
+                onChange={(e) => setSwitchAfterImport(e.target.checked)}
+                className="accent-ink"
+              />
+              Switch to new model after import
+            </label>
+
+            {modelsError && (
+              <div className="rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger">
+                {modelsError}
+              </div>
+            )}
+            {modelsSuccess && (
+              <div className="rounded-lg bg-accent-100 px-3 py-2 text-xs text-ink">
+                {modelsSuccess}
+              </div>
+            )}
+
+            {modelsLoading && modelsList.length === 0 ? (
+              <p className="py-6 text-center text-xs text-ink-3">Scanning Live2D models…</p>
+            ) : modelsList.length === 0 ? (
+              <p className="py-6 text-center text-xs text-ink-3">
+                No Live2D models found yet. Click &ldquo;+ Import model&rdquo; to add one.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {modelsList.map((m) => {
+                  const thumb = m.previewImage ? convertFileSrc(m.previewImage) : null;
+                  const initials = m.displayName.slice(0, 2).toUpperCase();
+                  const isUsed = m.usedBy.length > 0;
+                  const deleteDisabled = m.isActive || m.isBuiltin || isUsed;
+                  const deleteReason = m.isActive
+                    ? "Active model cannot be deleted"
+                    : m.isBuiltin
+                      ? "Built-in model cannot be deleted"
+                      : isUsed
+                        ? `Used by ${m.usedBy.join(", ")}`
+                        : "Delete model";
+                  const confirming = confirmDeleteId === m.id;
+                  const switching = switchingModelId === m.id;
+                  return (
+                    <div
+                      key={m.id}
+                      className={`rounded-card border p-2.5 transition ${
+                        m.isActive ? "border-ink/40 bg-accent-50" : "border-line bg-surface-2"
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5">
+                        {thumb ? (
+                          <img
+                            src={thumb}
+                            alt={m.displayName}
+                            className="h-11 w-11 shrink-0 rounded-lg object-cover bg-well"
+                          />
+                        ) : (
+                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-well text-xs font-bold text-ink-2">
+                            {initials}
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs font-semibold text-ink">{m.displayName}</p>
+                          <div className="mt-1 flex flex-wrap gap-1 text-[10px]">
+                            {m.isActive && (
+                              <span className="rounded-full bg-ink px-1.5 py-0.5 font-semibold text-white">
+                                Active
+                              </span>
+                            )}
+                            {m.isBuiltin && (
+                              <span className="rounded-full bg-well px-1.5 py-0.5 font-medium text-ink-2">
+                                Built-in
+                              </span>
+                            )}
+                            {!m.hasMapping && (
+                              <span className="rounded-full bg-accent-200 px-1.5 py-0.5 font-medium text-ink">
+                                Unmapped
+                              </span>
+                            )}
+                            <span className="rounded-full bg-well px-1.5 py-0.5 text-ink-3">
+                              {m.expressionCount} expr
+                            </span>
+                            <span className="rounded-full bg-well px-1.5 py-0.5 text-ink-3">
+                              {formatBytes(m.sizeBytes)}
+                            </span>
+                          </div>
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={m.isActive || switching}
+                              onClick={() => void handleSwitchModel(m.id)}
+                              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                                m.isActive
+                                  ? "bg-well text-ink-3"
+                                  : "bg-ink text-white hover:bg-ink-2 disabled:opacity-50"
+                              }`}
+                            >
+                              {m.isActive ? "Active" : switching ? "Switching…" : "Use"}
+                            </button>
+                            {m.isActive && !m.hasMapping && (
+                              <button
+                                type="button"
+                                onClick={() => setTab("expressions")}
+                                className="rounded-full bg-accent-200 px-2 py-0.5 text-[10px] font-semibold text-ink transition hover:bg-accent-300"
+                              >
+                                Map faces
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={deleteDisabled}
+                              title={deleteReason}
+                              onClick={() => {
+                                setConfirmDeleteId(confirming ? null : m.id);
+                                setDeleteStudioData(true);
+                              }}
+                              className="ml-auto rounded-full bg-well px-2 py-0.5 text-[10px] font-medium text-ink-2 transition hover:bg-danger-soft hover:text-danger disabled:opacity-40"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                      {confirming && (
+                        <div className="mt-2 space-y-2 rounded-lg bg-well p-2 text-[11px]">
+                          <label className="flex items-center gap-1.5 text-ink-2">
+                            <input
+                              type="checkbox"
+                              checked={deleteStudioData}
+                              onChange={(e) => setDeleteStudioData(e.target.checked)}
+                              className="accent-ink"
+                            />
+                            Also delete saved Studio presets &amp; expression map
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={deletingModelId === m.id}
+                              onClick={() => void handleConfirmDeleteModel(m.id)}
+                              className="rounded-full bg-danger px-2.5 py-0.5 text-[11px] font-semibold text-white disabled:opacity-50"
+                            >
+                              {deletingModelId === m.id ? "Deleting…" : "Confirm delete"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="rounded-full bg-surface-2 px-2.5 py-0.5 text-[11px] font-medium text-ink-2"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : !catalog ? (
           <p className="py-10 text-center text-xs text-ink-3">
             Load a Live2D model on the stage to inspect and animate it here.
           </p>

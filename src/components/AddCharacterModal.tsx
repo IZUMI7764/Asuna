@@ -2,10 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import {
   createCharacter,
   getConfig,
-  importLive2DModel,
   importVRMModel,
   listModels,
 } from "../api/tauri";
+import { importLive2DModel as importLive2DModelFromPath, pickLive2DModelSource } from "../lib/live2dModels";
 import { buildCompanionPersonalityDraft } from "../lib/companionCharacterDraft";
 import { COMPANION_VIBE_PACKS } from "../lib/companionVibes";
 import { displayNameForModelId, lookLabelForModelId, MARKETPLACE_LISTINGS } from "../lib/marketplaceCatalog";
@@ -185,7 +185,14 @@ export function AddCharacterModal({
     setImportMessage("");
 
     try {
-      const imported = kind === "live2d" ? await importLive2DModel() : await importVRMModel();
+      let imported: { id?: string } | null = null;
+      if (kind === "live2d") {
+        const picked = await pickLive2DModelSource("folder");
+        if (!picked) return;
+        imported = await importLive2DModelFromPath(picked);
+      } else {
+        imported = await importVRMModel();
+      }
       if (!imported) {
         return;
       }

@@ -37,6 +37,7 @@ interface Props {
   onBackgroundChange?: (bg: string) => void;
   onControllerReady?: (ctrl: Live2DController | null) => void;
   onCatalogReady?: (catalog: Live2DCatalog | null) => void;
+  onLoadError?: (message: string) => void;
   getAudioLevels?: () => { volume: number; mouthOpen: number; mouthForm: number };
 }
 
@@ -55,6 +56,7 @@ export const Live2DCanvas = memo(function Live2DCanvas({
   framing,
   onControllerReady,
   onCatalogReady,
+  onLoadError,
   getAudioLevels,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -170,6 +172,7 @@ export const Live2DCanvas = memo(function Live2DCanvas({
           message = `${message}${statusPart}${urlPart}`;
         }
         setLoadError(message);
+        onLoadError?.(message);
       })
       .finally(() => {
         if (!cancelled) setModelLoading(false);
