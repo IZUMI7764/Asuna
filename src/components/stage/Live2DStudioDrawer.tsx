@@ -19,6 +19,7 @@ import {
   setCompanionLive2DModel,
   type Live2DModelEntry,
 } from "../../lib/live2dModels";
+import { clearLive2DBundleCache } from "../../lib/live2dBundle";
 import type {
   ChoreographyMode,
   Live2DCatalog,
@@ -224,6 +225,7 @@ export function Live2DStudioDrawer({
     setModelsSuccess(null);
     try {
       const imported = await importLive2DModel(sourcePath);
+      clearLive2DBundleCache(imported.id);
       if (switchAfterImport && activeCompanionId) {
         await setCompanionLive2DModel(activeCompanionId, imported.id);
         onModelChanged?.(imported.id);
@@ -427,6 +429,7 @@ export function Live2DStudioDrawer({
     setModelsSuccess(null);
     try {
       await deleteLive2DModel(modelId, deleteStudioData);
+      clearLive2DBundleCache(modelId);
       setConfirmDeleteId(null);
       setModelsSuccess(`Deleted "${modelId}".`);
       await loadModels();

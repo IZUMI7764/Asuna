@@ -1,7 +1,8 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import type { AgentConfig, AppConfig, CharacterSummary, MemoryFact, MemorySnapshot, ModelInfo, SessionMessage } from "../types";
 import { isViteDevHost, withCacheBust } from "../lib/assetUrls";
-import { dirnamePath, joinDir, rewriteLive2DFileReferences } from "../lib/live2dSettings";
+import { dirnamePath, joinDir, mergeBundleIntoModelSettings, rewriteLive2DFileReferences } from "../lib/live2dSettings";
+import { inspectLive2DModelBundle } from "../lib/live2dBundle";
 
 // Asset paths: in the Tauri app, resolve to convertFileSrc URLs via the backend.
 // In browser-only / tauri-dev Vite, use /static/ middleware (same origin, relative URLs work).
@@ -37,7 +38,10 @@ export async function resolveAssetUrl(relativePath: string): Promise<string> {
 }
 
 /** Live2D settings JSON plus moc/textures must share a directory in the URL path. */
-export async function resolveLive2DModelUrl(relativePath: string): Promise<string> {
+export async function resolveLive2DModelUrl(
+  relativePath: string,
+  modelId?: string,
+): Promise<string> {
   const clean = relativePath.replace(/^\/+/, "");
   if (isViteDevHost()) {
     return withCacheBust(toAssetUrl(clean));
@@ -47,13 +51,34 @@ export async function resolveLive2DModelUrl(relativePath: string): Promise<strin
       invoke<ResolvedAssetPath>("resolve_asset_path", { path: clean }),
       invoke<string>("read_asset_text", { path: clean }),
     ]);
-    const settings = JSON.parse(
+    let settings = JSON.parse(
       json.replace(/^\uFEFF/, ""),
     ) as Parameters<typeof rewriteLive2DFileReferences>[0];
-    const dir = dirnamePath(resolved.path);
+    const model3Dir = dirnamePath(resolved.path);
+    let dir = model3Dir;
+    let mocOverride: string | undefined;
+
+    if (modelId) {
+      try {
+        const bundle = await inspectLive2DModelBundle(modelId);
+        // Resolve Moc against model3Dir in case .model3.json sits in a nested subfolder
+        if (settings.FileReferences?.Moc) {
+          mocOverride = convertFileSrc(joinDir(model3Dir, settings.FileReferences.Moc));
+        }
+        settings = mergeBundleIntoModelSettings(settings, bundle);
+        // Bundle paths are relative to rootDir so resolve merged refs against rootDir
+        dir = bundle.rootDir;
+      } catch (bundleErr) {
+        console.warn("[assets] Bundle inspect skipped:", modelId, bundleErr);
+      }
+    }
+
     const rewritten = rewriteLive2DFileReferences(settings, (rel) =>
       convertFileSrc(joinDir(dir, rel)),
     );
+    if (mocOverride && rewritten.FileReferences) {
+      rewritten.FileReferences.Moc = mocOverride;
+    }
     return URL.createObjectURL(new Blob([JSON.stringify(rewritten)], { type: "application/json" }));
   } catch (err) {
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {

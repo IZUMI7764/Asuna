@@ -749,9 +749,11 @@ function App() {
     }
 
     let cancelled = false;
-    const resolver =
-      selectedModel.type === "live2d" ? resolveLive2DModelUrl : resolveAssetUrl;
-    resolver(selectedModel.path)
+    const resolvePromise =
+      selectedModel.type === "live2d"
+        ? resolveLive2DModelUrl(selectedModel.path, selectedModel.id)
+        : resolveAssetUrl(selectedModel.path);
+    resolvePromise
       .then((url) => {
         if (!cancelled) {
           setResolvedModelPath(url);
