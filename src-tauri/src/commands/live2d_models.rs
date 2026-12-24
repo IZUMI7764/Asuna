@@ -554,83 +554,53 @@ fn auto_generate_expression_mapping(
     model_id: &str,
     model_dir: &Path,
 ) -> Option<HashMap<String, String>> {
+    auto_generate_expression_mapping_with_opts(data_dir, model_id, model_dir, false)
+}
+
+fn auto_generate_expression_mapping_with_opts(
+    data_dir: &Path,
+    model_id: &str,
+    model_dir: &Path,
+    overwrite: bool,
+) -> Option<HashMap<String, String>> {
     let mapping_path = data_dir
         .join("models")
         .join("expression_mappings")
         .join(format!("{model_id}.json"));
-    if mapping_path.is_file() {
-        return None; // Never overwrite an existing user mapping
+    if !overwrite && mapping_path.is_file() {
+        return None; // Never overwrite an existing user mapping unless explicitly requested
     }
-    let model3_path = find_model3_json(model_dir, 2)?;
-    let model3_dir = model3_path.parent()?;
-    let model3_json: Value = serde_json::from_str(&fs::read_to_string(&model3_path).ok()?).ok()?;
 
-    // Collect (expression_name, path_to_exp3)
-    let mut expr_files: Vec<(String, PathBuf)> = Vec::new();
-    if let Some(arr) = model3_json
-        .get("FileReferences")
-        .and_then(|f| f.get("Expressions"))
-        .and_then(|e| e.as_array())
-    {
-        for item in arr {
-            let Some(file) = item.get("File").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            if file.contains("..") || Path::new(file).is_absolute() {
-                continue;
-            }
-            let path = model3_dir.join(file);
-            if !path.is_file() {
-                continue;
-            }
-            let name = item
-                .get("Name")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| {
-                    path.file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .replace(".exp3", "")
-                });
-            if !name.is_empty() {
-                expr_files.push((name, path));
-            }
-        }
-    }
-    if expr_files.is_empty() {
-        // Fallback scan for *.exp3.json at depth 0..2
-        let mut stack = vec![(model_dir.to_path_buf(), 0usize)];
-        while let Some((cur, depth)) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&cur) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let p = entry.path();
-                let fname = entry.file_name().to_string_lossy().to_string();
-                if p.is_file() && fname.to_lowercase().ends_with(".exp3.json") {
-                    let name = fname
-                        .strip_suffix(".exp3.json")
-                        .or_else(|| fname.strip_suffix(".EXP3.JSON"))
-                        .unwrap_or(&fname)
-                        .to_string();
-                    expr_files.push((name, p));
-                } else if p.is_dir() && depth < 2 {
-                    stack.push((p, depth + 1));
-                }
-            }
-        }
-    }
+    // Read directly from the model bundle so we ALWAYS see model3.json,
+    // .vtube.json hotkey expressions, loose .exp3.json files, and cdi3.json labels.
+    let bundle = crate::commands::live2d_bundle::inspect_live2d_model_bundle_impl(data_dir, model_id).ok()?;
+    let cdi_names: HashMap<String, String> = bundle
+        .cdi
+        .as_ref()
+        .map(|cdi| {
+            cdi.parameters
+                .iter()
+                .map(|p| (p.id.clone(), p.name.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let expr_files: Vec<(String, PathBuf)> = bundle
+        .expressions
+        .iter()
+        .filter_map(|e| {
+            let p = model_dir.join(&e.file);
+            p.is_file().then(|| (e.name.clone(), p))
+        })
+        .collect();
     if expr_files.is_empty() {
         return None;
     }
 
     #[derive(Default)]
     struct FaceVec {
-        eye_open: Option<f64>,
-        eye_open_l: Option<f64>,
-        eye_open_r: Option<f64>,
+        eye_open_l_delta: Option<f64>,
+        eye_open_r_delta: Option<f64>,
         eye_smile: f64,
         brow_y: f64,
         brow_angle: f64,
@@ -639,6 +609,7 @@ fn auto_generate_expression_mapping(
         mouth_open: f64,
         cheek: f64,
         magnitude: f64,
+        active_labels: Vec<String>,
     }
 
     let mut profiles: Vec<(String, FaceVec)> = Vec::new();
@@ -646,7 +617,8 @@ fn auto_generate_expression_mapping(
         let Ok(raw) = fs::read_to_string(&path) else {
             continue;
         };
-        let Ok(json) = serde_json::from_str::<Value>(&raw) else {
+        let trimmed = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+        let Ok(json) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
         let Some(params) = json.get("Parameters").and_then(|v| v.as_array()) else {
@@ -659,7 +631,6 @@ fn auto_generate_expression_mapping(
         let mut brow_ry = None::<f64>;
         let mut brow_la = 0.0;
         let mut brow_ra = 0.0;
-        let mut eye_open_vals = Vec::new();
         for p in params {
             let Some(pid) = p.get("Id").and_then(|v| v.as_str()) else {
                 continue;
@@ -668,23 +639,36 @@ fn auto_generate_expression_mapping(
                 continue;
             };
             let blend = p.get("Blend").and_then(|v| v.as_str()).unwrap_or("Add");
+            let is_overwrite = blend.eq_ignore_ascii_case("Overwrite");
+            let is_multiply = blend.eq_ignore_ascii_case("Multiply");
             let id_lower = pid.to_ascii_lowercase();
-            let norm_delta = if blend.eq_ignore_ascii_case("Overwrite") && id_lower.contains("eye") && id_lower.contains("open") {
-                (val - 1.0).abs()
+
+            // Track real delta for BOTH Add and Overwrite; ignore Multiply=1.0 no-ops and Multiply=0.0 off states
+            let delta = if is_overwrite && id_lower.contains("eye") && id_lower.contains("open") {
+                val - 1.0
+            } else if is_multiply {
+                if (val - 1.0).abs() < 1e-4 {
+                    0.0
+                } else {
+                    val
+                }
             } else {
-                val.abs()
+                val
             };
-            fv.magnitude += norm_delta;
+            fv.magnitude += if is_multiply { (val - 1.0).abs() } else { delta.abs() };
+
+            // Capture cdi3.json display label for any activated custom parameter (no hardcoded word lists)
+            if !is_multiply && delta > 0.45 {
+                if let Some(label) = cdi_names.get(pid) {
+                    if !label.trim().is_empty() {
+                        fv.active_labels.push(label.trim().to_lowercase());
+                    }
+                }
+            }
 
             match pid {
-                "ParamEyeLOpen" => {
-                    fv.eye_open_l = Some(val);
-                    eye_open_vals.push(val);
-                }
-                "ParamEyeROpen" => {
-                    fv.eye_open_r = Some(val);
-                    eye_open_vals.push(val);
-                }
+                "ParamEyeLOpen" => fv.eye_open_l_delta = Some(delta),
+                "ParamEyeROpen" => fv.eye_open_r_delta = Some(delta),
                 "ParamEyeLSmile" => eye_ls = val,
                 "ParamEyeRSmile" => eye_rs = val,
                 "ParamBrowLY" => brow_ly = Some(val),
@@ -693,16 +677,13 @@ fn auto_generate_expression_mapping(
                 "ParamBrowRAngle" => brow_ra = val,
                 "ParamMouthForm" => fv.mouth_form = val,
                 "ParamMouthOpenY" => fv.mouth_open = val,
-                "ParamCheek" => fv.cheek = val.max(fv.cheek),
+                "ParamCheek" if !is_multiply => fv.cheek = val.max(fv.cheek),
                 _ => {
-                    if id_lower.contains("cheek") || id_lower.contains("blush") {
+                    if !is_multiply && (id_lower.contains("cheek") || id_lower.contains("blush")) {
                         fv.cheek = val.max(fv.cheek);
                     }
                 }
             }
-        }
-        if !eye_open_vals.is_empty() {
-            fv.eye_open = Some(eye_open_vals.iter().sum::<f64>() / eye_open_vals.len() as f64);
         }
         fv.eye_smile = (eye_ls + eye_rs) * 0.5;
         let bly = brow_ly.unwrap_or(0.0);
@@ -726,9 +707,10 @@ fn auto_generate_expression_mapping(
             .map(|(n, _)| n.clone())
     };
 
-    // Neutral = smallest total parameter movement
+    // BUG-1 FIX: Guard neutral with magnitude <= 0.25 so active/toggled faces are NEVER mapped to neutral.
     if let Some((n, _)) = profiles
         .iter()
+        .filter(|(_, f)| f.magnitude <= 0.25)
         .min_by(|a, b| a.1.magnitude.partial_cmp(&b.1.magnitude).unwrap_or(std::cmp::Ordering::Equal))
     {
         mapping.insert("neutral".into(), n.clone());
@@ -756,21 +738,22 @@ fn auto_generate_expression_mapping(
     ) {
         mapping.insert("sad".into(), n);
     }
+    // BUG-2 FIX: Surprised works for BOTH Add and Overwrite eye-open deltas.
     if let Some(n) = pick_best(
         &|f| {
-            let eye_wide = f.eye_open.map(|e| (e - 1.0).max(0.0)).unwrap_or(0.0);
+            let l = f.eye_open_l_delta.unwrap_or(0.0);
+            let r = f.eye_open_r_delta.unwrap_or(0.0);
+            let eye_wide = ((l + r) * 0.5).max(0.0);
             eye_wide * 2.0 + f.brow_y.max(0.0) * 1.5 + f.mouth_open.max(0.0) * 1.5
         },
         0.35,
     ) {
         mapping.insert("surprised".into(), n);
     }
+    // BUG-2 FIX: Smirk works for single-eye winks (missing side defaults to delta 0.0).
     if let Some(n) = pick_best(
         &|f| {
-            let eye_asym = match (f.eye_open_l, f.eye_open_r) {
-                (Some(l), Some(r)) => (l - r).abs(),
-                _ => 0.0,
-            };
+            let eye_asym = (f.eye_open_l_delta.unwrap_or(0.0) - f.eye_open_r_delta.unwrap_or(0.0)).abs();
             eye_asym * 2.0 + f.brow_asym * 1.2 + f.mouth_form.max(0.0) * 0.6
         },
         0.35,
@@ -782,6 +765,31 @@ fn auto_generate_expression_mapping(
         0.25,
     ) {
         mapping.insert("thinking".into(), n);
+    }
+
+    // Dynamic fallback matching canonical English emotion names against file/cdi3 labels (zero hardcoded foreign word lists)
+    for emotion in [
+        "happy",
+        "sad",
+        "angry",
+        "surprised",
+        "excited",
+        "embarrassed",
+        "thinking",
+        "blush",
+        "smirk",
+        "scared",
+        "disgusted",
+    ] {
+        if mapping.contains_key(emotion) {
+            continue;
+        }
+        if let Some((n, _)) = profiles.iter().find(|(name, f)| {
+            let hay = format!("{} {}", name.to_lowercase(), f.active_labels.join(" "));
+            hay.contains(emotion)
+        }) {
+            mapping.insert(emotion.to_string(), n.clone());
+        }
     }
 
     if mapping.is_empty() {
@@ -1118,13 +1126,20 @@ pub async fn pick_live2d_model_source(mode: Option<String>) -> Result<Option<Str
 pub fn auto_map_live2d_model(
     state: State<Arc<AppState>>,
     model_id: String,
+    overwrite: Option<bool>,
 ) -> Result<HashMap<String, String>, String> {
     require_id(&model_id)?;
     let model_dir = state.data_dir.join("models").join("live2d").join(&model_id);
     if !model_dir.is_dir() {
         return Err(format!("Model folder not found: {model_id}"));
     }
-    Ok(auto_generate_expression_mapping(&state.data_dir, &model_id, &model_dir).unwrap_or_default())
+    Ok(auto_generate_expression_mapping_with_opts(
+        &state.data_dir,
+        &model_id,
+        &model_dir,
+        overwrite.unwrap_or(true),
+    )
+    .unwrap_or_default())
 }
 
 #[tauri::command]
@@ -1339,6 +1354,83 @@ mod tests {
         assert_eq!(map_json.get("sad").map(String::as_str), Some("泪珠"));
         assert_eq!(map_json.get("blush").map(String::as_str), Some("기쁨_cheek"));
         assert_eq!(map_json.get("surprised").map(String::as_str), Some("удивление"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn auto_map_bug1_bug2_and_multiply_guards() {
+        let tmp = std::env::temp_dir().join(format!("asuna_l2d_bug12_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let data_dir = tmp.join("data");
+        let src = tmp.join("src").join("kaguya_test");
+        fs::create_dir_all(&src).unwrap();
+
+        let write_exp = |fname: &str, params: Value| {
+            let j = serde_json::json!({ "Type": "Live2D Expression", "Parameters": params });
+            fs::write(src.join(fname), serde_json::to_string(&j).unwrap()).unwrap();
+        };
+        // Loose custom toggle with magnitude 1.0 -> must NOT be mapped to neutral
+        write_exp("泪珠.exp3.json", serde_json::json!([
+            { "Id": "ParamExpression_2", "Value": 1.0, "Blend": "Add" }
+        ]));
+        // Add-blend wide eyes -> must map to surprised
+        write_exp("wide_add.exp3.json", serde_json::json!([
+            { "Id": "ParamEyeLOpen", "Value": 0.35, "Blend": "Add" },
+            { "Id": "ParamEyeROpen", "Value": 0.35, "Blend": "Add" }
+        ]));
+        // Single-eye wink (missing R eye) -> must map to smirk
+        write_exp("wink_l.exp3.json", serde_json::json!([
+            { "Id": "ParamEyeLOpen", "Value": 0.0, "Blend": "Overwrite" }
+        ]));
+        // Multiply=0.0 cheek -> must NOT map to blush
+        write_exp("cheek_off.exp3.json", serde_json::json!([
+            { "Id": "ParamCheek", "Value": 0.0, "Blend": "Multiply" }
+        ]));
+        // cdi3.json present in bundle
+        fs::write(
+            src.join("model.cdi3.json"),
+            serde_json::json!({
+                "Version": 3,
+                "Parameters": [{ "Id": "ParamExpression_2", "GroupId": "", "Name": "泪珠" }],
+                "ParameterGroups": [],
+                "Parts": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            src.join("model.model3.json"),
+            serde_json::json!({
+                "Version": 3,
+                "FileReferences": {
+                    "Moc": "model.moc3",
+                    "DisplayInfo": "model.cdi3.json"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(src.join("model.moc3"), b"MOC3").unwrap();
+
+        let entry = import_live2d_model_impl(&data_dir, &src, None).unwrap();
+        let map_json: HashMap<String, String> = serde_json::from_str(
+            &fs::read_to_string(
+                data_dir
+                    .join("models/expression_mappings")
+                    .join(format!("{}.json", entry.id)),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        // BUG-1: active crying toggle never mis-mapped to neutral
+        assert_ne!(map_json.get("neutral").map(String::as_str), Some("泪珠"));
+        // BUG-2: Add-blend eye open -> surprised; single-eye wink -> smirk
+        assert_eq!(map_json.get("surprised").map(String::as_str), Some("wide_add"));
+        assert_eq!(map_json.get("smirk").map(String::as_str), Some("wink_l"));
+        // Multiply=0.0 cheek never mapped to blush
+        assert_eq!(map_json.get("blush"), None);
 
         let _ = fs::remove_dir_all(&tmp);
     }
