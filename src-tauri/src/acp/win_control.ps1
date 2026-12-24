@@ -879,7 +879,7 @@ function Invoke-MouseAction([string]$Act, [int]$PosX, [int]$PosY, [int]$EndX, [i
 function Find-UIElements([string]$WindowTarget, [string]$SearchQuery, [int]$MaxItems) {
     $roots = @()
     if ([string]::IsNullOrWhiteSpace($WindowTarget) -or $WindowTarget -eq "overlay" -or $WindowTarget -eq "screen") {
-        $asunaPids = @(Get-Process -Name "meuxe-desktop" -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+        $asunaPids = @(Get-Process -Name "asuna-desktop" -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
         foreach ($hwnd in [MeuxeWin32]::GetVisibleTopWindows()) {
             try {
                 $pidOut = [uint32]0
@@ -1711,7 +1711,7 @@ switch ($Command) {
             $fgProc = if ($fgPid -gt 0) { Get-Process -Id $fgPid -ErrorAction SilentlyContinue } else { $null }
             if (-not $fgProc -or $fgProc.ProcessName -match 'meuxe|asuna') {
                 $fallback = Get-WindowProcesses | Where-Object {
-                    $_.ProcessName -notmatch '^(meuxe-desktop|asuna|ApplicationFrameHost|TextInputHost|ShellExperienceHost|SearchHost)$'
+                    $_.ProcessName -notmatch '^(asuna-desktop|meuxe-desktop|asuna|ApplicationFrameHost|TextInputHost|ShellExperienceHost|SearchHost)$'
                 } | Select-Object -First 1
                 if ($fallback) {
                     $targetProc = Focus-TargetWindow $fallback.ProcessName
@@ -1729,7 +1729,7 @@ switch ($Command) {
                     if ($isScroll) {
                         # Pick an uncovered content point away from left sidebars and outside Asuna's window rect
                         $asunaRects = @()
-                        foreach ($ap in (Get-Process -Name "meuxe-desktop" -ErrorAction SilentlyContinue)) {
+                        foreach ($ap in (Get-Process -Name "asuna-desktop" -ErrorAction SilentlyContinue)) {
                             if ($ap.MainWindowHandle -ne [IntPtr]::Zero) {
                                 $ar = New-Object MeuxeWin32+RECT
                                 if ([MeuxeWin32]::GetWindowRect($ap.MainWindowHandle, [ref]$ar)) {

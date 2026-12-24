@@ -80,7 +80,7 @@ tauri-build = { version = "2.6" }
     const notes = loadReleaseNotes();
     expect(notes.version).toBe(version);
     expect(notes.tag).toBe(`v${version}`);
-    expect(notes.name).toBe(`Meuxe v${version}`);
+    expect(notes.name).toBe(`Asuna v${version}`);
     expect(notes.body).toContain("### Fixed");
     expect(notes.body).toContain("Known limits");
     expect(notes.body).not.toContain("## [");

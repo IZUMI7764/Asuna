@@ -73,7 +73,7 @@ export function loadReleaseNotes(repoRoot = root) {
   const body = extractChangelogSection(changelog, version);
   return {
     version,
-    name: `Meuxe v${version}`,
+    name: `Asuna v${version}`,
     tag: `v${version}`,
     body,
   };

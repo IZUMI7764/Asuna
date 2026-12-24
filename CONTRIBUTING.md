@@ -76,6 +76,6 @@ fields outside the generated wire types.
 ACP model selection is tested against an in-memory agent using both session
 configuration options and the older model API. To check discovery with a real
 installed, signed-in agent, set `MEUXE_ACP_SMOKE_DATA_DIR` to your app data directory
-and run `cargo test -p meuxe-desktop live_model_discovery_smoke -- --ignored --nocapture`.
+and run `cargo test -p asuna-desktop live_model_discovery_smoke -- --ignored --nocapture`.
 This check opens a temporary ACP connection, requests its model list, and closes
 it without sending a chat prompt or granting tool permissions.

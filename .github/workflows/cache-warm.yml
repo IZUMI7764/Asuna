@@ -56,4 +56,4 @@ jobs:
           rust-target: ${{ matrix.rust_target }}
 
       - name: Compile release binary
-        run: cargo build --release -p meuxe-desktop ${{ matrix.cargo_args }}
+        run: cargo build --release -p asuna-desktop ${{ matrix.cargo_args }}

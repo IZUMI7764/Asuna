@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Renders Meuxe app icons from source/icon.svg via Playwright, then runs `tauri icon`.
+ * Renders Asuna app icons from source/icon.svg via Playwright, then runs `tauri icon`.
  * Run from repo root: node scripts/generate-icons.mjs  (or npm run icons)
  */
 import { spawn } from "node:child_process";
@@ -12,7 +12,7 @@ import { chromium } from "playwright";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
-const tmpDir = "/tmp/meuxe-icons";
+const tmpDir = "/tmp/asuna-icons";
 const iconsDir = path.join(root, "src-tauri/icons");
 const trayDir = path.join(iconsDir, "tray");
 const sourceSvgPath = path.join(iconsDir, "source/icon.svg");
