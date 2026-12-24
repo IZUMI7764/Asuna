@@ -1,4 +1,3 @@
-use crate::bundled_assets::copy_dir_recursive;
 use crate::commands::require_id;
 use crate::AppState;
 use meuxe_core::character::slugify;
@@ -150,32 +149,16 @@ pub async fn models_import_live2d_dialog(
                 return Ok(None);
             };
 
-        if !contains_live2d_model(&source_dir) {
-            return Err("Selected folder does not contain a Live2D .model3.json file.".to_string());
-        }
-
-        let models_root = data_dir.join("models").join("live2d");
-        fs::create_dir_all(&models_root).map_err(|e| e.to_string())?;
-
-        let base_name = source_dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(slugify)
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "live2d_model".to_string());
-
-        let target_dir = unique_dir_path(&models_root, &base_name);
-        copy_dir_recursive(&source_dir, &target_dir).map_err(|e| e.to_string())?;
-
-        let imported_id = target_dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| "Failed to determine imported model id.".to_string())?;
+        let entry = crate::commands::live2d_models::import_live2d_model_impl(
+            &data_dir,
+            &source_dir,
+            None,
+        )?;
 
         let imported = meuxe_core::character::list_models(&data_dir)
             .map_err(|e| e.to_string())?
             .into_iter()
-            .find(|model| model.id == imported_id)
+            .find(|model| model.id == entry.id)
             .ok_or_else(|| {
                 "Imported Live2D model was copied but could not be indexed.".to_string()
             })?;
@@ -339,28 +322,6 @@ fn unique_dir_path(root: &Path, base_name: &str) -> PathBuf {
     }
 
     candidate
-}
-
-fn contains_live2d_model(dir: &Path) -> bool {
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file() {
-                if path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .map(|name| name.ends_with(".model3.json"))
-                    .unwrap_or(false)
-                {
-                    return true;
-                }
-            } else if path.is_dir() && contains_live2d_model(&path) {
-                return true;
-            }
-        }
-    }
-
-    false
 }
 
 #[cfg(test)]

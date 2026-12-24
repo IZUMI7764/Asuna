@@ -148,11 +148,28 @@ function categorizeParam(id: string): Live2DParamCategory {
   return "other";
 }
 
+function fnv1aHex(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i += 1) {
+    hash ^= bytes[i];
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
 export function computeLive2DStudioId(modelPath: string, fallback = "live2d"): string {
   const parts = modelPath.replace(/\\/g, "/").split("/").filter(Boolean);
   const stem = (parts.pop() || fallback).replace(/\.model3\.json$/i, "");
   const folder = parts.pop() || "";
-  return (folder ? `${folder}_${stem}` : stem).replace(/[^\p{L}\p{N}_-]/gu, "_");
+  const raw = folder ? `${folder}_${stem}` : stem;
+  const sanitized = raw.replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (/[^a-zA-Z0-9_-]/.test(raw)) {
+    const base = sanitized.replace(/^_+|_+$/g, "");
+    const hash = fnv1aHex(raw.toLowerCase());
+    return base ? `${base}_${hash}` : `l2d_${hash}`;
+  }
+  return sanitized;
 }
 
 export function normalizeExpressionStem(raw: string): string {
