@@ -218,6 +218,53 @@ export function Live2DStudioDrawer({
     return catalog.parts.filter((p) => !q || p.id.toLowerCase().includes(q));
   }, [catalog, paramCategory, paramSearch]);
 
+  const handleImportFromPath = useCallback(async (sourcePath: string) => {
+    setImportingModel(true);
+    setModelsError(null);
+    setModelsSuccess(null);
+    try {
+      const imported = await importLive2DModel(sourcePath);
+      if (switchAfterImport && activeCompanionId) {
+        await setCompanionLive2DModel(activeCompanionId, imported.id);
+        onModelChanged?.(imported.id);
+        setModelsSuccess(`Imported and switched to "${imported.displayName}".`);
+      } else {
+        setModelsSuccess(`Imported "${imported.displayName}".`);
+      }
+      await loadModels();
+    } catch (err) {
+      setModelsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImportingModel(false);
+    }
+  }, [switchAfterImport, activeCompanionId, onModelChanged, loadModels]);
+
+  const importFromPathRef = useRef(handleImportFromPath);
+  importFromPathRef.current = handleImportFromPath;
+
+  useEffect(() => {
+    if (!open || tab !== "models") return;
+    let active = true;
+    const unlistenPromise = getCurrentWebviewWindow().onDragDropEvent((event) => {
+      if (!active) return;
+      if (event.payload.type === "over" || event.payload.type === "enter") {
+        setModelsDragOver(true);
+      } else if (event.payload.type === "leave") {
+        setModelsDragOver(false);
+      } else if (event.payload.type === "drop") {
+        setModelsDragOver(false);
+        const dropped = event.payload.paths?.[0];
+        if (dropped) {
+          void importFromPathRef.current(dropped);
+        }
+      }
+    });
+    return () => {
+      active = false;
+      void unlistenPromise.then((fn) => fn());
+    };
+  }, [open, tab]);
+
   if (!open) return null;
 
   const persistOverrides = async (nextProps: Record<string, boolean>, nextMode = choreographyMode) => {
@@ -363,53 +410,6 @@ export function Live2DStudioDrawer({
       setSwitchingModelId(null);
     }
   };
-
-  const handleImportFromPath = useCallback(async (sourcePath: string) => {
-    setImportingModel(true);
-    setModelsError(null);
-    setModelsSuccess(null);
-    try {
-      const imported = await importLive2DModel(sourcePath);
-      if (switchAfterImport && activeCompanionId) {
-        await setCompanionLive2DModel(activeCompanionId, imported.id);
-        onModelChanged?.(imported.id);
-        setModelsSuccess(`Imported and switched to "${imported.displayName}".`);
-      } else {
-        setModelsSuccess(`Imported "${imported.displayName}".`);
-      }
-      await loadModels();
-    } catch (err) {
-      setModelsError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setImportingModel(false);
-    }
-  }, [switchAfterImport, activeCompanionId, onModelChanged, loadModels]);
-
-  const importFromPathRef = useRef(handleImportFromPath);
-  importFromPathRef.current = handleImportFromPath;
-
-  useEffect(() => {
-    if (!open || tab !== "models") return;
-    let active = true;
-    const unlistenPromise = getCurrentWebviewWindow().onDragDropEvent((event) => {
-      if (!active) return;
-      if (event.payload.type === "over" || event.payload.type === "enter") {
-        setModelsDragOver(true);
-      } else if (event.payload.type === "leave") {
-        setModelsDragOver(false);
-      } else if (event.payload.type === "drop") {
-        setModelsDragOver(false);
-        const dropped = event.payload.paths?.[0];
-        if (dropped) {
-          void importFromPathRef.current(dropped);
-        }
-      }
-    });
-    return () => {
-      active = false;
-      void unlistenPromise.then((fn) => fn());
-    };
-  }, [open, tab]);
 
   const handleImportModelClick = async (mode: "folder" | "file" = "folder") => {
     try {
