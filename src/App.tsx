@@ -16,6 +16,8 @@ import { MiniWidget } from "./components/MiniWidget";
 import { FreeroamPet } from "./components/FreeroamPet";
 import { StageEmptyState } from "./components/stage/StageEmptyState";
 import { SubtitleBar } from "./components/stage/SubtitleBar";
+import { TodayPill } from "./components/stage/TodayPill";
+import { FocusTimerPill } from "./components/stage/FocusTimerPill";
 import { VibePopover, type StageModesState } from "./components/stage/VibePopover";
 import { BondPanel } from "./components/stage/BondPanel";
 import { KeyboardCheatsheet } from "./components/stage/KeyboardCheatsheet";
@@ -1146,6 +1148,32 @@ function App() {
               {dragOverlayOpen && (
                 <div className="pointer-events-none absolute inset-4 z-40 flex items-center justify-center rounded-panel border-2 border-dashed border-accent-400 bg-surface/80 backdrop-blur-sm">
                   <p className="text-sm font-semibold text-ink">Drop images or clips to share</p>
+                </div>
+              )}
+              {/* Group 3.14 & 3.16: Quiet Today + Focus Timer pills */}
+              {!isMiniMode && !isFreeroamMode && !addCharacterOpen && (
+                <div className="pointer-events-auto absolute left-4 top-16 z-20 flex flex-col items-start gap-1.5">
+                  <TodayPill
+                    expression={currentExpression}
+                    characterName={charName}
+                    onOpenBond={() => {
+                      setHistoryOpen(true);
+                    }}
+                  />
+                  <FocusTimerPill
+                    onComplete={(phase) => {
+                      live2dCtrlRef.current?.playGesture(
+                        phase === "focus" ? "victory_cheer" : "happy_sway",
+                      );
+                      setCurrentExpression("happy");
+                      showStageReaction(
+                        phase === "focus"
+                          ? "Sprint done! Take a quick breather and grab water."
+                          : "Break's up—ready for another round?",
+                        5000,
+                      );
+                    }}
+                  />
                 </div>
               )}
               {!addCharacterOpen ? avatarCanvas : null}

@@ -7,11 +7,31 @@ import {
   longMemoryGet,
 } from "../../api/tauri";
 import type { MemorySnapshot } from "../../types";
+import { resolveMoodPalette } from "../../lib/moodTheme";
+import { Mascot } from "../ui";
 import {
   loadPinnedMessages,
   unpinMessage,
   type PinnedMessage,
 } from "../../lib/chatExtras";
+
+type BondTab = "timeline" | "firsts" | "keepsakes" | "rituals" | "favorites";
+
+function dayLabelFor(ts?: string): string {
+  if (!ts) return "Earlier";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return "Earlier";
+  const today = new Date();
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate();
+  if (sameDay(d, today)) return "Today";
+  const yest = new Date(today);
+  yest.setDate(today.getDate() - 1);
+  if (sameDay(d, yest)) return "Yesterday";
+  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(d);
+}
 
 interface RitualItem {
   id: string;
@@ -43,6 +63,8 @@ export function BondPanel({
   const [loading, setLoading] = useState(true);
   const [newFirst, setNewFirst] = useState("");
   const [addingFirst, setAddingFirst] = useState(false);
+  const [activeTab, setActiveTab] = useState<BondTab>("timeline");
+  const [search, setSearch] = useState("");
   const [pinned, setPinned] = useState<PinnedMessage[]>(() =>
     characterId ? loadPinnedMessages(characterId) : [],
   );
@@ -121,9 +143,92 @@ export function BondPanel({
     : `${characterName} is glad you're here.`;
 
   const threads = snapshot?.bond?.threads ?? [];
+  const q = search.trim().toLowerCase();
+  const moments = (snapshot?.moments ?? []).filter((m) =>
+    !q || (m.summary || "").toLowerCase().includes(q) || (m.feeling || "").toLowerCase().includes(q),
+  );
+  const filteredPinned = pinned.filter((p) =>
+    !q || p.text.toLowerCase().includes(q) || p.speaker.toLowerCase().includes(q),
+  );
+  const groupedMoments = moments.reduce<Array<{ label: string; items: typeof moments }>>((acc, m) => {
+    const label = dayLabelFor(m.at);
+    const last = acc[acc.length - 1];
+    if (last && last.label === label) last.items.push(m);
+    else acc.push({ label, items: [m] });
+    return acc;
+  }, []);
+  const tabs: Array<{ id: BondTab; label: string }> = [
+    { id: "timeline", label: "Timeline" },
+    { id: "firsts", label: "Firsts" },
+    { id: "keepsakes", label: "Keepsakes" },
+    { id: "rituals", label: "Rituals" },
+    { id: "favorites", label: "Favorites" },
+  ];
 
   return (
     <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4 scrollbar-thin">
+      <input
+        type="search"
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+        placeholder="Search moments & favorites…"
+        className="w-full rounded-full bg-well px-3.5 py-1.5 text-xs text-ink outline-none placeholder:text-ink-3"
+      />
+      <div className="flex flex-wrap gap-1">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setActiveTab(t.id)}
+            className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+              activeTab === t.id
+                ? "bg-accent-100 text-accent-700"
+                : "bg-well text-ink-2 hover:bg-well-2 hover:text-ink"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === "timeline" && (
+        <div className="rounded-card bg-surface-2 p-3.5 shadow-soft">
+          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
+            Moments together
+          </p>
+          {groupedMoments.length === 0 ? (
+            <div className="flex flex-col items-center py-4 text-center">
+              <Mascot mood="neutral" className="h-10 w-10" />
+              <p className="mt-2 text-xs text-ink-3">No matching moments yet.</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {groupedMoments.map((group) => (
+                <div key={group.label}>
+                  <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-ink-3">
+                    {group.label}
+                  </p>
+                  <div className="space-y-2 border-l border-line pl-3">
+                    {group.items.map((m) => {
+                      const dotColor = resolveMoodPalette(m.feeling || "neutral").accent400;
+                      return (
+                        <div key={m.id} className="relative rounded-lg bg-well px-2.5 py-1.5 text-xs">
+                          <span
+                            className="absolute -left-[17px] top-2.5 h-2 w-2 rounded-full"
+                            style={{ backgroundColor: dotColor }}
+                          />
+                          <p className="text-ink">{m.summary}</p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="rounded-card bg-surface-2 p-3.5 shadow-soft">
         <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-3">
           Right now
@@ -223,13 +328,13 @@ export function BondPanel({
 
       <div className="rounded-card bg-surface-2 p-3.5 shadow-soft">
         <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-ink-3">
-          Favorites ({pinned.length})
+          Favorites ({filteredPinned.length})
         </p>
-        {pinned.length === 0 ? (
+        {filteredPinned.length === 0 ? (
           <p className="text-xs text-ink-3">Pin a chat bubble to keep favorite lines here.</p>
         ) : (
           <ul className="space-y-1.5 text-xs text-ink-2">
-            {pinned.slice(0, 8).map((p) => (
+            {filteredPinned.slice(0, 8).map((p) => (
               <li key={p.id} className="flex items-start justify-between gap-2 rounded-lg bg-well px-2.5 py-2">
                 <div className="min-w-0">
                   <p className="text-[10px] font-semibold uppercase tracking-wide text-ink-3">
