@@ -24,6 +24,7 @@ import {
   saveWardrobePreset,
   type WardrobePreset,
 } from "./WardrobeStrip";
+import { KeyframeTimeline, type TimelineKeyframe } from "./KeyframeTimeline";
 
 type StudioTab = "motions" | "expressions" | "params" | "creator" | "hits";
 
@@ -101,6 +102,7 @@ export function Live2DStudioDrawer({
     { time: 1.2, value: -8, easing: "smooth" },
     { time: 1.8, value: 0, easing: "smooth" },
   ]);
+  const [playheadSec, setPlayheadSec] = useState(0);
   const [importJsonText, setImportJsonText] = useState("");
 
   // Hit area bindings
@@ -290,6 +292,29 @@ export function Live2DStudioDrawer({
     { id: "creator", label: "Creator" },
     { id: "hits", label: "Hits" },
   ];
+
+  const activeCreatorParam = catalog?.parameters.find((p) => p.id === creatorParam);
+  const scrubCreatorParam = (timeSec: number) => {
+    setPlayheadSec(timeSec);
+    if (!controller || creatorKeys.length === 0) return;
+    const sorted = [...creatorKeys].sort((a, b) => a.time - b.time);
+    let val = sorted[0].value;
+    if (timeSec >= sorted[sorted.length - 1].time) {
+      val = sorted[sorted.length - 1].value;
+    } else {
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const a = sorted[i];
+        const b = sorted[i + 1];
+        if (timeSec >= a.time && timeSec <= b.time) {
+          const span = Math.max(0.0001, b.time - a.time);
+          const t = (timeSec - a.time) / span;
+          val = a.value + (b.value - a.value) * t;
+          break;
+        }
+      }
+    }
+    controller.setParameter(creatorParam, val, 0);
+  };
 
   return (
     <aside className="squircle flex w-[410px] shrink-0 flex-col overflow-hidden rounded-panel bg-surface shadow-soft animate-rise-in">
@@ -752,6 +777,24 @@ export function Live2DStudioDrawer({
                   + Key
                 </button>
               </div>
+              <KeyframeTimeline
+                paramId={creatorParam}
+                durationSec={clipDuration}
+                min={activeCreatorParam?.min ?? -30}
+                max={activeCreatorParam?.max ?? 30}
+                keyframes={creatorKeys.map((k) => ({ time: k.time, value: k.value }))}
+                playheadSec={playheadSec}
+                onScrub={scrubCreatorParam}
+                onChange={(next: TimelineKeyframe[]) => {
+                  setCreatorKeys((prev) =>
+                    next.map((n, idx) => ({
+                      time: n.time,
+                      value: n.value,
+                      easing: prev[idx]?.easing ?? "smooth",
+                    })),
+                  );
+                }}
+              />
               {creatorKeys.map((k, idx) => (
                 <div key={idx} className="flex items-center gap-1.5">
                   <input

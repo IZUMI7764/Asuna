@@ -137,14 +137,24 @@ export function MiniWidget({
               const w = sz.width / scale;
               const monX = mon.position.x / scale;
               const monW = mon.size.width / scale;
-              if (x - monX < 28) {
+              let snapped = false;
+              if (x - monX < 28 && Math.abs(x - monX) >= 1) {
                 x = monX;
+                snapped = true;
                 setDockEdge("left");
-              } else if (monX + monW - (x + w) < 28) {
+              } else if (x - monX < 1) {
+                setDockEdge("left");
+              } else if (monX + monW - (x + w) < 28 && Math.abs(monX + monW - (x + w)) >= 1) {
                 x = monX + monW - w;
+                snapped = true;
+                setDockEdge("right");
+              } else if (monX + monW - (x + w) < 1) {
                 setDockEdge("right");
               } else {
                 setDockEdge(null);
+              }
+              if (snapped) {
+                await win.setPosition(new LogicalPosition(Math.round(x), Math.round(y)));
               }
               saveWindowPos("mini", monitorSignature(mon.size.width, mon.size.height, scale), { x, y });
             } catch {

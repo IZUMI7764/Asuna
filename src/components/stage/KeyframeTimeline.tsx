@@ -40,6 +40,8 @@ export function KeyframeTimeline({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         if (e.shiftKey && future.length > 0) {
           e.preventDefault();
@@ -96,6 +98,9 @@ export function KeyframeTimeline({
       </div>
       <div
         ref={trackRef}
+        onPointerDown={(e) => {
+          onScrub(timeFromClientX(e.clientX));
+        }}
         onPointerMove={handlePointerMove}
         onPointerUp={() => setDraggingIdx(null)}
         onPointerLeave={() => setDraggingIdx(null)}
