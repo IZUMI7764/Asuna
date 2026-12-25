@@ -19,7 +19,7 @@ export function HistoryDrawer({
   if (!open) return null;
 
   return (
-    <aside className="squircle flex w-[380px] shrink-0 flex-col overflow-hidden rounded-panel bg-surface shadow-soft animate-rise-in">
+    <aside className="squircle fixed inset-0 z-40 flex w-full shrink-0 flex-col overflow-hidden bg-surface pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-soft animate-rise-in sm:static sm:z-auto sm:w-[380px] sm:rounded-panel sm:p-0">
       <div className="flex items-center justify-between gap-2 px-5 pt-4 pb-3">
         {bondContent ? (
           <div className="flex items-center gap-1 rounded-full bg-well p-0.5">

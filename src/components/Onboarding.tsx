@@ -17,6 +17,7 @@ import {
 } from "../lib/ttsPresets";
 import { AgentSection } from "./settings/AgentSection";
 import { TtsSection } from "./settings/TtsSection";
+import { isMobilePlatform } from "../lib/platform";
 import { CompanionAvatarPreview } from "./onboarding/CompanionAvatarPreview";
 import {
   OnboardingDefaultLookPicker,
@@ -223,8 +224,7 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
     };
   }, []);
 
-  const isMobile =
-    typeof navigator !== "undefined" && /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+  const isMobile = isMobilePlatform();
 
   const canProceed = (): boolean => {
     switch (step) {

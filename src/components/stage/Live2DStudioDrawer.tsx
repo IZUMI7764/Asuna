@@ -510,7 +510,7 @@ export function Live2DStudioDrawer({
   };
 
   return (
-    <aside className="squircle flex w-[410px] shrink-0 flex-col overflow-hidden rounded-panel bg-surface shadow-soft animate-rise-in">
+    <aside className="squircle fixed inset-0 z-40 flex w-full shrink-0 flex-col overflow-hidden bg-surface pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-soft animate-rise-in sm:static sm:z-auto sm:w-[410px] sm:rounded-panel sm:p-0">
       <div className="flex items-center justify-between gap-2 px-4 pt-4 pb-2">
         <div>
           <p className="text-sm font-semibold text-ink">Live2D Studio</p>

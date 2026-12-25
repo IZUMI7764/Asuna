@@ -27,6 +27,7 @@ import { TtsSection } from "./settings/TtsSection";
 import { UpdatesSection } from "./settings/UpdatesSection";
 import { WhisperDownloadCard } from "./voice/WhisperDownloadCard";
 import { useVoice } from "../hooks/useVoice";
+import { isMobilePlatform } from "../lib/platform";
 import type { AcpAgentPresetId } from "../lib/agentPresets";
 import {
   AppWindowIcon,
@@ -258,6 +259,11 @@ export function Settings({
   const [resetError, setResetError] = useState<string | null>(null);
   const [resettingOnboarding, setResettingOnboarding] = useState(false);
   const [onboardingResetError, setOnboardingResetError] = useState<string | null>(null);
+  const [llmBaseUrl, setLlmBaseUrl] = useState("https://api.openai.com/v1");
+  const [llmModel, setLlmModel] = useState("gpt-4o-mini");
+  const [llmApiKey, setLlmApiKey] = useState("");
+  const [llmProvider, setLlmProvider] = useState("openai");
+  const isMobile = isMobilePlatform();
 
   const deriveConfigured = (cfg: AppConfig) => {
     const ttsConfigured: Record<string, { configured: boolean; voice: string }> = {};
@@ -297,6 +303,10 @@ export function Settings({
         setAgentModel(cfg.agent?.model || "");
         setAgentArgs((cfg.agent?.args || []).join(" "));
         setAutoApproveTools(cfg.agent?.auto_approve_tools ?? false);
+        setLlmProvider(cfg.llm?.provider || "openai");
+        setLlmBaseUrl(cfg.llm?.base_url || "https://api.openai.com/v1");
+        setLlmModel(cfg.llm?.model || "gpt-4o-mini");
+        setLlmApiKey("");
         setVoiceWakeup(cfg.voice_wakeup ?? false);
         setAlwaysOnTop(cfg.always_on_top ?? false);
       })
@@ -339,6 +349,12 @@ export function Settings({
         program: agentProgram,
         args: agentArgs.trim() ? agentArgs.trim().split(/\s+/) : [],
         auto_approve_tools: autoApproveTools,
+      },
+      llm: {
+        provider: llmProvider,
+        base_url: llmBaseUrl.trim(),
+        model: llmModel.trim(),
+        api_key: llmApiKey.trim() || config?.llm?.api_key,
       },
     };
     if (ttsApiKey && update.tts) {
@@ -629,6 +645,69 @@ export function Settings({
     }
 
     if (page === "llm") {
+      if (isMobile) {
+        const LLM_PRESETS = [
+          { id: "openai", label: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+          { id: "openrouter", label: "OpenRouter", url: "https://openrouter.ai/api/v1", model: "google/gemini-2.0-flash-001" },
+          { id: "gemini", label: "Gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.0-flash" },
+          { id: "groq", label: "Groq", url: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
+        ];
+        return (
+          <div className="space-y-5">
+            <Notice tone="neutral">
+              On Android, Asuna chats directly with any OpenAI-compatible API key stored locally on your phone.
+            </Notice>
+
+            <div className="flex flex-wrap gap-2">
+              {LLM_PRESETS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => {
+                    setLlmProvider(p.id);
+                    setLlmBaseUrl(p.url);
+                    setLlmModel(p.model);
+                  }}
+                  className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                    llmProvider === p.id ? "bg-ink text-white" : "bg-well text-ink-2"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            <Surface tone="raised" elevation="soft" className="space-y-4 p-4">
+              <Field label="Base URL">
+                <Input
+                  value={llmBaseUrl}
+                  onChange={(e) => setLlmBaseUrl(e.target.value)}
+                  placeholder="https://api.openai.com/v1"
+                />
+              </Field>
+              <Field label="Model">
+                <Input
+                  value={llmModel}
+                  onChange={(e) => setLlmModel(e.target.value)}
+                  placeholder="gpt-4o-mini"
+                />
+              </Field>
+              <Field label="API Key">
+                <Input
+                  type="password"
+                  value={llmApiKey}
+                  onChange={(e) => setLlmApiKey(e.target.value)}
+                  placeholder={config?.llm?.api_key ? "Saved (paste new key to replace)" : "sk-..."}
+                />
+              </Field>
+            </Surface>
+
+            <Button variant="primary" loading={saving} onClick={handleSave}>
+              {saved ? "Saved!" : "Save LLM settings"}
+            </Button>
+          </div>
+        );
+      }
       return (
         <div className="space-y-6">
           <AgentSection
@@ -832,7 +911,7 @@ export function Settings({
   };
 
   return (
-    <div className="fixed inset-0 z-[120] flex animate-fade-in items-center justify-center p-4 sm:p-6">
+    <div className="fixed inset-0 z-[120] flex animate-fade-in items-center justify-center p-0 sm:p-6">
       <button
         type="button"
         aria-label="Close settings"
@@ -843,46 +922,46 @@ export function Settings({
         radius="sheet"
         tone="surface"
         elevation="pop"
-        className="relative flex h-[min(760px,92vh)] w-full max-w-4xl animate-pop-in overflow-hidden"
+        className="relative flex h-full w-full max-w-4xl flex-col animate-pop-in overflow-hidden rounded-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:h-[min(760px,92vh)] sm:flex-row sm:rounded-sheet sm:p-0"
       >
-        <nav className="flex w-60 shrink-0 flex-col bg-well/60 p-4">
-          <div className="flex items-center gap-2.5 px-3 pb-2">
+        <nav className="flex shrink-0 flex-row items-center gap-1 overflow-x-auto bg-well/60 px-3 py-2 sm:w-60 sm:flex-col sm:items-stretch sm:overflow-visible sm:p-4 scrollbar-thin">
+          <div className="hidden items-center gap-2.5 px-3 pb-2 sm:flex">
             <MeuxeMark className="h-8 w-8" />
             <span className="text-[15px] font-bold text-ink">Settings</span>
           </div>
 
-          <p className="px-3 pb-1 pt-4 text-[11px] font-semibold text-ink-4">Companion</p>
-          <div className="space-y-0.5">
+          <p className="hidden px-3 pb-1 pt-4 text-[11px] font-semibold text-ink-4 sm:block">Companion</p>
+          <div className="flex shrink-0 gap-1 sm:flex-col sm:space-y-0.5">
             {COMPANION_NAV.map((item) => (
               <NavButton key={item.id} item={item} active={page === item.id} onSelect={() => setPage(item.id)} />
             ))}
           </div>
 
-          <p className="px-3 pb-1 pt-4 text-[11px] font-semibold text-ink-4">You</p>
-          <div className="space-y-0.5">
+          <p className="hidden px-3 pb-1 pt-4 text-[11px] font-semibold text-ink-4 sm:block">You</p>
+          <div className="flex shrink-0 gap-1 sm:flex-col sm:space-y-0.5">
             {YOU_NAV.map((item) => (
               <NavButton key={item.id} item={item} active={page === item.id} onSelect={() => setPage(item.id)} />
             ))}
           </div>
 
-          <div className="mt-auto pt-6">
+          <div className="mt-auto hidden pt-6 sm:block">
             <AsciiAccent rows={3} cols={20} density={0.8} fade="both" />
             <p className="mt-2 text-[11px] text-ink-4">Local-first · nothing leaves this device unless you choose.</p>
           </div>
         </nav>
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="flex items-start justify-between gap-4 px-8 pb-4 pt-7">
+          <header className="flex items-start justify-between gap-4 px-5 pb-3 pt-4 sm:px-8 sm:pb-4 sm:pt-7">
             <div>
-              <h2 className="text-[22px] font-bold tracking-tight text-ink">{meta.title}</h2>
-              <p className="mt-1 text-sm text-ink-2">{meta.description}</p>
+              <h2 className="text-lg font-bold tracking-tight text-ink sm:text-[22px]">{meta.title}</h2>
+              <p className="mt-0.5 text-xs text-ink-2 sm:mt-1 sm:text-sm">{meta.description}</p>
             </div>
             <IconButton label="Close" size="sm" variant="ghost" onClick={onClose}>
               <CloseIcon className="h-4 w-4" />
             </IconButton>
           </header>
 
-          <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-8 pb-8">
+          <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-5 pb-8 sm:px-8">
             {saveError && (
               <Notice tone="danger" className="mb-4">{saveError}</Notice>
             )}

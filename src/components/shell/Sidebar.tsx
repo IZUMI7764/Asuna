@@ -1,3 +1,4 @@
+import { isMobilePlatform } from "../../lib/platform";
 import {
   AsciiAccent,
   ChatIcon,
@@ -36,9 +37,11 @@ export function Sidebar({
   framing: "full" | "half";
   onFramingChange: (framing: "full" | "half") => void;
 }) {
+  const mobile = isMobilePlatform();
+
   return (
-    <nav className="flex w-16 shrink-0 flex-col items-center py-2">
-      <MeuxeMark bare className="mb-2 h-10 w-10" />
+    <nav className="flex w-12 shrink-0 flex-col items-center py-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:w-16">
+      <MeuxeMark bare className="mb-2 h-9 w-9 sm:h-10 sm:w-10" />
 
       <div className="flex flex-col items-center gap-1">
         <IconButton
@@ -59,10 +62,12 @@ export function Sidebar({
         >
           <PeopleIcon />
         </IconButton>
-        <IconButton label="Mini mode" variant="ghost" size="md" onClick={onMini}>
-          <MiniIcon />
-        </IconButton>
-        {onFreeroam && (
+        {!mobile && (
+          <IconButton label="Mini mode" variant="ghost" size="md" onClick={onMini}>
+            <MiniIcon />
+          </IconButton>
+        )}
+        {!mobile && onFreeroam && (
           <IconButton label="Free-roam pet mode" variant="ghost" size="md" onClick={onFreeroam}>
             <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="12" cy="5" r="2.2" />
@@ -70,7 +75,7 @@ export function Sidebar({
             </svg>
           </IconButton>
         )}
-        {onToggleAlwaysOnTop && (
+        {!mobile && onToggleAlwaysOnTop && (
           <IconButton
             label={alwaysOnTop ? "Always on top: ON" : "Always on top: OFF"}
             variant="ghost"
