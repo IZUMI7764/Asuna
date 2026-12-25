@@ -884,39 +884,42 @@ async fn run_chat_stream(
         persona_context.push_str("\n\n");
         persona_context.push_str(&prompt_result.memory_context);
     }
-    if !crate::acp::soul_engine::is_privacy_locked() {
-        let banter_ctx = crate::acp::banter_vault::format_banter_context(&state.data_dir, 12);
-        if !banter_ctx.is_empty() {
-            persona_context.push_str("\n\n");
-            persona_context.push_str(&banter_ctx);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if !crate::acp::soul_engine::is_privacy_locked() {
+            let banter_ctx = crate::acp::banter_vault::format_banter_context(&state.data_dir, 12);
+            if !banter_ctx.is_empty() {
+                persona_context.push_str("\n\n");
+                persona_context.push_str(&banter_ctx);
+            }
+            let long_mem_ctx =
+                crate::acp::long_memory::format_long_memory_context(&state.data_dir, &message);
+            if !long_mem_ctx.is_empty() {
+                persona_context.push_str("\n\n");
+                persona_context.push_str(&long_mem_ctx);
+            }
         }
-        let long_mem_ctx =
-            crate::acp::long_memory::format_long_memory_context(&state.data_dir, &message);
-        if !long_mem_ctx.is_empty() {
+        crate::acp::heart_engine::process_user_message(&state.data_dir, &message);
+        let soul_ctx = crate::acp::soul_engine::format_soul_context(&state.data_dir);
+        if !soul_ctx.is_empty() {
             persona_context.push_str("\n\n");
-            persona_context.push_str(&long_mem_ctx);
+            persona_context.push_str(&soul_ctx);
         }
-    }
-    crate::acp::heart_engine::process_user_message(&state.data_dir, &message);
-    let soul_ctx = crate::acp::soul_engine::format_soul_context(&state.data_dir);
-    if !soul_ctx.is_empty() {
-        persona_context.push_str("\n\n");
-        persona_context.push_str(&soul_ctx);
-    }
-    let heart_ctx = crate::acp::heart_engine::format_heart_context(&state.data_dir, &message);
-    if !heart_ctx.is_empty() {
-        persona_context.push_str("\n\n");
-        persona_context.push_str(&heart_ctx);
-    }
-    let voice_ctx = crate::acp::voice_identity::format_voice_context(&state.data_dir);
-    if !voice_ctx.is_empty() {
-        persona_context.push_str("\n\n");
-        persona_context.push_str(&voice_ctx);
-    }
-    let body_ctx = crate::acp::body_engine::format_body_context(&state.data_dir);
-    if !body_ctx.is_empty() {
-        persona_context.push_str("\n\n");
-        persona_context.push_str(&body_ctx);
+        let heart_ctx = crate::acp::heart_engine::format_heart_context(&state.data_dir, &message);
+        if !heart_ctx.is_empty() {
+            persona_context.push_str("\n\n");
+            persona_context.push_str(&heart_ctx);
+        }
+        let voice_ctx = crate::acp::voice_identity::format_voice_context(&state.data_dir);
+        if !voice_ctx.is_empty() {
+            persona_context.push_str("\n\n");
+            persona_context.push_str(&voice_ctx);
+        }
+        let body_ctx = crate::acp::body_engine::format_body_context(&state.data_dir);
+        if !body_ctx.is_empty() {
+            persona_context.push_str("\n\n");
+            persona_context.push_str(&body_ctx);
+        }
     }
     if let Some(active_l2d) = crate::commands::live2d_studio::get_active_model_id() {
         let live2d_ctx =
@@ -926,13 +929,16 @@ async fn run_chat_stream(
             persona_context.push_str(&live2d_ctx);
         }
     }
-    let moments_ctx = crate::acp::moments_engine::format_moments_context(&state.data_dir);
-    if !moments_ctx.is_empty() {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let moments_ctx = crate::acp::moments_engine::format_moments_context(&state.data_dir);
+        if !moments_ctx.is_empty() {
+            persona_context.push_str("\n\n");
+            persona_context.push_str(&moments_ctx);
+        }
         persona_context.push_str("\n\n");
-        persona_context.push_str(&moments_ctx);
+        persona_context.push_str(crate::acp::media_engine::format_media_capabilities_prompt());
     }
-    persona_context.push_str("\n\n");
-    persona_context.push_str(crate::acp::media_engine::format_media_capabilities_prompt());
     persona_context.push_str("\n\n## Memory notes (required)\n");
     persona_context.push_str(meuxe_core::memory::TURN_NOTES_INSTRUCTIONS);
 
@@ -1023,6 +1029,7 @@ async fn run_chat_stream(
             app,
             state,
             character_id,
+            user_id,
             message,
             request_id,
             cancel,
@@ -1039,6 +1046,7 @@ async fn run_mobile_llm_chat_stream(
     app: AppHandle,
     state: Arc<AppState>,
     character_id: String,
+    user_id: String,
     user_message: String,
     request_id: String,
     cancel: CancellationToken,
@@ -1126,13 +1134,8 @@ async fn run_mobile_llm_chat_stream(
 
     extract_and_save_custom_motions(&app, &state.data_dir, &reply);
     let clean_reply = clean_text_for_memory(&reply);
-    let _ = state.sessions.append_messages(
-        &character_id,
-        &[
-            meuxe_core::llm::types::ChatMessage::user(&user_message),
-            meuxe_core::llm::types::ChatMessage::assistant(&clean_reply),
-        ],
-    );
+    let _ = state.sessions.append_message(&character_id, &user_id, "user", &user_message, None);
+    let _ = state.sessions.append_message(&character_id, &user_id, "assistant", &clean_reply, None);
 
     let _ = app.emit(
         "chat:done",

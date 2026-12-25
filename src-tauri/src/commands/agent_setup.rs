@@ -761,10 +761,20 @@ mod tests {
 }
 
 /// Query the selected (including unsaved) agent configuration without a chat prompt.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
 pub async fn agent_models_list(
     state: tauri::State<'_, std::sync::Arc<crate::AppState>>,
     config: meuxe_core::config::AgentConfig,
 ) -> Result<crate::acp::AgentModels, String> {
     crate::acp::discover_models(&config, &state.data_dir).await
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub async fn agent_models_list(
+    _state: tauri::State<'_, std::sync::Arc<crate::AppState>>,
+    _config: meuxe_core::config::AgentConfig,
+) -> Result<serde_json::Value, String> {
+    Err("CLI agent discovery is desktop-only; configure an LLM API key on Android.".into())
 }

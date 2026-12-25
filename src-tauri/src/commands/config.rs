@@ -1,3 +1,4 @@
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::acp::{invalidate_acp, invalidate_acp_if_agent_changed};
 use crate::bundled_assets::seed_bundled_models;
 use crate::commands::require_id;
@@ -16,7 +17,10 @@ pub fn config_get(state: State<Arc<AppState>>) -> Result<AppConfig, String> {
 #[tauri::command]
 pub fn config_save(state: State<Arc<AppState>>, config: AppConfig) -> Result<(), String> {
     let previous = state.config.load().map_err(|e| e.to_string())?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     invalidate_acp_if_agent_changed(&state, &previous.agent, &config.agent);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = &previous;
     state.config.save(&config).map_err(|e| e.to_string())
 }
 
@@ -75,6 +79,7 @@ pub fn config_reset_all(state: State<Arc<AppState>>) -> Result<(), String> {
             eprintln!("[bundled_assets] failed to re-seed bundled models: {err}");
         }
     }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     invalidate_acp(&state);
     Ok(())
 }

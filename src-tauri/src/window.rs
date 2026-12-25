@@ -383,6 +383,7 @@ pub struct MonitorInfo {
     pub height: u32,
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
 pub fn window_list_monitors(app: AppHandle) -> Result<Vec<MonitorInfo>, String> {
     let win = app
@@ -401,6 +402,13 @@ pub fn window_list_monitors(app: AppHandle) -> Result<Vec<MonitorInfo>, String> 
         .collect())
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub fn window_list_monitors(_app: AppHandle) -> Result<Vec<MonitorInfo>, String> {
+    Ok(Vec::new())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
 pub fn window_remember_monitor(
     app: AppHandle,
@@ -424,6 +432,16 @@ pub fn window_remember_monitor(
     Ok(Some(info))
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub fn window_remember_monitor(
+    _app: AppHandle,
+    _state: tauri::State<'_, std::sync::Arc<crate::AppState>>,
+) -> Result<Option<MonitorInfo>, String> {
+    Ok(None)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
 pub fn window_move_to_monitor(app: AppHandle, monitor_name: String) -> Result<bool, String> {
     let win = app
@@ -443,4 +461,10 @@ pub fn window_move_to_monitor(app: AppHandle, monitor_name: String) -> Result<bo
     } else {
         Ok(false)
     }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+pub fn window_move_to_monitor(_app: AppHandle, _monitor_name: String) -> Result<bool, String> {
+    Ok(false)
 }
