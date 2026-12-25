@@ -69,7 +69,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDRCNTgxQ0FEQ0NGQjM1QzAKUldUQU5mdk1yUnhZUy9yRGQrQS91N0Jnck13enRSaGkxWUJpaDliOWY2bHk5VTM1SmxlVXIzRW0K",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYxQUJFRjlFQTA3RjJFNDQKUldSRUxuK2dudStyOFdxMFVvbU45NEVGaTlndkNOUnJ2UWY0dDhyczNFeThaZDZXT1NGQmxZNXoK",
       "endpoints": [
         "https://github.com/IZUMI7764/Asuna/releases/latest/download/latest.json"
       ]
