@@ -234,7 +234,7 @@ pub async fn android_request_root(state: State<'_, Arc<AppState>>) -> Result<Roo
             cfg.root_granted = false;
             cfg.root_enabled = false;
             let _ = save_config(&data_dir, &cfg);
-            return RootStatus {
+            return Ok(RootStatus {
                 available: false,
                 granted: false,
                 root_enabled: false,
@@ -242,7 +242,7 @@ pub async fn android_request_root(state: State<'_, Arc<AppState>>) -> Result<Roo
                 su_path: None,
                 method: "none".to_string(),
                 message: "No root (su) binary found on this device.".to_string(),
-            };
+            });
         };
 
         let res = run_cmd("id", true);
