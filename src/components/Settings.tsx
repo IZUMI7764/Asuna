@@ -20,6 +20,7 @@ import {
 } from "../lib/ttsPresets";
 import { AgentSection } from "./settings/AgentSection";
 import { AnalyticsDashboard } from "./settings/AnalyticsDashboard";
+import { AndroidControlsSection } from "./settings/AndroidControlsSection";
 import { AvatarViewportSettings } from "./settings/AvatarViewportSettings";
 import { CompanionControlsSection } from "./settings/CompanionControlsSection";
 import { ThemeStudioSection } from "./settings/ThemeStudioSection";
@@ -56,7 +57,7 @@ import {
 } from "./ui";
 import type { AppConfig, Voice } from "../types";
 
-type SettingsPage = "features" | "analytics" | "themes" | "profile" | "llm" | "tts" | "privacy" | "updates" | "expressions" | "memory" | "avatar";
+type SettingsPage = "android" | "features" | "analytics" | "themes" | "profile" | "llm" | "tts" | "privacy" | "updates" | "expressions" | "memory" | "avatar";
 
 const SETTINGS_TTS_PRESETS: Record<string, { name: string; needs_key: boolean; hint?: string }> = {
   tiktok: TTS_PRESETS_UI.tiktok,
@@ -66,6 +67,10 @@ const SETTINGS_TTS_PRESETS: Record<string, { name: string; needs_key: boolean; h
 };
 
 const PAGE_META: Record<SettingsPage, { title: string; description: string }> = {
+  android: {
+    title: "Phone Controls",
+    description: "Control apps, media, links, and optional root access right on your Android device.",
+  },
   features: {
     title: "Asuna Features",
     description: "Toggle tray-first launch, auto-start, wake-word, quiet modes, privacy lock, and wardrobe styling.",
@@ -115,6 +120,7 @@ const PAGE_META: Record<SettingsPage, { title: string; description: string }> = 
 type NavItem = { id: SettingsPage; label: string; icon: (props: { className?: string }) => JSX.Element };
 
 const COMPANION_NAV: NavItem[] = [
+  { id: "android", label: "Phone", icon: ShieldIcon },
   { id: "features", label: "Features", icon: SparkIcon },
   { id: "analytics", label: "Analytics", icon: MemoryIcon },
   { id: "themes", label: "Themes", icon: FrameIcon },
@@ -311,13 +317,15 @@ export function Settings({
         setAlwaysOnTop(cfg.always_on_top ?? false);
       })
       .catch((err) => console.error("Failed to load config:", err));
-    autoReplyGet()
-      .then((res) => {
-        setAutoReplyCfg(res.config);
-        setAutoReplyLogs(res.logs);
-      })
-      .catch(() => {});
-  }, []);
+    if (!isMobile) {
+      autoReplyGet()
+        .then((res) => {
+          setAutoReplyCfg(res.config);
+          setAutoReplyLogs(res.logs);
+        })
+        .catch(() => {});
+    }
+  }, [isMobile]);
 
   useEffect(() => {
     getVoices(ttsProvider)
@@ -411,9 +419,21 @@ export function Settings({
     }
   };
 
-  const meta = PAGE_META[page];
+  const meta =
+    isMobile && page === "llm"
+      ? {
+          title: "Mobile LLM",
+          description: "Connect any OpenAI-compatible API key stored locally on your phone.",
+        }
+      : PAGE_META[page];
+
+  const visibleCompanionNav = COMPANION_NAV.filter((item) =>
+    isMobile ? item.id !== "features" && item.id !== "analytics" : item.id !== "android",
+  ).map((item) => (isMobile && item.id === "llm" ? { ...item, label: "LLM" } : item));
+  const visibleYouNav = YOU_NAV.filter((item) => (isMobile ? item.id !== "updates" : true));
 
   const renderPageContent = () => {
+    if (page === "android") return <AndroidControlsSection />;
     if (page === "features") return <CompanionControlsSection />;
     if (page === "analytics") return <AnalyticsDashboard />;
     if (page === "themes") return <ThemeStudioSection />;
@@ -476,6 +496,8 @@ export function Settings({
             )}
           </div>
 
+          {!isMobile && (
+          <>
           <div className="pt-4">
             <SectionTitle>Offline auto-reply &amp; reactions</SectionTitle>
             <Surface tone="raised" elevation="soft" className="p-4 space-y-4">
@@ -640,6 +662,8 @@ export function Settings({
               ))}
             </Surface>
           </div>
+          </>
+          )}
         </div>
       );
     }
@@ -765,6 +789,7 @@ export function Settings({
             />
           )}
 
+          {!isMobile && (
           <Surface tone="well" elevation="none" className="p-4">
             <div className="flex items-center justify-between gap-4">
               <div>
@@ -788,6 +813,7 @@ export function Settings({
               </Button>
             </div>
           </Surface>
+          )}
 
           <Button variant="primary" loading={saving} onClick={handleSave}>
             Save configuration
@@ -932,14 +958,14 @@ export function Settings({
 
           <p className="hidden px-3 pb-1 pt-4 text-[11px] font-semibold text-ink-4 sm:block">Companion</p>
           <div className="flex shrink-0 gap-1 sm:flex-col sm:space-y-0.5">
-            {COMPANION_NAV.map((item) => (
+            {visibleCompanionNav.map((item) => (
               <NavButton key={item.id} item={item} active={page === item.id} onSelect={() => setPage(item.id)} />
             ))}
           </div>
 
           <p className="hidden px-3 pb-1 pt-4 text-[11px] font-semibold text-ink-4 sm:block">You</p>
           <div className="flex shrink-0 gap-1 sm:flex-col sm:space-y-0.5">
-            {YOU_NAV.map((item) => (
+            {visibleYouNav.map((item) => (
               <NavButton key={item.id} item={item} active={page === item.id} onSelect={() => setPage(item.id)} />
             ))}
           </div>

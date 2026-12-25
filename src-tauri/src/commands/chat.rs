@@ -1025,6 +1025,11 @@ async fn run_chat_stream(
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
+        let android_ctx = crate::commands::android_control::format_android_context(&state.data_dir);
+        if !android_ctx.is_empty() {
+            persona_context.push_str("\n\n");
+            persona_context.push_str(&android_ctx);
+        }
         run_mobile_llm_chat_stream(
             app,
             state,
@@ -1035,6 +1040,8 @@ async fn run_chat_stream(
             cancel,
             persona_context,
             prompt_result.messages,
+            model_id,
+            config.tts.clone(),
             config.llm.clone(),
         )
         .await
@@ -1042,6 +1049,7 @@ async fn run_chat_stream(
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+#[allow(clippy::too_many_arguments)]
 async fn run_mobile_llm_chat_stream(
     app: AppHandle,
     state: Arc<AppState>,
@@ -1052,6 +1060,8 @@ async fn run_mobile_llm_chat_stream(
     cancel: CancellationToken,
     persona_context: String,
     history: Vec<meuxe_core::llm::types::ChatMessage>,
+    model_id: String,
+    tts_config: meuxe_core::config::types::TtsConfig,
     llm: meuxe_core::config::types::LlmConfig,
 ) -> Result<(), String> {
     let api_key = llm
@@ -1060,12 +1070,18 @@ async fn run_mobile_llm_chat_stream(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
-            "Configure an LLM API key in Settings before chatting on Android.".to_string()
+            "Configure an LLM API key in Settings → Mobile LLM before chatting on Android."
+                .to_string()
         })?;
-    let base_url = if llm.base_url.trim().is_empty() {
+    let raw_base_url = if llm.base_url.trim().is_empty() {
         "https://api.openai.com/v1"
     } else {
         llm.base_url.trim().trim_end_matches('/')
+    };
+    let endpoint = if raw_base_url.ends_with("/chat/completions") {
+        raw_base_url.to_string()
+    } else {
+        format!("{raw_base_url}/chat/completions")
     };
     let model = if llm.model.trim().is_empty() {
         "gpt-4o-mini"
@@ -1093,9 +1109,12 @@ async fn run_mobile_llm_chat_stream(
         "content": user_message,
     }));
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
     let req = client
-        .post(format!("{base_url}/chat/completions"))
+        .post(&endpoint)
         .bearer_auth(api_key)
         .json(&serde_json::json!({
             "model": model,
@@ -1104,7 +1123,10 @@ async fn run_mobile_llm_chat_stream(
         .send();
 
     let response = tokio::select! {
-        _ = cancel.cancelled() => return Ok(()),
+        _ = cancel.cancelled() => {
+            let _ = app.emit("chat:cancelled", serde_json::json!({ "request_id": request_id }));
+            return Ok(());
+        },
         res = req => res.map_err(|e| format!("LLM request failed: {e}"))?,
     };
     if !response.status().is_success() {
@@ -1117,25 +1139,67 @@ async fn run_mobile_llm_chat_stream(
         .json()
         .await
         .map_err(|e| format!("Invalid LLM response JSON: {e}"))?;
-    let reply = payload["choices"][0]["message"]["content"]
+    let raw_reply = payload["choices"][0]["message"]["content"]
         .as_str()
         .unwrap_or("")
         .to_string();
 
-    if !reply.is_empty() {
+    if raw_reply.trim().is_empty() {
+        return Err("LLM returned an empty response. Check your model name and API key.".to_string());
+    }
+
+    // Execute any Android phone control tags before stripping them from display text.
+    crate::commands::android_control::execute_android_actions_from_reply(
+        &app,
+        &state.data_dir,
+        &request_id,
+        &raw_reply,
+    );
+
+    let mut splitter = meuxe_core::memory::TrailerSplitter::new();
+    let mut visible_raw = splitter.feed(&raw_reply);
+    let (tail, _trailer) = splitter.finish();
+    visible_raw.push_str(&tail);
+
+    let visible_without_android = crate::commands::android_control::strip_android_tags(&visible_raw);
+
+    // Emit the exact event names `src/hooks/useChat.ts` listens for.
+    let display_text = clean_text(&visible_without_android);
+    if !display_text.is_empty() {
         let _ = app.emit(
-            "chat:token",
+            "chat:text-chunk",
             serde_json::json!({
                 "request_id": request_id,
-                "token": reply,
+                "text": display_text,
             }),
         );
     }
 
-    extract_and_save_custom_motions(&app, &state.data_dir, &reply);
-    let clean_reply = clean_text_for_memory(&reply);
-    let _ = state.sessions.append_message(&character_id, &user_id, "user", &user_message, None);
-    let _ = state.sessions.append_message(&character_id, &user_id, "assistant", &clean_reply, None);
+    // Emit sentence events (triggers Live2D expression changes, subtitle bar, and TTS).
+    let mut current_expression = "neutral".to_string();
+    let mut sentence_index: u32 = 0;
+    let mut sentence_buffer = visible_without_android.clone();
+    drain_buffer_sentences(
+        &app,
+        &state,
+        &model_id,
+        &mut current_expression,
+        &tts_config,
+        &request_id,
+        &cancel,
+        &mut sentence_index,
+        &mut sentence_buffer,
+        true,
+    );
+
+    extract_and_save_custom_motions(&app, &state.data_dir, &raw_reply);
+    let clean_reply = clean_text_for_memory(&visible_without_android);
+    let _ = state
+        .sessions
+        .append_message(&character_id, &user_id, "user", &user_message, None);
+    let _ = state
+        .sessions
+        .append_message(&character_id, &user_id, "assistant", &clean_reply, None);
 
     let _ = app.emit(
         "chat:done",

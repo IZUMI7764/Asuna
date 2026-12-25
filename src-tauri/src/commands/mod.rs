@@ -1,4 +1,5 @@
 pub mod agent_setup;
+pub mod android_control;
 pub mod characters;
 pub mod chat;
 pub mod config;

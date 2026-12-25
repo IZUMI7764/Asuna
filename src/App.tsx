@@ -1033,7 +1033,7 @@ function App() {
 
   return (
     <div className="flex h-screen gap-3 bg-canvas p-3 font-sans text-ink">
-      <UpdateBanner />
+      {!isMobilePlatform() && <UpdateBanner />}
       {expressionsConfigured && (
         <Sidebar
           historyOpen={historyOpen}
@@ -1596,7 +1596,9 @@ function App() {
         </div>
       )}
 
-      <KeyboardCheatsheet open={cheatsheetOpen} onClose={() => setCheatsheetOpen(false)} />
+      {!isMobilePlatform() && (
+        <KeyboardCheatsheet open={cheatsheetOpen} onClose={() => setCheatsheetOpen(false)} />
+      )}
       <CommandPalette
         open={paletteOpen}
         onClose={() => {
@@ -1604,8 +1606,12 @@ function App() {
           window.setTimeout(() => fullChatInputRef.current?.focus(), 20);
         }}
         items={[
-          { id: "action-mini", label: "Toggle Mini mode", group: "Quick", onRun: () => void toggleMini(selectedCharId || undefined) },
-          { id: "action-pet", label: "Toggle Pet mode", group: "Quick", onRun: () => void toggleFreeroam(selectedCharId || undefined) },
+          ...(!isMobilePlatform()
+            ? [
+                { id: "action-mini", label: "Toggle Mini mode", group: "Quick", onRun: () => void toggleMini(selectedCharId || undefined) },
+                { id: "action-pet", label: "Toggle Pet mode", group: "Quick", onRun: () => void toggleFreeroam(selectedCharId || undefined) },
+              ]
+            : []),
           { id: "action-studio", label: "Open Live2D Studio", group: "Quick", onRun: () => setStudioOpen(true) },
           { id: "action-bond", label: "Open Bond & Favorites", group: "Quick", onRun: () => setHistoryOpen(true) },
           { id: "action-settings", label: "Open Settings", group: "Quick", onRun: () => setSettingsOpen(true) },

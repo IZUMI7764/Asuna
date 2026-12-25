@@ -11,6 +11,7 @@ import {
   saveAmbientSoundSettings,
   type AmbientSoundId,
 } from "../../lib/ambientAudio";
+import { isMobilePlatform } from "../../lib/platform";
 import type { ChoreographyMode, Live2DCatalog, Live2DController } from "../../lib/live2dCatalog";
 
 export interface StageModesState {
@@ -80,6 +81,7 @@ export function VibePopover({
     ambientAudioEngine.apply(next);
   };
 
+  const isMobile = isMobilePlatform();
   const modeChips: Array<{
     key: keyof StageModesState;
     label: string;
@@ -88,7 +90,7 @@ export function VibePopover({
     { key: "sharedSilence", label: "Quiet", icon: "🌙" },
     { key: "careMode", label: "Care", icon: "💛" },
     { key: "focusBuddy", label: "Focus", icon: "🎧" },
-    { key: "watchAlong", label: "Watch-Along", icon: "📺" },
+    ...(!isMobile ? [{ key: "watchAlong" as const, label: "Watch-Along", icon: "📺" }] : []),
     { key: "privacyLocked", label: "Privacy", icon: "🔒" },
   ];
 
