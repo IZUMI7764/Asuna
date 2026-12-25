@@ -273,7 +273,7 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
     setSubmitting(true);
     setError("");
     try {
-      if (form.agent.preset !== "custom" && !agentSetup?.agent.ready) {
+      if (!isMobile && form.agent.preset !== "custom" && !agentSetup?.agent.ready) {
         setError("Install an assistant before finishing. Chat will not work without one.");
         setSubmitting(false);
         return;
