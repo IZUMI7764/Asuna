@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense, memo } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { isMobilePlatform } from "./lib/platform";
 import type { ChoreographyMode, Live2DCatalog, Live2DController } from "./lib/live2dCatalog";
 import { setCompanionLive2DModel } from "./lib/live2dModels";
 import { motion3JsonToLive2DClip, type Motion3Json } from "./lib/live2dClipEngine";
@@ -610,6 +611,10 @@ function App() {
   const refreshAgentReady = useCallback(async (cfg?: AppConfig) => {
     try {
       const config = cfg ?? (await getConfig());
+      if (isMobilePlatform()) {
+        setAgentReady(Boolean(config.llm?.api_key?.trim()));
+        return;
+      }
       const preset = config.agent?.preset || "opencode";
       const status = await getAgentSetupStatus(preset, config.agent?.program);
       setAgentReady(status.agent.ready);
@@ -1394,7 +1399,7 @@ function App() {
                   />
                 </div>
               )}
-              {needsWhisperDownload && (
+              {!isMobilePlatform() && needsWhisperDownload && (
                 <div className="pointer-events-auto mb-3 w-full max-w-xl">
                   <WhisperDownloadCard
                     compact
