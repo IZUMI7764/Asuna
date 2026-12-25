@@ -66,6 +66,11 @@ jobs:
             npx tauri android init --ci
           fi
 
+      - name: Bundle default models into WebView assets
+        run: |
+          rm -rf public/models
+          cp -r models public/models
+
       - name: Build Android debug APK (arm64)
         run: npx tauri android build --debug --apk --target aarch64
 

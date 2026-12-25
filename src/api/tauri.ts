@@ -32,6 +32,9 @@ export async function resolveAssetUrl(relativePath: string): Promise<string> {
     console.warn("[assets] Unknown asset root; using /static/ fallback:", clean, resolved.root);
     return toAssetUrl(clean);
   } catch (err) {
+    if (clean.startsWith("models/")) {
+      return `/${clean}`;
+    }
     console.warn("[assets] Falling back to /static/ URL for", clean, err);
     return toAssetUrl(clean);
   }
@@ -81,6 +84,9 @@ export async function resolveLive2DModelUrl(
     }
     return URL.createObjectURL(new Blob([JSON.stringify(rewritten)], { type: "application/json" }));
   } catch (err) {
+    if (clean.startsWith("models/")) {
+      return withCacheBust(`/${clean}`);
+    }
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
       const reason = err instanceof Error ? err.message : String(err);
       throw new Error(`Failed to resolve Live2D model (${clean}): ${reason}`);

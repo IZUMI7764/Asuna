@@ -123,8 +123,30 @@ pub fn models_list(state: State<Arc<AppState>>) -> Result<Vec<ModelInfo>, String
         .as_ref()
         .map(|resource_dir| vec![resource_dir.join("models")])
         .unwrap_or_default();
-    meuxe_core::character::list_models_with_roots(&state.data_dir, &extra_roots)
-        .map_err(|e| e.to_string())
+    let mut models = meuxe_core::character::list_models_with_roots(&state.data_dir, &extra_roots)
+        .map_err(|e| e.to_string())?;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        if !models.iter().any(|m| m.id == "haru") {
+            models.push(ModelInfo {
+                id: "haru".to_string(),
+                model_type: "live2d".to_string(),
+                model_file: "Haru.model3.json".to_string(),
+                path: "models/live2d/haru/Haru.model3.json".to_string(),
+                animations: None,
+            });
+        }
+        if !models.iter().any(|m| m.id == "utsuwa") {
+            models.push(ModelInfo {
+                id: "utsuwa".to_string(),
+                model_type: "vrm".to_string(),
+                model_file: "utsuwa.vrm".to_string(),
+                path: "models/vrm/utsuwa/utsuwa.vrm".to_string(),
+                animations: None,
+            });
+        }
+    }
+    Ok(models)
 }
 
 #[tauri::command]
