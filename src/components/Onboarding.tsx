@@ -223,6 +223,9 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
     };
   }, []);
 
+  const isMobile =
+    typeof navigator !== "undefined" && /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+
   const canProceed = (): boolean => {
     switch (step) {
       case 0:
@@ -236,6 +239,7 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
       case 4:
         return isSystemSpeechProvider(form.tts.provider) || form.tts.voice.trim() !== "";
       case 5:
+        if (isMobile) return true;
         if (form.agent.preset === "custom") {
           return form.agent.program.trim() !== "";
         }
@@ -247,6 +251,7 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
   };
 
   const agentSetupWarning =
+    !isMobile &&
     step === 5 &&
     form.agent.preset !== "custom" &&
     !agentSetupLoading &&
@@ -256,7 +261,7 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
     if (step === 2 && !canProceed()) {
       return "Choose Haru or Utsuwa to continue.";
     }
-    if (step === 5 && form.agent.preset !== "custom" && !canProceed() && !agentSetupLoading) {
+    if (!isMobile && step === 5 && form.agent.preset !== "custom" && !canProceed() && !agentSetupLoading) {
       return agentSetupError
         ? "Could not check the assistant. Retry after you are online, or pick Custom with a full path."
         : "Install the assistant above to continue. Chat cannot start without one.";
@@ -469,13 +474,19 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
       )}
 
       {step === 5 && (
-        <AgentSection
-          value={form.agent}
-          onChange={(next) => setForm((prev) => ({ ...prev, agent: next }))}
-          onAgentSetupStatus={handleAgentSetupStatus}
-          friendly
-          showToolPermissions={false}
-        />
+        isMobile ? (
+          <Notice tone="neutral" className="mt-2">
+            CLI agents are desktop-only. Tap <strong>Finish</strong> to enter the app — you can add your OpenAI-compatible LLM API key anytime in <strong>Settings → LLM</strong>.
+          </Notice>
+        ) : (
+          <AgentSection
+            value={form.agent}
+            onChange={(next) => setForm((prev) => ({ ...prev, agent: next }))}
+            onAgentSetupStatus={handleAgentSetupStatus}
+            friendly
+            showToolPermissions={false}
+          />
+        )
       )}
 
       {agentSetupWarning && (
