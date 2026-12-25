@@ -1,17 +1,11 @@
 {
-  "identifier": "desktop-capability",
-  "platforms": [
-    "macOS",
-    "windows",
-    "linux"
-  ],
-  "windows": [
-    "main",
-    "mini",
-    "freeroam"
-  ],
+  "identifier": "desktop",
+  "description": "Desktop-only capabilities (global shortcuts)",
+  "platforms": ["linux", "macOS", "windows"],
+  "windows": ["main", "mini", "freeroam"],
   "permissions": [
-    "updater:default",
-    "process:default"
+    "global-shortcut:default",
+    "global-shortcut:allow-register",
+    "global-shortcut:allow-unregister"
   ]
 }

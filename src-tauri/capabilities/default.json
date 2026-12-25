@@ -9,9 +9,6 @@
     "core:window:allow-outer-position",
     "core:window:allow-current-monitor",
     "core:window:allow-start-dragging",
-    "shell:allow-open",
-    "global-shortcut:default",
-    "global-shortcut:allow-register",
-    "global-shortcut:allow-unregister"
+    "shell:allow-open"
   ]
 }
