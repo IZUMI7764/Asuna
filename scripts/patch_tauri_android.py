@@ -172,7 +172,7 @@ ACCESSIBILITY_XML = """<?xml version="1.0" encoding="utf-8"?>
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
     android:canTakeScreenshot="true"
-    android:description="Hands-free screen control and UI verification for Asuna"
+    android:description="@string/asuna_a11y_desc"
     android:notificationTimeout="100" />
 """
 
@@ -588,6 +588,15 @@ def patch_manifest() -> None:
 
 def write_xml_and_services() -> None:
     RES_XML.mkdir(parents=True, exist_ok=True)
+    res_values = ROOT / "res" / "values"
+    res_values.mkdir(parents=True, exist_ok=True)
+    (res_values / "asuna_strings.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<resources>\n'
+        '    <string name="asuna_a11y_desc">Hands-free screen control and UI verification for Asuna</string>\n'
+        '</resources>\n',
+        encoding="utf-8",
+    )
     (RES_XML / "voice_interaction_service.xml").write_text(VOICE_INTERACTION_XML, encoding="utf-8")
     (RES_XML / "accessibility_config.xml").write_text(ACCESSIBILITY_XML, encoding="utf-8")
     JAVA_ROOT.mkdir(parents=True, exist_ok=True)
