@@ -193,6 +193,7 @@ import android.service.voice.VoiceInteractionService
 import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
 import android.speech.RecognitionService
+import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -215,13 +216,215 @@ class AsunaVoiceInteractionSessionService : VoiceInteractionSessionService() {
 }
 
 class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(context) {
+    private var barViews: List<View> = emptyList()
+    private var statusText: android.widget.TextView? = null
+    private var animHandler: android.os.Handler? = null
+    private var recognizer: android.speech.SpeechRecognizer? = null
+    private var amp = 0.25f
+
+    private val animRunnable = object : Runnable {
+        override fun run() {
+            val t = System.currentTimeMillis() / 160.0
+            barViews.forEachIndexed { idx, v ->
+                val wave = 0.35 + 0.65 * kotlin.math.abs(kotlin.math.sin(t + idx * 0.55))
+                val hDp = (8 + (24 * wave * (0.45 + 0.55 * amp))).toInt()
+                val lp = v.layoutParams
+                lp.height = (hDp * context.resources.displayMetrics.density).toInt()
+                v.layoutParams = lp
+            }
+            animHandler?.postDelayed(this, 65L)
+        }
+    }
+
+    override fun onCreateContentView(): View {
+        val d = context.resources.displayMetrics.density
+        val root = android.widget.FrameLayout(context).apply {
+            setPadding((16 * d).toInt(), 0, (16 * d).toInt(), (28 * d).toInt())
+        }
+        val wrap = android.widget.LinearLayout(context).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER_HORIZONTAL
+        }
+
+        // Top subtle status pill
+        val label = android.widget.TextView(context).apply {
+            text = "Listening..."
+            textSize = 13f
+            setTextColor(android.graphics.Color.parseColor("#2B211E"))
+            setPadding((16 * d).toInt(), (8 * d).toInt(), (16 * d).toInt(), (8 * d).toInt())
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(android.graphics.Color.parseColor("#F5FFFFFF"))
+                cornerRadius = 999f * d
+                setStroke((1 * d).toInt(), android.graphics.Color.parseColor("#22F4A4C2"))
+            }
+        }
+        statusText = label
+        val lpLabel = android.widget.LinearLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = (10 * d).toInt() }
+        wrap.addView(label, lpLabel)
+
+        // Exact Gemini-style glowing blush pill
+        val pill = android.widget.LinearLayout(context).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding((12 * d).toInt(), (10 * d).toInt(), (12 * d).toInt(), (10 * d).toInt())
+            elevation = 16f * d
+            background = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.BL_TR,
+                intArrayOf(
+                    android.graphics.Color.parseColor("#FFFCE8EF"),
+                    android.graphics.Color.parseColor("#FFFFFFFF"),
+                    android.graphics.Color.parseColor("#FFFBE4EC"),
+                ),
+            ).apply {
+                cornerRadius = 999f * d
+                setStroke((1.5f * d).toInt(), android.graphics.Color.parseColor("#55F48FB1"))
+            }
+        }
+
+        // Left + button (opens full Asuna app)
+        val plusBtn = android.widget.TextView(context).apply {
+            text = "+"
+            textSize = 24f
+            gravity = android.view.Gravity.CENTER
+            setTextColor(android.graphics.Color.parseColor("#4A3C38"))
+            layoutParams = android.widget.LinearLayout.LayoutParams((42 * d).toInt(), (42 * d).toInt())
+            setOnClickListener { openFullApp() }
+        }
+        pill.addView(plusBtn)
+
+        // Center animated waveform bars
+        val waveRow = android.widget.LinearLayout(context).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER
+            layoutParams = android.widget.LinearLayout.LayoutParams(0, (36 * d).toInt(), 1f)
+        }
+        val bars = (0 until 11).map {
+            View(context).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(android.graphics.Color.parseColor("#2B211E"))
+                    cornerRadius = 999f * d
+                }
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    (3 * d).toInt(),
+                    (12 * d).toInt(),
+                ).apply {
+                    marginStart = (3 * d).toInt()
+                    marginEnd = (3 * d).toInt()
+                }
+            }.also { waveRow.addView(it) }
+        }
+        barViews = bars
+        pill.addView(waveRow)
+
+        // Right glowing pink mic button
+        val micBtn = android.widget.TextView(context).apply {
+            text = "●"
+            textSize = 18f
+            gravity = android.view.Gravity.CENTER
+            setTextColor(android.graphics.Color.parseColor("#9D174D"))
+            layoutParams = android.widget.LinearLayout.LayoutParams((44 * d).toInt(), (44 * d).toInt())
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(android.graphics.Color.parseColor("#FFF8C4D4"))
+            }
+            setOnClickListener { startOverlayListen() }
+        }
+        pill.addView(micBtn)
+
+        val pillLp = android.widget.LinearLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+        wrap.addView(pill, pillLp)
+
+        val wrapLp = android.widget.FrameLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+            android.view.Gravity.BOTTOM,
+        )
+        root.addView(wrap, wrapLp)
+        return root
+    }
+
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
+        animHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        animHandler?.post(animRunnable)
+        startOverlayListen()
+    }
+
+    override fun onHide() {
+        animHandler?.removeCallbacks(animRunnable)
+        runCatching { recognizer?.destroy() }
+        recognizer = null
+        super.onHide()
+    }
+
+    private fun openFullApp() {
         val launch = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         context.startActivity(launch)
         hide()
+    }
+
+    private fun findExternalRec(): android.content.ComponentName? {
+        val intent = Intent("android.speech.RecognitionService")
+        val services = context.packageManager.queryIntentServices(intent, android.content.pm.PackageManager.GET_META_DATA)
+        val pick = services.firstOrNull {
+            it.serviceInfo.packageName != context.packageName &&
+                it.serviceInfo.packageName.contains("google", ignoreCase = true)
+        } ?: services.firstOrNull { it.serviceInfo.packageName != context.packageName }
+        return pick?.serviceInfo?.let { android.content.ComponentName(it.packageName, it.name) }
+    }
+
+    private fun startOverlayListen() {
+        statusText?.text = "Listening..."
+        val provider = findExternalRec() ?: run {
+            statusText?.text = "Tap + to open Asuna"
+            return
+        }
+        runCatching { recognizer?.destroy() }
+        animHandler?.postDelayed({
+            recognizer = android.speech.SpeechRecognizer.createSpeechRecognizer(context, provider).apply {
+                setRecognitionListener(object : android.speech.RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) { statusText?.text = "Listening..." }
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {
+                        amp = ((rmsdB + 2f) / 10f).coerceIn(0.15f, 1.0f)
+                    }
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() { amp = 0.2f }
+                    override fun onError(error: Int) {
+                        statusText?.text = "Tap pink button to retry"
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val txt = results?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+                        if (txt.isNotEmpty()) {
+                            statusText?.text = txt
+                            openFullApp()
+                        } else {
+                            statusText?.text = "Didn't catch that"
+                        }
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val txt = partialResults?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+                        if (txt.isNotEmpty()) statusText?.text = txt
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+            }
+            val i = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "en-US")
+                putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            }
+            recognizer?.startListening(i)
+        }, 120L)
     }
 }
 
@@ -430,6 +633,10 @@ class AsunaNativeBridge(
 
     @JavascriptInterface
     fun startStt(lang: String) {
+        startSttInternal(lang, allowRetry = true)
+    }
+
+    private fun startSttInternal(lang: String, allowRetry: Boolean) {
         mainHandler.post {
             val hasMic = ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
@@ -444,43 +651,51 @@ class AsunaNativeBridge(
                 return@post
             }
             runCatching { recognizer?.destroy() }
-            recognizer = SpeechRecognizer.createSpeechRecognizer(activity.applicationContext, provider).apply {
-                setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {}
-                    override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {}
-                    override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() {}
-                    override fun onError(error: Int) {
-                        val msg = when (error) {
-                            SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that — try again"
-                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected"
-                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission needed"
-                            else -> "Speech error ($error)"
+            recognizer = null
+            // 150ms settle avoids ColorOS ERROR_CLIENT / ERROR_RECOGNIZER_BUSY on first tap
+            mainHandler.postDelayed({
+                recognizer = SpeechRecognizer.createSpeechRecognizer(activity.applicationContext, provider).apply {
+                    setRecognitionListener(object : RecognitionListener {
+                        override fun onReadyForSpeech(params: Bundle?) {}
+                        override fun onBeginningOfSpeech() {}
+                        override fun onRmsChanged(rmsdB: Float) {}
+                        override fun onBufferReceived(buffer: ByteArray?) {}
+                        override fun onEndOfSpeech() {}
+                        override fun onError(error: Int) {
+                            runCatching { recognizer?.destroy() }
+                            recognizer = null
+                            if (allowRetry && (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT)) {
+                                startSttInternal(lang, allowRetry = false)
+                                return
+                            }
+                            val msg = when (error) {
+                                SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that — try again"
+                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected"
+                                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission needed"
+                                else -> "Speech error ($error)"
+                            }
+                            emitJs("window.__asunaOnSttError && window.__asunaOnSttError(${jsQuote(msg)});")
                         }
-                        runCatching { recognizer?.destroy() }
-                        recognizer = null
-                        emitJs("window.__asunaOnSttError && window.__asunaOnSttError(${jsQuote(msg)});")
-                    }
-                    override fun onResults(results: Bundle?) {
-                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
-                        emitJs("window.__asunaOnSttFinal && window.__asunaOnSttFinal(${jsQuote(text)});")
-                    }
-                    override fun onPartialResults(partialResults: Bundle?) {
-                        val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
-                        if (text.isNotEmpty()) emitJs("window.__asunaOnSttPartial && window.__asunaOnSttPartial(${jsQuote(text)});")
-                    }
-                    override fun onEvent(eventType: Int, params: Bundle?) {}
-                })
-            }
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (lang.isNotBlank()) lang else "en-US")
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
-            }
-            recognizer?.startListening(intent)
+                        override fun onResults(results: Bundle?) {
+                            val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+                            emitJs("window.__asunaOnSttFinal && window.__asunaOnSttFinal(${jsQuote(text)});")
+                        }
+                        override fun onPartialResults(partialResults: Bundle?) {
+                            val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+                            if (text.isNotEmpty()) emitJs("window.__asunaOnSttPartial && window.__asunaOnSttPartial(${jsQuote(text)});")
+                        }
+                        override fun onEvent(eventType: Int, params: Bundle?) {}
+                    })
+                }
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (lang.isNotBlank()) lang else "en-US")
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                }
+                recognizer?.startListening(intent)
+            }, 150L)
         }
     }
 

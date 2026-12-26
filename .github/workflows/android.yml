@@ -79,6 +79,16 @@ jobs:
           rm -rf public/models
           cp -r models public/models
 
+      - name: Restore persistent debug keystore (enables in-place updates)
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            echo "$DEBUG_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+            echo "Restored persistent debug.keystore"
+          fi
+
       - name: Build Android debug APK (arm64)
         run: npx tauri android build --debug --apk --target aarch64
 
