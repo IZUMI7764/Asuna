@@ -28,6 +28,8 @@ interface AsunaNativeBridge {
   requestMicPermission?: () => void;
   getPermissionsJson?: () => string;
   openPermSettings?: (kind: string) => void;
+  reportOverlayState?: (text: string, state: string) => void;
+  consumePendingOverlayPrompts?: () => string;
 }
 
 type WindowWithNative = Window & {
@@ -36,6 +38,7 @@ type WindowWithNative = Window & {
   __asunaOnSttFinal?: (text: string) => void;
   __asunaOnSttError?: (msg: string) => void;
   __asunaOnTtsDone?: () => void;
+  __asunaOnOverlayPrompt?: (text: string) => void;
 };
 
 export function hasNativeAndroidBridge(): boolean {
@@ -94,4 +97,35 @@ export function speakNativeTts(text: string, rate = 1.04, pitch = 1.06): Promise
 
 export function stopNativeTts(): void {
   (window as WindowWithNative).AsunaNative?.ttsStop?.();
+}
+
+export function reportOverlayState(
+  text: string,
+  state: "listening" | "thinking" | "speaking" | "idle",
+): void {
+  (window as WindowWithNative).AsunaNative?.reportOverlayState?.(text, state);
+}
+
+export function registerOverlayPromptHandler(cb: (text: string) => void): () => void {
+  const w = window as WindowWithNative;
+  w.__asunaOnOverlayPrompt = cb;
+  // Drain any prompts spoken while the app was cold-starting
+  try {
+    const raw = w.AsunaNative?.consumePendingOverlayPrompts?.();
+    if (raw) {
+      const items = JSON.parse(raw) as string[];
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          if (item && item.trim()) cb(item.trim());
+        }
+      }
+    }
+  } catch {
+    // ignore malformed pending payload
+  }
+  return () => {
+    if (w.__asunaOnOverlayPrompt === cb) {
+      delete w.__asunaOnOverlayPrompt;
+    }
+  };
 }

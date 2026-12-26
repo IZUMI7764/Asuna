@@ -29,6 +29,7 @@ import { Live2DStudioDrawer } from "./components/stage/Live2DStudioDrawer";
 import { ambientAudioEngine, loadAmbientSoundSettings } from "./lib/ambientAudio";
 import { WhisperDownloadCard } from "./components/voice/WhisperDownloadCard";
 import { cleanCompanionDisplayText } from "./hooks/useChat";
+import { registerOverlayPromptHandler, reportOverlayState } from "./lib/androidVoice";
 import { useCompanionSession } from "./hooks/useCompanionSession";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { useVoiceWakeup } from "./hooks/useVoiceWakeup";
@@ -943,6 +944,44 @@ function App() {
       }
     },
   });
+
+  // Connect power-button overlay directly to the in-app chat, tools & Asuna TTS pipeline
+  const overlayTurnRef = useRef<{ active: boolean; sawBusy: boolean; lastText: string }>({
+    active: false,
+    sawBusy: false,
+    lastText: "",
+  });
+  useEffect(() => {
+    return registerOverlayPromptHandler((text) => {
+      overlayTurnRef.current = { active: true, sawBusy: false, lastText: "" };
+      reportOverlayState("Thinking...", "thinking");
+      void handleSend(text);
+    });
+  }, [handleSend]);
+
+  useEffect(() => {
+    const st = overlayTurnRef.current;
+    if (!st.active) return;
+    if (chatError) {
+      reportOverlayState(chatError, "idle");
+      st.active = false;
+      st.sawBusy = false;
+      return;
+    }
+    const cleanReply = cleanCompanionDisplayText(spokenCaption || streamingText || "").trim();
+    if (cleanReply) st.lastText = cleanReply;
+    if (speaking) {
+      st.sawBusy = true;
+      reportOverlayState(st.lastText || "Speaking...", "speaking");
+    } else if (isStreaming) {
+      st.sawBusy = true;
+      reportOverlayState(st.lastText || "Thinking...", "thinking");
+    } else if (st.sawBusy) {
+      reportOverlayState(st.lastText || "Done", "idle");
+      st.active = false;
+      st.sawBusy = false;
+    }
+  }, [isStreaming, speaking, spokenCaption, streamingText, chatError]);
 
   const handleToggleAlwaysOnTop = useCallback(async () => {
     const next = !alwaysOnTop;

@@ -460,6 +460,7 @@ class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
         destroyed = false
+        activeSession = this
         animHandler = android.os.Handler(android.os.Looper.getMainLooper())
         wrapView?.apply {
             alpha = 0f
@@ -477,11 +478,16 @@ class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
 
     override fun onHide() {
         destroyed = true
+        if (activeSession === this) activeSession = null
         animHandler?.removeCallbacksAndMessages(null)
         stopSpeechPlayback()
         runCatching { recognizer?.destroy() }
         recognizer = null
         super.onHide()
+    }
+
+    fun setStatusFromApp(text: String, state: String) {
+        setStatus(text, state)
     }
 
     private fun setStatus(text: String, state: String) {
@@ -491,6 +497,11 @@ class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
                 overlayState = state
             }
         }
+    }
+
+    companion object {
+        @Volatile
+        var activeSession: AsunaVoiceInteractionSession? = null
     }
 
     private fun stopSpeechPlayback() {
@@ -783,9 +794,16 @@ class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
                     "telegram" -> "org.telegram.messenger"
                     "discord" -> "com.discord"
                     "settings" -> "com.android.settings"
-                    else -> pm.getInstalledApplications(0)
-                        .firstOrNull { pm.getApplicationLabel(it).toString().contains(app, ignoreCase = true) }
-                        ?.packageName
+                    else -> {
+                        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                        pm.queryIntentActivities(mainIntent, 0)
+                            .firstOrNull {
+                                val label = it.loadLabel(pm).toString()
+                                label.contains(app, ignoreCase = true) ||
+                                    it.activityInfo.packageName.contains(app, ignoreCase = true)
+                            }
+                            ?.activityInfo?.packageName
+                    }
                 }
                 val launch = pkg?.let { pm.getLaunchIntentForPackage(it) }
                 if (launch != null) {
@@ -843,8 +861,17 @@ class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
                         val txt = results?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
                         if (txt.isNotEmpty()) {
                             statusText?.text = txt
-                            // Stay right in the overlay (never force-open full app unless user taps +)
-                            handleOverlayCommand(txt)
+                            // Route directly into the live Asuna app pipeline so every tool,
+                            // action, memory, chat message, and exact Asuna TTS works identically!
+                            val sentToApp = AsunaNativeBridge.activeBridge?.sendOverlayPrompt(txt) == true
+                            if (sentToApp) {
+                                stopSpeechPlayback()
+                                setStatus("Thinking...", "thinking")
+                            } else {
+                                // App wasn't loaded yet: queue for in-app chat on next launch & run fallback
+                                AsunaNativeBridge.queueOverlayPrompt(txt)
+                                handleOverlayCommand(txt)
+                            }
                         } else {
                             setStatus("Didn't catch that", "idle")
                         }
@@ -1025,7 +1052,44 @@ class AsunaNativeBridge(
     private var ttsReady = false
 
     init {
+        activeBridge = this
         mainHandler.post { initTts("com.google.android.tts") }
+    }
+
+    fun sendOverlayPrompt(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        mainHandler.post {
+            val js = "if (window.__asunaOnOverlayPrompt) { window.__asunaOnOverlayPrompt(${jsQuote(clean)}); }"
+            webView.evaluateJavascript(js, null)
+        }
+        return true
+    }
+
+    @JavascriptInterface
+    fun reportOverlayState(text: String, state: String) {
+        AsunaVoiceInteractionSession.activeSession?.setStatusFromApp(text, state)
+    }
+
+    @JavascriptInterface
+    fun consumePendingOverlayPrompts(): String {
+        val arr = org.json.JSONArray()
+        while (true) {
+            val item = pendingOverlayPrompts.poll() ?: break
+            arr.put(item)
+        }
+        return arr.toString()
+    }
+
+    companion object {
+        @Volatile
+        var activeBridge: AsunaNativeBridge? = null
+        private val pendingOverlayPrompts = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
+        fun queueOverlayPrompt(text: String) {
+            val clean = text.trim()
+            if (clean.isNotEmpty()) pendingOverlayPrompts.add(clean)
+        }
     }
 
     private fun initTts(engine: String?) {
