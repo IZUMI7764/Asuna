@@ -78,9 +78,3 @@ agent-client-protocol = "2"
 [dev-dependencies]
 tempfile = "3"
 chrono = { version = "0.4", features = ["serde"] }
-
-[profile.release]
-strip = true
-lto = "thin"
-codegen-units = 1
-opt-level = "z"
