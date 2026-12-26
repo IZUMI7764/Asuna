@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import {
   androidCheckRoot,
   androidDeviceInfo,
@@ -28,6 +29,41 @@ export function AndroidControlsSection() {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "sage" | "danger" | "neutral"; text: string } | null>(null);
   const [customTarget, setCustomTarget] = useState("");
+  const [notifEnabled, setNotifEnabled] = useState(false);
+  const [notifFilter, setNotifFilter] = useState("all");
+  const [notifList, setNotifList] = useState<string[]>([]);
+
+  useEffect(() => {
+    invoke<{ enabled: boolean; app_filter: string }>("android_get_notif_config")
+      .then((c) => {
+        setNotifEnabled(c.enabled);
+        setNotifFilter(c.app_filter || "all");
+      })
+      .catch(() => {});
+  }, []);
+
+  const saveNotif = async (enabled: boolean, filter: string) => {
+    setNotifEnabled(enabled);
+    setNotifFilter(filter);
+    try {
+      await invoke("android_set_notif_config", { enabled, appFilter: filter });
+      setFeedback({ tone: "sage", text: enabled ? `Reading notifications aloud (${filter})` : "Notification read-aloud paused" });
+    } catch (e) {
+      setFeedback({ tone: "danger", text: String(e) });
+    }
+  };
+
+  const readNotifsNow = async () => {
+    try {
+      const items = await invoke<string[]>("android_read_notifications");
+      setNotifList(items);
+      if (items.length === 0) {
+        setFeedback({ tone: "neutral", text: "No matching notifications right now (requires root or Notification Access)." });
+      }
+    } catch (e) {
+      setFeedback({ tone: "danger", text: String(e) });
+    }
+  };
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -248,6 +284,94 @@ export function AndroidControlsSection() {
           </Surface>
         </div>
       )}
+
+      <div>
+        <SectionTitle>Notification Read-Aloud</SectionTitle>
+        <Surface tone="raised" elevation="soft" className="space-y-3 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-ink">Read messages aloud</p>
+              <p className="text-xs text-ink-2">Continuously checks notifications and speaks them for your chosen app.</p>
+            </div>
+            <Button
+              variant={notifEnabled ? "primary" : "secondary"}
+              size="sm"
+              onClick={() => void saveNotif(!notifEnabled, notifFilter)}
+            >
+              {notifEnabled ? "ON" : "OFF"}
+            </Button>
+          </div>
+          <Field label="Which app notifications to read">
+            <select
+              value={notifFilter}
+              onChange={(e) => void saveNotif(notifEnabled, e.target.value)}
+              className="w-full rounded-control border border-line bg-well px-3 py-2 text-sm text-ink outline-none"
+            >
+              <option value="all">All Apps</option>
+              <option value="whatsapp">WhatsApp</option>
+              <option value="instagram">Instagram</option>
+              <option value="telegram">Telegram</option>
+              <option value="discord">Discord</option>
+              <option value="sms">Messages (SMS)</option>
+              <option value="gmail">Gmail</option>
+            </select>
+          </Field>
+          <Button variant="secondary" size="sm" onClick={() => void readNotifsNow()}>
+            Check notifications now
+          </Button>
+          {notifList.length > 0 && (
+            <div className="space-y-1.5 rounded-control bg-well p-3 text-xs text-ink">
+              {notifList.map((n, i) => (
+                <p key={i}>• {n}</p>
+              ))}
+            </div>
+          )}
+        </Surface>
+      </div>
+
+      <div>
+        <SectionTitle>All Android Permissions</SectionTitle>
+        <Surface tone="raised" elevation="soft" className="space-y-3 p-4">
+          {status?.root_enabled && (
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                void runQuickAction("Grant all permissions", () =>
+                  invoke("android_grant_all_root_permissions"),
+                )
+              }
+            >
+              One-Tap Grant All Permissions (Root)
+            </Button>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {[
+              ["accessibility", "Accessibility"],
+              ["notifications", "Notification Access"],
+              ["overlay", "Overlay Bubble"],
+              ["write_settings", "System Settings"],
+              ["dnd", "Do Not Disturb"],
+              ["battery", "Battery Unrestricted"],
+              ["assistant", "Default Assistant"],
+              ["alarms", "Exact Alarms"],
+              ["app_details", "App Permissions"],
+            ].map(([id, label]) => (
+              <Button
+                key={id}
+                variant="secondary"
+                size="sm"
+                onClick={() =>
+                  void invoke("android_open_permission", { target: id }).catch(() => {})
+                }
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+        </Surface>
+      </div>
 
       <div>
         <SectionTitle>Quick Test Controls</SectionTitle>

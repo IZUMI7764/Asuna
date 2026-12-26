@@ -105,6 +105,55 @@ jobs:
           print("Patched", p)
           PY
 
+      - name: Patch MainActivity.kt for WebView autoplay TTS & mic permission
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          matches = list(Path("src-tauri/gen/android/app/src/main/java").rglob("MainActivity.kt"))
+          if not matches:
+              print("MainActivity.kt not found")
+          else:
+              p = matches[0]
+              txt = p.read_text(encoding="utf-8")
+              if "mediaPlaybackRequiresUserGesture" not in txt:
+                  extra_imports = (
+                      "import android.webkit.PermissionRequest\n"
+                      "import android.webkit.WebChromeClient\n"
+                      "import android.webkit.WebView\n"
+                  )
+                  override_fn = """
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    webView.settings.mediaPlaybackRequiresUserGesture = false
+    val baseClient = webView.webChromeClient
+    webView.webChromeClient = object : WebChromeClient() {
+      override fun onPermissionRequest(request: PermissionRequest) {
+        runOnUiThread {
+          val allowed = request.resources.filter {
+            it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
+            it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+          }.toTypedArray()
+          if (allowed.isNotEmpty()) request.grant(allowed) else request.deny()
+        }
+      }
+      override fun onProgressChanged(view: WebView?, newProgress: Int) {
+        baseClient?.onProgressChanged(view, newProgress)
+      }
+    }
+  }
+"""
+                  idx = txt.find("import ")
+                  if idx != -1:
+                      txt = txt[:idx] + extra_imports + txt[idx:]
+                  end_idx = txt.rfind("}")
+                  if end_idx != -1:
+                      txt = txt[:end_idx] + override_fn + "}\n"
+                  p.write_text(txt, encoding="utf-8")
+                  print("Patched", p)
+              else:
+                  print("Already patched", p)
+          PY
+
       - name: Bundle default models into WebView assets
         run: |
           rm -rf public/models

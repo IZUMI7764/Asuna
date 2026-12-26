@@ -11,6 +11,8 @@ pub struct AndroidControlConfig {
     pub controls_enabled: bool,
     pub root_enabled: bool,
     pub root_granted: bool,
+    pub notif_read_enabled: bool,
+    pub notif_app_filter: String, // "all" | "whatsapp" | "instagram" | "telegram" | "discord" | "sms" | "gmail"
 }
 
 impl Default for AndroidControlConfig {
@@ -19,6 +21,8 @@ impl Default for AndroidControlConfig {
             controls_enabled: true,
             root_enabled: false,
             root_granted: false,
+            notif_read_enabled: false,
+            notif_app_filter: "all".to_string(),
         }
     }
 }
@@ -714,7 +718,9 @@ pub(crate) fn format_android_context(data_dir: &Path) -> String {
          - `[android:open_url=https://...]`\n\
          - `[android:search=query]` (web search in browser)\n\
          - `[android:youtube_search=query]` (search YouTube)\n\
-         - `[android:play_song=title artist]` (search YouTube Music)\n\
+         - `[android:search_app=app|query]` (search inside youtube, spotify, maps, play, instagram, or google)\n\
+         - `[android:play_song=title artist]` (starts playing via MEDIA_PLAY_FROM_SEARCH)\n\
+         - `[android:text=app|recipient|message]` (text via sms, whatsapp, or telegram)\n\
          - `[android:open_app=youtube]` (or any app package name)\n\
          - `[android:media=play_pause|next|prev|vol_up|vol_down|mute|home|back|recents]`\n\
          - `[android:device_info]`\n\
@@ -786,14 +792,62 @@ pub(crate) fn execute_android_actions_from_reply(
                 (r.ok, if r.ok { format!("Searching YouTube: {arg}") } else { r.stderr })
             }
             "play_song" | "music_search" => {
+                let q = sanitize_single_quoted(&arg);
+                // Try direct MEDIA_PLAY_FROM_SEARCH so music apps actually START playing
+                let play_res = run_cmd(
+                    &format!("am start -a android.media.action.MEDIA_PLAY_FROM_SEARCH -e query '{q}'"),
+                    use_root,
+                );
+                if play_res.ok {
+                    (true, format!("Playing: {arg}"))
+                } else {
+                    let encoded = percent_encoding::utf8_percent_encode(
+                        &arg,
+                        percent_encoding::NON_ALPHANUMERIC,
+                    )
+                    .to_string();
+                    let url = format!("https://music.youtube.com/search?q={encoded}");
+                    let r = open_url_impl(data_dir, &url);
+                    (r.ok, if r.ok { format!("Playing on YouTube Music: {arg}") } else { r.stderr })
+                }
+            }
+            "search_app" => {
+                let (target_app, query) = arg.split_once('|').unwrap_or(("google", &arg));
                 let encoded = percent_encoding::utf8_percent_encode(
-                    &arg,
+                    query.trim(),
                     percent_encoding::NON_ALPHANUMERIC,
                 )
                 .to_string();
-                let url = format!("https://music.youtube.com/search?q={encoded}");
+                let url = match target_app.trim().to_ascii_lowercase().as_str() {
+                    "youtube" | "yt" => format!("https://www.youtube.com/results?search_query={encoded}"),
+                    "spotify" => format!("spotify:search:{encoded}"),
+                    "maps" | "google maps" => format!("geo:0,0?q={encoded}"),
+                    "play" | "playstore" => format!("market://search?q={encoded}"),
+                    "instagram" | "ig" => format!("https://www.instagram.com/{}/", query.trim().trim_start_matches('@')),
+                    _ => format!("https://www.google.com/search?q={encoded}"),
+                };
                 let r = open_url_impl(data_dir, &url);
-                (r.ok, if r.ok { format!("Playing: {arg}") } else { r.stderr })
+                (r.ok, if r.ok { format!("Searched {target_app} for {query}") } else { r.stderr })
+            }
+            "text" | "send_message" | "sms" => {
+                let parts: Vec<&str> = arg.splitn(3, '|').collect();
+                let (app_name, recipient, msg) = match parts.len() {
+                    3 => (parts[0].trim().to_ascii_lowercase(), parts[1].trim(), parts[2].trim()),
+                    2 => ("sms".to_string(), parts[0].trim(), parts[1].trim()),
+                    _ => ("sms".to_string(), "", arg.trim()),
+                };
+                let enc_msg = percent_encoding::utf8_percent_encode(
+                    msg,
+                    percent_encoding::NON_ALPHANUMERIC,
+                )
+                .to_string();
+                let url = match app_name.as_str() {
+                    "whatsapp" | "wa" => format!("https://wa.me/{recipient}?text={enc_msg}"),
+                    "telegram" | "tg" => format!("tg://msg?text={enc_msg}"),
+                    _ => format!("smsto:{recipient}?body={enc_msg}"),
+                };
+                let r = open_url_impl(data_dir, &url);
+                (r.ok, if r.ok { format!("Opened {app_name} message draft") } else { r.stderr })
             }
             "open_app" => {
                 let r = open_app_impl(data_dir, &arg);
@@ -891,4 +945,156 @@ pub(crate) fn execute_android_actions_from_reply(
             }),
         );
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotifConfigPayload {
+    pub enabled: bool,
+    pub app_filter: String,
+}
+
+#[tauri::command]
+pub fn android_get_notif_config(state: State<'_, Arc<AppState>>) -> Result<NotifConfigPayload, String> {
+    let cfg = load_config(&state.data_dir);
+    Ok(NotifConfigPayload {
+        enabled: cfg.notif_read_enabled,
+        app_filter: cfg.notif_app_filter,
+    })
+}
+
+#[tauri::command]
+pub fn android_set_notif_config(
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+    app_filter: String,
+) -> Result<NotifConfigPayload, String> {
+    let mut cfg = load_config(&state.data_dir);
+    cfg.notif_read_enabled = enabled;
+    cfg.notif_app_filter = app_filter.trim().to_ascii_lowercase();
+    save_config(&state.data_dir, &cfg)?;
+    Ok(NotifConfigPayload {
+        enabled: cfg.notif_read_enabled,
+        app_filter: cfg.notif_app_filter,
+    })
+}
+
+#[tauri::command]
+pub async fn android_open_permission(
+    state: State<'_, Arc<AppState>>,
+    target: String,
+) -> Result<ShellResult, String> {
+    let data_dir = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let cfg = load_config(&data_dir);
+        let use_root = cfg.root_enabled && cfg.root_granted;
+        let action = match target.trim().to_ascii_lowercase().as_str() {
+            "accessibility" => "android.settings.ACCESSIBILITY_SETTINGS",
+            "notifications" => "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS",
+            "overlay" => "android.settings.action.MANAGE_OVERLAY_PERMISSION",
+            "write_settings" => "android.settings.action.MANAGE_WRITE_SETTINGS",
+            "dnd" => "android.settings.NOTIFICATION_POLICY_ACCESS_SETTINGS",
+            "battery" => "android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS",
+            "assistant" => "android.settings.VOICE_INPUT_SETTINGS",
+            "alarms" => "android.settings.REQUEST_SCHEDULE_EXACT_ALARM",
+            _ => "android.settings.APPLICATION_DETAILS_SETTINGS -d package:com.meuxe.app",
+        };
+        let cmd = if action.contains(" -d ") {
+            format!("am start -a {action}")
+        } else {
+            format!("am start -a {action}")
+        };
+        run_cmd(&cmd, use_root)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn android_grant_all_root_permissions(
+    state: State<'_, Arc<AppState>>,
+) -> Result<ShellResult, String> {
+    let data_dir = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let cfg = load_config(&data_dir);
+        if !(cfg.root_enabled && cfg.root_granted) {
+            return ShellResult {
+                ok: false,
+                exit_code: -1,
+                stdout: String::new(),
+                stderr: "Enable Root Access first to auto-grant all permissions.".to_string(),
+                used_root: false,
+            };
+        }
+        let script = [
+            "pm grant com.meuxe.app android.permission.RECORD_AUDIO",
+            "pm grant com.meuxe.app android.permission.CAMERA",
+            "pm grant com.meuxe.app android.permission.POST_NOTIFICATIONS",
+            "pm grant com.meuxe.app android.permission.READ_CONTACTS",
+            "pm grant com.meuxe.app android.permission.READ_CALENDAR",
+            "pm grant com.meuxe.app android.permission.CALL_PHONE",
+            "pm grant com.meuxe.app android.permission.READ_MEDIA_IMAGES",
+            "pm grant com.meuxe.app android.permission.READ_MEDIA_VIDEO",
+            "pm grant com.meuxe.app android.permission.BLUETOOTH_CONNECT",
+            "dumpsys deviceidle whitelist +com.meuxe.app",
+            "settings put secure voice_recognition_service com.google.android.tts/com.google.android.apps.speech.tts.googletts.service.GoogleTTSRecognitionService",
+        ]
+        .join(" ; ");
+        run_cmd(&script, true)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn android_read_notifications(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<String>, String> {
+    let data_dir = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let cfg = load_config(&data_dir);
+        if !(cfg.root_enabled && cfg.root_granted) {
+            return vec![];
+        }
+        let filter = cfg.notif_app_filter.to_ascii_lowercase();
+        let pkg_hint = match filter.as_str() {
+            "whatsapp" => "com.whatsapp",
+            "instagram" => "com.instagram.android",
+            "telegram" => "org.telegram.messenger",
+            "discord" => "com.discord",
+            "sms" => "mms",
+            "gmail" => "com.google.android.gm",
+            _ => "",
+        };
+        let raw = run_cmd("dumpsys notification --noredact | grep -E 'pkg=|android\\.title=|android\\.text=' | head -n 120", true).stdout;
+        let mut results = Vec::new();
+        let mut cur_pkg = String::new();
+        let mut cur_title = String::new();
+        for line in raw.lines() {
+            let t = line.trim();
+            if let Some(pos) = t.find("pkg=") {
+                cur_pkg = t[pos + 4..].split_whitespace().next().unwrap_or("").to_string();
+                cur_title.clear();
+            } else if t.starts_with("android.title=") {
+                cur_title = t.trim_start_matches("android.title=").trim().to_string();
+            } else if t.starts_with("android.text=") {
+                let body = t.trim_start_matches("android.text=").trim().to_string();
+                if !body.is_empty() && body != "null" && (pkg_hint.is_empty() || cur_pkg.contains(pkg_hint)) {
+                    let line_out = if cur_title.is_empty() {
+                        body
+                    } else {
+                        format!("{cur_title}: {body}")
+                    };
+                    if !results.contains(&line_out) {
+                        results.push(line_out);
+                    }
+                    if results.len() >= 10 {
+                        break;
+                    }
+                }
+            }
+        }
+        results
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
