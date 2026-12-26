@@ -106,6 +106,51 @@ SERVICE_XML = """        <!-- Default Digital Assistant (VoiceInteractionService
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <!-- Quick Settings Tile -->
+        <service
+            android:name=".AsunaTileService"
+            android:exported="true"
+            android:icon="@android:drawable/ic_btn_speak_now"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Boot Receiver -->
+        <receiver
+            android:name=".AsunaBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Share Sheet Receiver (text, image, video) -->
+        <activity
+            android:name=".AsunaShareActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity>
 """
 
 VOICE_INTERACTION_XML = """<?xml version="1.0" encoding="utf-8"?>
@@ -134,16 +179,33 @@ ACCESSIBILITY_XML = """<?xml version="1.0" encoding="utf-8"?>
 ASUNA_SERVICES_KT = """package com.meuxe.app
 
 import android.accessibilityservice.AccessibilityService
+import android.app.Activity
+import android.app.Notification
+import android.app.RemoteInput
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.service.quicksettings.TileService
 import android.service.voice.VoiceInteractionService
 import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
 import android.speech.RecognitionService
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+
+private val PRIVACY_BLOCK_FRAGMENTS = listOf(
+    "bank", "upi", "paytm", "phonepe", "gpay", "tez", "bhim", "paypal",
+    "bitwarden", "1password", "keepass", "lastpass", "dashlane",
+    "authenticator", "authy", "com.android.settings.password",
+)
+
+private fun isPrivacyBlocked(pkg: String): Boolean {
+    val l = pkg.lowercase()
+    return PRIVACY_BLOCK_FRAGMENTS.any { l.contains(it) }
+}
 
 class AsunaVoiceInteractionService : VoiceInteractionService()
 
@@ -180,6 +242,45 @@ class AsunaAccessibilityService : AccessibilityService() {
         if (instance === this) instance = null
         super.onDestroy()
     }
+
+    fun clickByText(query: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (isPrivacyBlocked(root.packageName?.toString().orEmpty())) return false
+        val node = findNode(root) { !it.isPassword && (it.text?.toString()?.contains(query, true) == true || it.contentDescription?.toString()?.contains(query, true) == true) } ?: return false
+        var cur: AccessibilityNodeInfo? = node
+        while (cur != null) {
+            if (cur.isClickable) return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            cur = cur.parent
+        }
+        return false
+    }
+
+    fun typeUnicode(text: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (isPrivacyBlocked(root.packageName?.toString().orEmpty())) return false
+        val node = findNode(root) { it.isEditable && !it.isPassword } ?: return false
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    fun scroll(dir: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (isPrivacyBlocked(root.packageName?.toString().orEmpty())) return false
+        val node = findNode(root) { it.isScrollable } ?: return false
+        val action = if (dir.equals("up", true)) AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+        return node.performAction(action)
+    }
+
+    private fun findNode(root: AccessibilityNodeInfo, pred: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        if (pred(root)) return root
+        for (i in 0 until root.childCount) {
+            val child = root.getChild(i) ?: continue
+            val hit = findNode(child, pred)
+            if (hit != null) return hit
+        }
+        return null
+    }
+
     companion object {
         @Volatile
         var instance: AsunaAccessibilityService? = null
@@ -191,7 +292,18 @@ class AsunaNotificationService : NotificationListenerService() {
         super.onListenerConnected()
         instance = this
     }
-    override fun onNotificationPosted(sbn: StatusBarNotification?) {}
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        if (sbn == null || isPrivacyBlocked(sbn.packageName.orEmpty())) return
+        val extras = sbn.notification.extras
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        if (text.isNotBlank()) {
+            latestAlerts[sbn.key] = Triple(sbn.packageName.orEmpty(), title, text)
+        }
+    }
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        if (sbn != null) latestAlerts.remove(sbn.key)
+    }
     override fun onListenerDisconnected() {
         if (instance === this) instance = null
         super.onListenerDisconnected()
@@ -199,6 +311,34 @@ class AsunaNotificationService : NotificationListenerService() {
     companion object {
         @Volatile
         var instance: AsunaNotificationService? = null
+        val latestAlerts = java.util.concurrent.ConcurrentHashMap<String, Triple<String, String, String>>()
+    }
+}
+
+class AsunaTileService : TileService() {
+    override fun onClick() {
+        super.onClick()
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        startActivity(intent)
+    }
+}
+
+class AsunaBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        // Ready hook for future scheduled routines & wake service auto-start
+    }
+}
+
+class AsunaShareActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val launch = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        startActivity(launch)
+        finish()
     }
 }
 """

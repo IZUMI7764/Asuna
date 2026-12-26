@@ -6,6 +6,7 @@ import {
   voiceIdentityAckPhrase,
 } from "../api/tauri";
 import { whisperModelStatus } from "../api/whisper";
+import { isMobilePlatform } from "../lib/platform";
 
 const TARGET_SAMPLE_RATE = 16000;
 const WAKE_RMS_THRESHOLD = 0.024;
@@ -118,7 +119,7 @@ export function useVoiceWakeup({
   const lastTriggerRef = useRef(0);
 
   useEffect(() => {
-    if (!enabled || paused) return;
+    if (!enabled || paused || isMobilePlatform()) return;
 
     let stopped = false;
     let recognition: SpeechRecognitionLike | null = null;

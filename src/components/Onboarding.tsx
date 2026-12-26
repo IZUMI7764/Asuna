@@ -18,6 +18,7 @@ import {
 import { AgentSection } from "./settings/AgentSection";
 import { TtsSection } from "./settings/TtsSection";
 import { isMobilePlatform } from "../lib/platform";
+import { AndroidPermissionsStep } from "./onboarding/AndroidPermissionsStep";
 import { CompanionAvatarPreview } from "./onboarding/CompanionAvatarPreview";
 import {
   OnboardingDefaultLookPicker,
@@ -475,9 +476,7 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
 
       {step === 5 && (
         isMobile ? (
-          <Notice tone="neutral" className="mt-2">
-            CLI agents are desktop-only. Tap <strong>Finish</strong> to enter the app — you can add your OpenAI-compatible LLM API key anytime in <strong>Settings → LLM</strong>.
-          </Notice>
+          <AndroidPermissionsStep />
         ) : (
           <AgentSection
             value={form.agent}
