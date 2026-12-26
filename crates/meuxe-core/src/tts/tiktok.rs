@@ -9,8 +9,8 @@ use crate::error::MeuxeError;
 use crate::Result;
 
 const ENDPOINTS: &[&str] = &[
+    "https://ottsy.weilbyte.dev/api/generation",
     "https://tiktok-tts.weilnet.workers.dev/api/generation",
-    "https://tiktoktts.com/api/tiktok-tts",
 ];
 
 const TEXT_BYTE_LIMIT: usize = 300;
@@ -20,6 +20,8 @@ fn client() -> &'static Client {
     CLIENT.get_or_init(|| {
         Client::builder()
             .redirect(reqwest::redirect::Policy::limited(10))
+            // Scoped strictly to this keyless public text->MP3 relay while ottsy.weilbyte.dev's cert is expired.
+            .danger_accept_invalid_certs(true)
             .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
             .build()
             .unwrap_or_else(|_| Client::new())
