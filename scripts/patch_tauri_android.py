@@ -363,6 +363,65 @@ class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
         super.onHide()
     }
 
+    private fun handleOverlayCommand(raw: String) {
+        val lower = raw.lowercase()
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        fun sendKey(code: Int) {
+            am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
+            am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code))
+        }
+        when {
+            lower.contains("next") || lower.contains("skip") || lower.contains("change track") || lower.contains("change song") -> {
+                sendKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT)
+                statusText?.text = "Skipped track"
+            }
+            lower.contains("prev") || lower.contains("last song") || lower.contains("previous") -> {
+                sendKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                statusText?.text = "Previous track"
+            }
+            lower.contains("pause") || lower.contains("stop music") -> {
+                sendKey(android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)
+                statusText?.text = "Paused"
+            }
+            lower == "play" || lower.contains("resume") -> {
+                sendKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
+                statusText?.text = "Playing"
+            }
+            lower.startsWith("play ") -> {
+                val q = raw.substring(5).trim()
+                val i = Intent(android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                    putExtra(android.app.SearchManager.QUERY, q)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching { context.startActivity(i) }
+                statusText?.text = "Playing $q"
+            }
+            lower.startsWith("open ") -> {
+                val app = lower.removePrefix("open ").trim()
+                val pkg = when (app) {
+                    "youtube", "yt" -> "com.google.android.youtube"
+                    "spotify" -> "com.spotify.music"
+                    "chrome" -> "com.android.chrome"
+                    "instagram", "ig" -> "com.instagram.android"
+                    "whatsapp" -> "com.whatsapp"
+                    "settings" -> "com.android.settings"
+                    else -> null
+                }
+                val launch = pkg?.let { context.packageManager.getLaunchIntentForPackage(it) }
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(launch)
+                    statusText?.text = "Opened $app"
+                } else {
+                    statusText?.text = "Heard: $raw"
+                }
+            }
+            else -> {
+                statusText?.text = "Heard: $raw"
+            }
+        }
+    }
+
     private fun openFullApp() {
         val launch = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -405,7 +464,8 @@ class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
                         val txt = results?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
                         if (txt.isNotEmpty()) {
                             statusText?.text = txt
-                            openFullApp()
+                            // Stay right in the overlay (never force-open full app unless user taps +)
+                            handleOverlayCommand(txt)
                         } else {
                             statusText?.text = "Didn't catch that"
                         }
