@@ -88,3 +88,114 @@ pub fn config_reset_all(state: State<Arc<AppState>>) -> Result<(), String> {
 pub fn config_reset_onboarding(state: State<Arc<AppState>>) -> Result<(), String> {
     state.config.reset_onboarding().map_err(|e| e.to_string())
 }
+
+#[derive(serde::Serialize)]
+pub struct DetectedLlmModels {
+    pub provider: String,
+    pub base_url: String,
+    pub models: Vec<String>,
+    pub recommended: String,
+}
+
+fn infer_provider_and_base_url(api_key: &str, override_url: Option<&str>) -> (&'static str, String) {
+    let key = api_key.trim();
+    if let Some(u) = override_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = u.to_ascii_lowercase();
+        let prov = if lower.contains("anthropic.com") {
+            "anthropic"
+        } else if lower.contains("generativelanguage.googleapis.com") {
+            "gemini"
+        } else if lower.contains("openrouter.ai") {
+            "openrouter"
+        } else if lower.contains("groq.com") {
+            "groq"
+        } else {
+            "openai"
+        };
+        return (prov, u.trim_end_matches('/').to_string());
+    }
+    if key.starts_with("AIza") {
+        ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai".to_string())
+    } else if key.starts_with("sk-ant-") {
+        ("anthropic", "https://api.anthropic.com/v1".to_string())
+    } else if key.starts_with("sk-or-") {
+        ("openrouter", "https://openrouter.ai/api/v1".to_string())
+    } else if key.starts_with("gsk_") {
+        ("groq", "https://api.groq.com/openai/v1".to_string())
+    } else {
+        ("openai", "https://api.openai.com/v1".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn llm_detect_models(
+    api_key: String,
+    base_url: Option<String>,
+) -> Result<DetectedLlmModels, String> {
+    let key = api_key.trim().to_string();
+    if key.is_empty() {
+        return Err("Paste an API key first.".to_string());
+    }
+    let (provider, resolved_base) = infer_provider_and_base_url(&key, base_url.as_deref());
+    let models_url = format!("{}/models", resolved_base.trim_end_matches('/'));
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let req = if provider == "anthropic" {
+        client
+            .get(&models_url)
+            .header("x-api-key", &key)
+            .header("anthropic-version", "2023-06-01")
+    } else {
+        client.get(&models_url).bearer_auth(&key)
+    };
+
+    let res = req
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach {provider}: {e}"))?;
+    let status = res.status();
+    let raw = res.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("{provider} returned HTTP {status}"));
+    }
+
+    let json: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid model list JSON: {e}"))?;
+
+    let mut models: Vec<String> = json["data"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item["id"].as_str().map(|s| s.trim_start_matches("models/").to_string()))
+                .filter(|id| !id.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    models.sort();
+    models.dedup();
+
+    let recommended = models
+        .iter()
+        .find(|m| {
+            let l = m.to_ascii_lowercase();
+            l.contains("gemini-2.5-flash")
+                || l.contains("gpt-4o-mini")
+                || l.contains("claude-3-5-sonnet")
+                || l.contains("llama-3.3-70b")
+        })
+        .cloned()
+        .or_else(|| models.first().cloned())
+        .unwrap_or_default();
+
+    Ok(DetectedLlmModels {
+        provider: provider.to_string(),
+        base_url: resolved_base,
+        models,
+        recommended,
+    })
+}

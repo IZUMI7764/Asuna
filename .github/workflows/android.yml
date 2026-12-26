@@ -70,6 +70,41 @@ jobs:
             npx tauri android init --ci
           fi
 
+      - name: Patch AndroidManifest.xml with mic & companion permissions
+        run: |
+          MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
+          txt = p.read_text(encoding="utf-8")
+          perms = [
+              "android.permission.RECORD_AUDIO",
+              "android.permission.CAMERA",
+              "android.permission.READ_CONTACTS",
+              "android.permission.READ_CALENDAR",
+              "android.permission.CALL_PHONE",
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.READ_MEDIA_IMAGES",
+              "android.permission.READ_MEDIA_VIDEO",
+              "android.permission.BLUETOOTH_CONNECT",
+              "android.permission.RECEIVE_BOOT_COMPLETED",
+              "android.permission.WAKE_LOCK",
+              "android.permission.SYSTEM_ALERT_WINDOW",
+              "android.permission.WRITE_SETTINGS",
+              "android.permission.ACCESS_NOTIFICATION_POLICY",
+          ]
+          inject = "\n".join(
+              f'    <uses-permission android:name="{perm}" />'
+              for perm in perms if perm not in txt
+          )
+          if inject:
+              txt = txt.replace("</manifest>", inject + "\n</manifest>")
+          if 'android:usesCleartextTraffic' not in txt:
+              txt = txt.replace('<application', '<application android:usesCleartextTraffic="true"', 1)
+          p.write_text(txt, encoding="utf-8")
+          print("Patched", p)
+          PY
+
       - name: Bundle default models into WebView assets
         run: |
           rm -rf public/models

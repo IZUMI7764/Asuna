@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import type { JSX } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { ModelSettings } from "./ModelSettings";
 import { MemoryStatePanel } from "./MemoryStatePanel";
 import {
@@ -268,6 +269,9 @@ export function Settings({
   const [llmBaseUrl, setLlmBaseUrl] = useState("https://api.openai.com/v1");
   const [llmModel, setLlmModel] = useState("gpt-4o-mini");
   const [llmApiKey, setLlmApiKey] = useState("");
+  const [detectedModels, setDetectedModels] = useState<string[]>([]);
+  const [detectingModels, setDetectingModels] = useState(false);
+  const [detectStatus, setDetectStatus] = useState<string | null>(null);
   const [llmProvider, setLlmProvider] = useState("openai");
   const isMobile = isMobilePlatform();
 
@@ -340,6 +344,40 @@ export function Settings({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
+
+  const handleDetectModels = async (keyOverride?: string, urlOverride?: string) => {
+    const key = (keyOverride ?? llmApiKey).trim();
+    if (!key) {
+      setDetectStatus("Paste an API key first.");
+      return;
+    }
+    setDetectingModels(true);
+    setDetectStatus("Inspecting API key & loading models...");
+    try {
+      const res = await invoke<{
+        provider: string;
+        base_url: string;
+        models: string[];
+        recommended: string;
+      }>("llm_detect_models", {
+        apiKey: key,
+        baseUrl: urlOverride?.trim() || null,
+      });
+      setLlmProvider(res.provider);
+      setLlmBaseUrl(res.base_url);
+      setDetectedModels(res.models);
+      if (res.recommended) setLlmModel(res.recommended);
+      setDetectStatus(
+        res.models.length > 0
+          ? `Detected ${res.provider} · ${res.models.length} models loaded`
+          : `Detected ${res.provider} (no model list returned)`,
+      );
+    } catch (err) {
+      setDetectStatus(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDetectingModels(false);
+    }
+  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -702,26 +740,66 @@ export function Settings({
             </div>
 
             <Surface tone="raised" elevation="soft" className="space-y-4 p-4">
-              <Field label="Base URL">
+              <Field label="API Key (auto-detects provider & models)">
+                <div className="flex gap-2">
+                  <Input
+                    type="password"
+                    value={llmApiKey}
+                    onChange={(e) => {
+                      const nextKey = e.target.value;
+                      setLlmApiKey(nextKey);
+                      const trimmed = nextKey.trim();
+                      if (
+                        trimmed.length >= 24 &&
+                        (trimmed.startsWith("AIza") ||
+                          trimmed.startsWith("sk-") ||
+                          trimmed.startsWith("gsk_"))
+                      ) {
+                        void handleDetectModels(trimmed, "");
+                      }
+                    }}
+                    placeholder={config?.llm?.api_key ? "Saved (paste new key to replace)" : "Paste AIza..., sk-..., sk-ant-..., gsk_..."}
+                    className="flex-1"
+                  />
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={detectingModels}
+                    onClick={() => void handleDetectModels()}
+                  >
+                    Detect
+                  </Button>
+                </div>
+              </Field>
+              {detectStatus && (
+                <p className="text-xs text-ink-2">{detectStatus}</p>
+              )}
+              <Field label="Model">
+                {detectedModels.length > 0 ? (
+                  <select
+                    value={llmModel}
+                    onChange={(e) => setLlmModel(e.target.value)}
+                    className="w-full rounded-control border border-line bg-well px-3 py-2.5 text-sm text-ink outline-none"
+                  >
+                    {detectedModels.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <Input
+                    value={llmModel}
+                    onChange={(e) => setLlmModel(e.target.value)}
+                    placeholder="Auto-filled when you paste a key"
+                  />
+                )}
+              </Field>
+              <Field label="Base URL (auto-filled)">
                 <Input
                   value={llmBaseUrl}
                   onChange={(e) => setLlmBaseUrl(e.target.value)}
                   placeholder="https://api.openai.com/v1"
-                />
-              </Field>
-              <Field label="Model">
-                <Input
-                  value={llmModel}
-                  onChange={(e) => setLlmModel(e.target.value)}
-                  placeholder="gpt-4o-mini"
-                />
-              </Field>
-              <Field label="API Key">
-                <Input
-                  type="password"
-                  value={llmApiKey}
-                  onChange={(e) => setLlmApiKey(e.target.value)}
-                  placeholder={config?.llm?.api_key ? "Saved (paste new key to replace)" : "sk-..."}
                 />
               </Field>
             </Surface>
