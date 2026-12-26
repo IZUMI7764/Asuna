@@ -216,54 +216,149 @@ class AsunaVoiceInteractionSessionService : VoiceInteractionSessionService() {
 }
 
 class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(context) {
+    private var wrapView: android.widget.LinearLayout? = null
+    private var pillView: android.widget.LinearLayout? = null
+    private var haloView: View? = null
+    private var micView: android.widget.TextView? = null
     private var barViews: List<View> = emptyList()
     private var statusText: android.widget.TextView? = null
     private var animHandler: android.os.Handler? = null
     private var recognizer: android.speech.SpeechRecognizer? = null
-    private var amp = 0.25f
+    private var mediaPlayer: android.media.MediaPlayer? = null
+    private var targetAmp = 0.2f
+    private var smoothedAmp = 0.2f
+    private var overlayState = "listening" // listening | thinking | speaking | idle
+    private var destroyed = false
+    private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     private val animRunnable = object : Runnable {
         override fun run() {
-            val t = System.currentTimeMillis() / 160.0
+            if (destroyed) return
+            val now = System.currentTimeMillis()
+            val t = now / 130.0
+            smoothedAmp += (targetAmp - smoothedAmp) * 0.28f
+            val density = context.resources.displayMetrics.density
+            val mid = (barViews.size - 1) / 2.0
+
             barViews.forEachIndexed { idx, v ->
-                val wave = 0.35 + 0.65 * kotlin.math.abs(kotlin.math.sin(t + idx * 0.55))
-                val hDp = (8 + (24 * wave * (0.45 + 0.55 * amp))).toInt()
+                val distNorm = 1.0 - (kotlin.math.abs(idx - mid) / mid).coerceIn(0.0, 1.0)
+                val envelope = 0.42 + 0.58 * distNorm
+                val hDp = when (overlayState) {
+                    "thinking" -> {
+                        val phase = (now / 95.0) - idx * 0.55
+                        val wave = 0.3 + 0.7 * kotlin.math.abs(kotlin.math.sin(phase))
+                        (7 + (18 * wave * envelope)).toInt()
+                    }
+                    "speaking" -> {
+                        val wave = 0.32 + 0.68 * kotlin.math.abs(kotlin.math.sin(t * 1.15 + idx * 0.62))
+                        (9 + (24 * wave * envelope)).toInt()
+                    }
+                    "listening" -> {
+                        val wave = 0.28 + 0.72 * kotlin.math.abs(kotlin.math.sin(t * 0.85 + idx * 0.52))
+                        (6 + (26 * wave * envelope * (0.38 + 0.62 * smoothedAmp))).toInt()
+                    }
+                    else -> {
+                        val wave = 0.5 + 0.5 * kotlin.math.sin(now / 420.0 + idx * 0.45)
+                        (6 + (6 * wave * envelope)).toInt()
+                    }
+                }
                 val lp = v.layoutParams
-                lp.height = (hDp * context.resources.displayMetrics.density).toInt()
+                lp.height = (hDp * density).toInt()
                 v.layoutParams = lp
             }
-            animHandler?.postDelayed(this, 65L)
+
+            // Breathing glow halo & mic pulse
+            val breath = 0.5f + 0.5f * kotlin.math.sin(now / 520.0).toFloat()
+            val activeBoost = when (overlayState) {
+                "speaking" -> 0.85f + 0.15f * breath
+                "thinking" -> 0.7f + 0.25f * breath
+                "listening" -> 0.55f + 0.30f * smoothedAmp + 0.15f * breath
+                else -> 0.35f + 0.15f * breath
+            }
+            haloView?.alpha = activeBoost.coerceIn(0.2f, 1.0f)
+            haloView?.scaleX = 0.96f + 0.06f * activeBoost
+            haloView?.scaleY = 0.92f + 0.16f * activeBoost
+
+            val micScale = when (overlayState) {
+                "speaking" -> 1.02f + 0.07f * breath
+                "listening" -> 1.0f + 0.06f * smoothedAmp
+                "thinking" -> 0.98f + 0.04f * breath
+                else -> 1.0f
+            }
+            micView?.scaleX = micScale
+            micView?.scaleY = micScale
+
+            animHandler?.postDelayed(this, 42L)
         }
     }
 
     override fun onCreateContentView(): View {
         val d = context.resources.displayMetrics.density
         val root = android.widget.FrameLayout(context).apply {
-            setPadding((16 * d).toInt(), 0, (16 * d).toInt(), (28 * d).toInt())
+            setPadding((14 * d).toInt(), 0, (14 * d).toInt(), (24 * d).toInt())
+            clipChildren = false
+            clipToPadding = false
         }
         val wrap = android.widget.LinearLayout(context).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER_HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
         }
+        wrapView = wrap
 
-        // Top subtle status pill
+        // Top subtle status / reply pill
         val label = android.widget.TextView(context).apply {
             text = "Listening..."
-            textSize = 13f
+            textSize = 13.5f
+            maxLines = 4
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = android.view.Gravity.CENTER
             setTextColor(android.graphics.Color.parseColor("#2B211E"))
-            setPadding((16 * d).toInt(), (8 * d).toInt(), (16 * d).toInt(), (8 * d).toInt())
+            setPadding((18 * d).toInt(), (9 * d).toInt(), (18 * d).toInt(), (9 * d).toInt())
+            elevation = 8f * d
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(android.graphics.Color.parseColor("#F5FFFFFF"))
-                cornerRadius = 999f * d
-                setStroke((1 * d).toInt(), android.graphics.Color.parseColor("#22F4A4C2"))
+                setColor(android.graphics.Color.parseColor("#F7FFFFFF"))
+                cornerRadius = 24f * d
+                setStroke((1 * d).toInt(), android.graphics.Color.parseColor("#33F48FB1"))
             }
         }
         statusText = label
         val lpLabel = android.widget.LinearLayout.LayoutParams(
             android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
             android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { bottomMargin = (10 * d).toInt() }
+        ).apply {
+            bottomMargin = (12 * d).toInt()
+            marginStart = (12 * d).toInt()
+            marginEnd = (12 * d).toInt()
+        }
         wrap.addView(label, lpLabel)
+
+        // Glowing blush halo container behind pill
+        val pillContainer = android.widget.FrameLayout(context).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+        val halo = View(context).apply {
+            background = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.BL_TR,
+                intArrayOf(
+                    android.graphics.Color.parseColor("#66F48FB1"),
+                    android.graphics.Color.parseColor("#55FFD1E1"),
+                    android.graphics.Color.parseColor("#66F06292"),
+                ),
+            ).apply {
+                cornerRadius = 999f * d
+            }
+            alpha = 0.7f
+        }
+        haloView = halo
+        val haloLp = android.widget.FrameLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            (72 * d).toInt(),
+            android.view.Gravity.CENTER,
+        )
+        pillContainer.addView(halo, haloLp)
 
         // Exact Gemini-style glowing blush pill
         val pill = android.widget.LinearLayout(context).apply {
@@ -280,9 +375,10 @@ class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
                 ),
             ).apply {
                 cornerRadius = 999f * d
-                setStroke((1.5f * d).toInt(), android.graphics.Color.parseColor("#55F48FB1"))
+                setStroke((1.5f * d).toInt(), android.graphics.Color.parseColor("#88F48FB1"))
             }
         }
+        pillView = pill
 
         // Left + button (opens full Asuna app)
         val plusBtn = android.widget.TextView(context).apply {
@@ -295,24 +391,25 @@ class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
         }
         pill.addView(plusBtn)
 
-        // Center animated waveform bars
+        // Center animated waveform bars (alternating pink & espresso)
         val waveRow = android.widget.LinearLayout(context).apply {
             orientation = android.widget.LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER
-            layoutParams = android.widget.LinearLayout.LayoutParams(0, (36 * d).toInt(), 1f)
+            layoutParams = android.widget.LinearLayout.LayoutParams(0, (38 * d).toInt(), 1f)
         }
-        val bars = (0 until 11).map {
+        val bars = (0 until 11).map { idx ->
+            val barColor = if (idx % 2 == 1) "#E91E63" else "#2B211E"
             View(context).apply {
                 background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(android.graphics.Color.parseColor("#2B211E"))
+                    setColor(android.graphics.Color.parseColor(barColor))
                     cornerRadius = 999f * d
                 }
                 layoutParams = android.widget.LinearLayout.LayoutParams(
-                    (3 * d).toInt(),
+                    (3.2f * d).toInt(),
                     (12 * d).toInt(),
                 ).apply {
-                    marginStart = (3 * d).toInt()
-                    marginEnd = (3 * d).toInt()
+                    marginStart = (3.2f * d).toInt()
+                    marginEnd = (3.2f * d).toInt()
                 }
             }.also { waveRow.addView(it) }
         }
@@ -330,15 +427,26 @@ class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
                 shape = android.graphics.drawable.GradientDrawable.OVAL
                 setColor(android.graphics.Color.parseColor("#FFF8C4D4"))
             }
-            setOnClickListener { startOverlayListen() }
+            setOnClickListener {
+                stopSpeechPlayback()
+                startOverlayListen()
+            }
         }
+        micView = micBtn
         pill.addView(micBtn)
 
-        val pillLp = android.widget.LinearLayout.LayoutParams(
+        val pillLp = android.widget.FrameLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+            android.view.Gravity.CENTER,
+        )
+        pillContainer.addView(pill, pillLp)
+
+        val pcLp = android.widget.LinearLayout.LayoutParams(
             android.view.ViewGroup.LayoutParams.MATCH_PARENT,
             android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
         )
-        wrap.addView(pill, pillLp)
+        wrap.addView(pillContainer, pcLp)
 
         val wrapLp = android.widget.FrameLayout.LayoutParams(
             android.view.ViewGroup.LayoutParams.MATCH_PARENT,
@@ -351,20 +459,273 @@ class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
+        destroyed = false
         animHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        wrapView?.apply {
+            alpha = 0f
+            translationY = 120f
+            animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(260L)
+                .setInterpolator(android.view.animation.OvershootInterpolator(0.85f))
+                .start()
+        }
         animHandler?.post(animRunnable)
         startOverlayListen()
     }
 
     override fun onHide() {
-        animHandler?.removeCallbacks(animRunnable)
+        destroyed = true
+        animHandler?.removeCallbacksAndMessages(null)
+        stopSpeechPlayback()
         runCatching { recognizer?.destroy() }
         recognizer = null
         super.onHide()
     }
 
+    private fun setStatus(text: String, state: String) {
+        animHandler?.post {
+            if (!destroyed) {
+                statusText?.text = text
+                overlayState = state
+            }
+        }
+    }
+
+    private fun stopSpeechPlayback() {
+        runCatching {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+        }
+        mediaPlayer = null
+    }
+
+    private fun buildTrustAllSslSocketFactory(): javax.net.ssl.SSLSocketFactory? {
+        return runCatching {
+            val tm = object : javax.net.ssl.X509TrustManager {
+                override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>?, authType: String?) {}
+                override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>?, authType: String?) {}
+                override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+            }
+            val sc = javax.net.ssl.SSLContext.getInstance("TLS")
+            sc.init(null, arrayOf<javax.net.ssl.TrustManager>(tm), java.security.SecureRandom())
+            sc.socketFactory
+        }.getOrNull()
+    }
+
+    private fun trimForSpeech(raw: String): String {
+        val clean = raw
+            .replace(Regex("```[\\\\s\\\\S]*?```"), "")
+            .replace(Regex("\\\\[[^\\\\]]+\\\\]"), "")
+            .replace(Regex("[*_`#]+"), "")
+            .replace(Regex("\\\\s+"), " ")
+            .trim()
+        if (clean.length <= 260) return clean
+        val cut = clean.substring(0, 260)
+        val lastDot = cut.lastIndexOf('.')
+        return if (lastDot > 80) cut.substring(0, lastDot + 1) else cut.substringBeforeLast(' ', cut)
+    }
+
+    private fun speakReply(text: String) {
+        val spoken = trimForSpeech(text)
+        if (spoken.isEmpty()) {
+            setStatus(text, "idle")
+            return
+        }
+        setStatus(text, "speaking")
+        ioExecutor.execute {
+            val endpoints = listOf(
+                "https://ottsy.weilbyte.dev/api/generation",
+                "https://tiktok-tts.weilnet.workers.dev/api/generation",
+            )
+            var mp3Bytes: ByteArray? = null
+            for (ep in endpoints) {
+                try {
+                    val conn = java.net.URL(ep).openConnection() as javax.net.ssl.HttpsURLConnection
+                    buildTrustAllSslSocketFactory()?.let { conn.sslSocketFactory = it }
+                    conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+                    conn.requestMethod = "POST"
+                    conn.connectTimeout = 10000
+                    conn.readTimeout = 15000
+                    conn.setRequestProperty("Content-Type", "application/json")
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0")
+                    conn.doOutput = true
+                    val body = org.json.JSONObject()
+                        .put("text", spoken)
+                        .put("voice", "en_us_001")
+                        .toString()
+                    conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                    val respText = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val json = org.json.JSONObject(respText)
+                    val b64 = json.optString("data", "")
+                    if (b64.isNotEmpty() && b64 != "error") {
+                        mp3Bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                        break
+                    }
+                } catch (_: Throwable) {
+                    continue
+                }
+            }
+
+            if (mp3Bytes == null || destroyed) {
+                setStatus(text, "idle")
+                return@execute
+            }
+
+            val cacheFile = java.io.File(context.cacheDir, "asuna_overlay_tts.mp3")
+            runCatching { cacheFile.writeBytes(mp3Bytes) }.onFailure {
+                setStatus(text, "idle")
+                return@execute
+            }
+
+            animHandler?.post {
+                if (destroyed) return@post
+                stopSpeechPlayback()
+                runCatching {
+                    val mp = android.media.MediaPlayer()
+                    mp.setAudioAttributes(
+                        android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    )
+                    mp.setDataSource(cacheFile.absolutePath)
+                    mp.setOnCompletionListener {
+                        stopSpeechPlayback()
+                        if (!destroyed) overlayState = "idle"
+                    }
+                    mp.setOnErrorListener { _, _, _ ->
+                        stopSpeechPlayback()
+                        if (!destroyed) overlayState = "idle"
+                        true
+                    }
+                    mp.prepare()
+                    mediaPlayer = mp
+                    overlayState = "speaking"
+                    mp.start()
+                }.onFailure {
+                    overlayState = "idle"
+                }
+            }
+        }
+    }
+
+    private fun findConfigJson(): java.io.File? {
+        val roots = listOfNotNull(context.filesDir, context.noBackupFilesDir, context.dataDir)
+        for (root in roots) {
+            val direct = java.io.File(root, "config.json")
+            if (direct.exists()) return direct
+            val found = root.walkTopDown().maxDepth(3).firstOrNull { it.isFile && it.name == "config.json" }
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun askSavedLlm(userText: String) {
+        setStatus("Thinking...", "thinking")
+        ioExecutor.execute {
+            val cfgFile = findConfigJson()
+            if (cfgFile == null) {
+                speakReply("Open Asuna settings and add your API key so I can answer that.")
+                return@execute
+            }
+            val cfg = runCatching { org.json.JSONObject(cfgFile.readText(Charsets.UTF_8)) }.getOrNull()
+            val llm = cfg?.optJSONObject("llm")
+            val apiKey = llm?.optString("api_key", "")?.trim().orEmpty()
+            val rawBase = llm?.optString("base_url", "")?.trim()?.trimEnd('/').orEmpty()
+                .ifEmpty { "https://api.openai.com/v1" }
+            val provider = llm?.optString("provider", "")?.trim().orEmpty()
+            val isAnthropic = provider.equals("anthropic", ignoreCase = true) ||
+                rawBase.contains("anthropic.com", ignoreCase = true) ||
+                rawBase.endsWith("/messages")
+            val model = llm?.optString("model", "")?.trim().orEmpty()
+                .ifEmpty { if (isAnthropic) "claude-3-5-sonnet-latest" else "gpt-4o-mini" }
+
+            if (apiKey.isEmpty()) {
+                speakReply("Add your API key in Asuna settings first, then try again.")
+                return@execute
+            }
+
+            val endpoint = if (isAnthropic) {
+                if (rawBase.endsWith("/messages")) rawBase else "$rawBase/messages"
+            } else {
+                if (rawBase.endsWith("/chat/completions")) rawBase else "$rawBase/chat/completions"
+            }
+
+            val systemPrompt = "You are Asuna, a warm, natural voice companion running as a floating overlay on Android. Reply concisely in 1 or 2 short spoken sentences with no markdown, no emojis, and no brackets."
+
+            try {
+                val conn = java.net.URL(endpoint).openConnection() as java.net.HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 12000
+                conn.readTimeout = 25000
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.doOutput = true
+
+                val payload = if (isAnthropic) {
+                    conn.setRequestProperty("x-api-key", apiKey)
+                    conn.setRequestProperty("anthropic-version", "2023-06-01")
+                    org.json.JSONObject()
+                        .put("model", model)
+                        .put("max_tokens", 160)
+                        .put("system", systemPrompt)
+                        .put(
+                            "messages",
+                            org.json.JSONArray().put(
+                                org.json.JSONObject().put("role", "user").put("content", userText),
+                            ),
+                        )
+                } else {
+                    conn.setRequestProperty("Authorization", "Bearer $apiKey")
+                    org.json.JSONObject()
+                        .put("model", model)
+                        .put("max_tokens", 160)
+                        .put(
+                            "messages",
+                            org.json.JSONArray()
+                                .put(org.json.JSONObject().put("role", "system").put("content", systemPrompt))
+                                .put(org.json.JSONObject().put("role", "user").put("content", userText)),
+                        )
+                }
+
+                conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+                val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+                val respText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (conn.responseCode !in 200..299) {
+                    setStatus("LLM error (${conn.responseCode})", "idle")
+                    return@execute
+                }
+                val json = org.json.JSONObject(respText)
+                val reply = if (isAnthropic) {
+                    json.optJSONArray("content")?.optJSONObject(0)?.optString("text", "")?.trim().orEmpty()
+                } else {
+                    json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content", "")?.trim().orEmpty()
+                }
+                if (reply.isNotEmpty()) {
+                    speakReply(reply)
+                } else {
+                    setStatus("No reply received", "idle")
+                }
+            } catch (e: Throwable) {
+                setStatus("Couldn't reach AI: ${e.message ?: "error"}", "idle")
+            }
+        }
+    }
+
+    private fun toggleTorch(on: Boolean): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+            val id = cm.cameraIdList.firstOrNull { cid ->
+                cm.getCameraCharacteristics(cid).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return false
+            cm.setTorchMode(id, on)
+            true
+        }.getOrDefault(false)
+    }
+
     private fun handleOverlayCommand(raw: String) {
-        val lower = raw.lowercase()
+        val lower = raw.lowercase().trim()
         val am = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
         fun sendKey(code: Int) {
             am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
@@ -373,19 +734,33 @@ class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
         when {
             lower.contains("next") || lower.contains("skip") || lower.contains("change track") || lower.contains("change song") -> {
                 sendKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT)
-                statusText?.text = "Skipped track"
+                speakReply("Skipped.")
             }
             lower.contains("prev") || lower.contains("last song") || lower.contains("previous") -> {
                 sendKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-                statusText?.text = "Previous track"
+                speakReply("Previous track.")
             }
             lower.contains("pause") || lower.contains("stop music") -> {
                 sendKey(android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)
-                statusText?.text = "Paused"
+                speakReply("Paused.")
             }
             lower == "play" || lower.contains("resume") -> {
                 sendKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
-                statusText?.text = "Playing"
+                speakReply("Resuming.")
+            }
+            lower.contains("volume up") || lower.contains("louder") || lower.contains("turn up") -> {
+                am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_RAISE, android.media.AudioManager.FLAG_SHOW_UI)
+                speakReply("Volume up.")
+            }
+            lower.contains("volume down") || lower.contains("quieter") || lower.contains("turn down") -> {
+                am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_LOWER, android.media.AudioManager.FLAG_SHOW_UI)
+                speakReply("Volume down.")
+            }
+            lower.contains("flashlight on") || lower.contains("torch on") -> {
+                if (toggleTorch(true)) speakReply("Flashlight on.") else speakReply("Couldn't turn on the flashlight.")
+            }
+            lower.contains("flashlight off") || lower.contains("torch off") -> {
+                if (toggleTorch(false)) speakReply("Flashlight off.") else speakReply("Couldn't turn off the flashlight.")
             }
             lower.startsWith("play ") -> {
                 val q = raw.substring(5).trim()
@@ -394,31 +769,34 @@ class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 runCatching { context.startActivity(i) }
-                statusText?.text = "Playing $q"
+                speakReply("Playing $q.")
             }
             lower.startsWith("open ") -> {
                 val app = lower.removePrefix("open ").trim()
+                val pm = context.packageManager
                 val pkg = when (app) {
                     "youtube", "yt" -> "com.google.android.youtube"
                     "spotify" -> "com.spotify.music"
                     "chrome" -> "com.android.chrome"
                     "instagram", "ig" -> "com.instagram.android"
                     "whatsapp" -> "com.whatsapp"
+                    "telegram" -> "org.telegram.messenger"
+                    "discord" -> "com.discord"
                     "settings" -> "com.android.settings"
-                    else -> null
+                    else -> pm.getInstalledApplications(0)
+                        .firstOrNull { pm.getApplicationLabel(it).toString().contains(app, ignoreCase = true) }
+                        ?.packageName
                 }
-                val launch = pkg?.let { context.packageManager.getLaunchIntentForPackage(it) }
+                val launch = pkg?.let { pm.getLaunchIntentForPackage(it) }
                 if (launch != null) {
                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     context.startActivity(launch)
-                    statusText?.text = "Opened $app"
+                    speakReply("Opening $app.")
                 } else {
-                    statusText?.text = "Heard: $raw"
+                    speakReply("I couldn't find $app on your phone.")
                 }
             }
-            else -> {
-                statusText?.text = "Heard: $raw"
-            }
+            else -> askSavedLlm(raw)
         }
     }
 
@@ -441,24 +819,25 @@ class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
     }
 
     private fun startOverlayListen() {
-        statusText?.text = "Listening..."
+        setStatus("Listening...", "listening")
         val provider = findExternalRec() ?: run {
-            statusText?.text = "Tap + to open Asuna"
+            setStatus("Tap + to open Asuna", "idle")
             return
         }
         runCatching { recognizer?.destroy() }
         animHandler?.postDelayed({
+            if (destroyed) return@postDelayed
             recognizer = android.speech.SpeechRecognizer.createSpeechRecognizer(context, provider).apply {
                 setRecognitionListener(object : android.speech.RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) { statusText?.text = "Listening..." }
+                    override fun onReadyForSpeech(params: Bundle?) { setStatus("Listening...", "listening") }
                     override fun onBeginningOfSpeech() {}
                     override fun onRmsChanged(rmsdB: Float) {
-                        amp = ((rmsdB + 2f) / 10f).coerceIn(0.15f, 1.0f)
+                        targetAmp = ((rmsdB + 2f) / 10f).coerceIn(0.15f, 1.0f)
                     }
                     override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() { amp = 0.2f }
+                    override fun onEndOfSpeech() { targetAmp = 0.25f }
                     override fun onError(error: Int) {
-                        statusText?.text = "Tap pink button to retry"
+                        setStatus("Tap pink button to retry", "idle")
                     }
                     override fun onResults(results: Bundle?) {
                         val txt = results?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
@@ -467,7 +846,7 @@ class AsunaVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
                             // Stay right in the overlay (never force-open full app unless user taps +)
                             handleOverlayCommand(txt)
                         } else {
-                            statusText?.text = "Didn't catch that"
+                            setStatus("Didn't catch that", "idle")
                         }
                     }
                     override fun onPartialResults(partialResults: Bundle?) {
