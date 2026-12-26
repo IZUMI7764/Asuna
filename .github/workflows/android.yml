@@ -86,7 +86,10 @@ jobs:
           if [ -n "$DEBUG_KEYSTORE_B64" ]; then
             mkdir -p "$HOME/.android"
             echo "$DEBUG_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+            echo "ASUNA_DEBUG_KEYSTORE=$HOME/.android/debug.keystore" >> $GITHUB_ENV
+            echo "ANDROID_USER_HOME=$HOME/.android" >> $GITHUB_ENV
             echo "Restored persistent debug.keystore"
+            keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | head -n 5 || true
           fi
 
       - name: Build Android debug APK (arm64)
