@@ -712,6 +712,9 @@ pub(crate) fn format_android_context(data_dir: &Path) -> String {
          {root_line}\n\
          When the user explicitly asks you to perform a phone action, include hidden action tag(s) in your reply (they are automatically stripped from chat bubbles and voice):\n\
          - `[android:open_url=https://...]`\n\
+         - `[android:search=query]` (web search in browser)\n\
+         - `[android:youtube_search=query]` (search YouTube)\n\
+         - `[android:play_song=title artist]` (search YouTube Music)\n\
          - `[android:open_app=youtube]` (or any app package name)\n\
          - `[android:media=play_pause|next|prev|vol_up|vol_down|mute|home|back|recents]`\n\
          - `[android:device_info]`\n\
@@ -761,6 +764,36 @@ pub(crate) fn execute_android_actions_from_reply(
             "open_url" => {
                 let r = open_url_impl(data_dir, &arg);
                 (r.ok, if r.ok { format!("Opened {arg}") } else { r.stderr })
+            }
+            "search" | "web_search" | "google" => {
+                let encoded = percent_encoding::utf8_percent_encode(
+                    &arg,
+                    percent_encoding::NON_ALPHANUMERIC,
+                )
+                .to_string();
+                let url = format!("https://www.google.com/search?q={encoded}");
+                let r = open_url_impl(data_dir, &url);
+                (r.ok, if r.ok { format!("Searching: {arg}") } else { r.stderr })
+            }
+            "youtube_search" | "yt_search" => {
+                let encoded = percent_encoding::utf8_percent_encode(
+                    &arg,
+                    percent_encoding::NON_ALPHANUMERIC,
+                )
+                .to_string();
+                let url = format!("https://www.youtube.com/results?search_query={encoded}");
+                let r = open_url_impl(data_dir, &url);
+                (r.ok, if r.ok { format!("Searching YouTube: {arg}") } else { r.stderr })
+            }
+            "play_song" | "music_search" => {
+                let encoded = percent_encoding::utf8_percent_encode(
+                    &arg,
+                    percent_encoding::NON_ALPHANUMERIC,
+                )
+                .to_string();
+                let url = format!("https://music.youtube.com/search?q={encoded}");
+                let r = open_url_impl(data_dir, &url);
+                (r.ok, if r.ok { format!("Playing: {arg}") } else { r.stderr })
             }
             "open_app" => {
                 let r = open_app_impl(data_dir, &arg);
