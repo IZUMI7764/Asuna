@@ -90,6 +90,7 @@ fn is_dangerous_shell_command(cmd: &str) -> bool {
     let blocked = [
         "rm -rf /",
         "rm -rf /*",
+        "rm -rf /data",
         "mkfs",
         "wipe data",
         "fastboot",
@@ -97,9 +98,30 @@ fn is_dangerous_shell_command(cmd: &str) -> bool {
         "format /",
         "> /dev/block",
         "reboot bootloader",
+        "reboot recovery",
         "recovery --wipe_data",
+        "pm clear",
+        "pm disable",
+        "chmod -r 777",
+        "chown -r",
+        "mount -o rw",
+        "insmod",
+        "setprop persist.",
     ];
     blocked.iter().any(|b| lower.contains(b))
+}
+
+#[allow(dead_code)]
+fn is_blocked_privacy_package(pkg: &str) -> bool {
+    let lower = pkg.trim().to_ascii_lowercase();
+    let fragments = [
+        "bank", "upi", "paytm", "phonepe", "gpay", "tez", "bhim", "paypal",
+        "stripe", "revolut", "robinhood", "coinbase", "binance", "zerodha",
+        "groww", "cred", "bitwarden", "1password", "keepass", "lastpass",
+        "dashlane", "authenticator", "authy", "duo", "yubico",
+        "com.android.settings.password",
+    ];
+    fragments.iter().any(|f| lower.contains(f))
 }
 
 #[cfg(target_os = "android")]
@@ -326,6 +348,10 @@ fn sanitize_single_quoted(s: &str) -> String {
     s.replace('\'', "'\\''")
 }
 
+pub(crate) fn open_url_pub(data_dir: &Path, url: &str) -> ShellResult {
+    open_url_impl(data_dir, url)
+}
+
 fn open_url_impl(data_dir: &Path, url: &str) -> ShellResult {
     let trimmed = url.trim();
     if trimmed.is_empty() {
@@ -400,9 +426,9 @@ fn open_app_impl(data_dir: &Path, target: &str) -> ShellResult {
 
 fn media_action_keycode(action: &str) -> Option<i32> {
     match action.trim().to_ascii_lowercase().as_str() {
-        "play_pause" | "playpause" | "toggle" | "play" | "pause" => Some(85),
-        "next" | "skip" => Some(87),
-        "prev" | "previous" => Some(88),
+        "play_pause" | "playpause" | "toggle" | "play" | "pause" | "resume" => Some(85),
+        "next" | "skip" | "next_track" | "next_song" | "change_track" | "change_song" | "skip_song" => Some(87),
+        "prev" | "previous" | "previous_track" | "prev_song" | "last_song" | "last_track" => Some(88),
         "stop" => Some(86),
         "vol_up" | "volume_up" | "louder" => Some(24),
         "vol_down" | "volume_down" | "quieter" => Some(25),

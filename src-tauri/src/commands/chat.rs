@@ -406,6 +406,23 @@ pub(crate) fn clean_text_for_memory(text: &str) -> String {
     clean_text(text)
 }
 
+#[cfg(target_os = "android")]
+fn spawn_android_song_tag_player(data_dir: &std::path::Path, text: &str) {
+    if let Ok(re) = regex::Regex::new(r"(?i)\[play_song:\s*([^\]]+)\]") {
+        if let Some(caps) = re.captures(text) {
+            if let Some(q) = caps.get(1).map(|m| m.as_str().trim()).filter(|s| !s.is_empty()) {
+                let encoded = percent_encoding::utf8_percent_encode(
+                    q,
+                    percent_encoding::NON_ALPHANUMERIC,
+                )
+                .to_string();
+                let url = format!("https://music.youtube.com/search?q={encoded}");
+                let _ = crate::commands::android_control::open_url_pub(data_dir, &url);
+            }
+        }
+    }
+}
+
 fn clean_text(text: &str) -> String {
     expression_clean_re().replace_all(text, "").to_string()
 }
@@ -1078,49 +1095,78 @@ async fn run_mobile_llm_chat_stream(
     } else {
         llm.base_url.trim().trim_end_matches('/')
     };
-    let endpoint = if raw_base_url.ends_with("/chat/completions") {
+    let is_anthropic = llm.provider.eq_ignore_ascii_case("anthropic")
+        || raw_base_url.contains("anthropic.com")
+        || raw_base_url.ends_with("/messages");
+
+    let endpoint = if is_anthropic {
+        if raw_base_url.ends_with("/messages") {
+            raw_base_url.to_string()
+        } else {
+            format!("{raw_base_url}/messages")
+        }
+    } else if raw_base_url.ends_with("/chat/completions") {
         raw_base_url.to_string()
     } else {
         format!("{raw_base_url}/chat/completions")
     };
     let model = if llm.model.trim().is_empty() {
-        "gpt-4o-mini"
+        if is_anthropic { "claude-3-5-sonnet-latest" } else { "gpt-4o-mini" }
     } else {
         llm.model.trim()
     };
 
-    let mut api_messages = vec![serde_json::json!({
-        "role": "system",
-        "content": persona_context,
-    })];
+    let mut conv_messages: Vec<serde_json::Value> = Vec::new();
     for msg in &history {
         if msg.role == "user" || msg.role == "assistant" {
             let text = msg.content_str().trim().to_string();
             if !text.is_empty() {
-                api_messages.push(serde_json::json!({
+                conv_messages.push(serde_json::json!({
                     "role": msg.role,
                     "content": text,
                 }));
             }
         }
     }
-    api_messages.push(serde_json::json!({
+    conv_messages.push(serde_json::json!({
         "role": "user",
         "content": user_message,
     }));
 
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
+        .timeout(Duration::from_secs(90))
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
-    let req = client
-        .post(&endpoint)
-        .bearer_auth(api_key)
-        .json(&serde_json::json!({
-            "model": model,
-            "messages": api_messages,
-        }))
-        .send();
+
+    let req = if is_anthropic {
+        client
+            .post(&endpoint)
+            .header("x-api-key", api_key)
+            .header("anthropic-version", "2023-06-01")
+            .json(&serde_json::json!({
+                "model": model,
+                "max_tokens": 1024,
+                "stream": true,
+                "system": persona_context,
+                "messages": conv_messages,
+            }))
+            .send()
+    } else {
+        let mut api_messages = vec![serde_json::json!({
+            "role": "system",
+            "content": persona_context,
+        })];
+        api_messages.extend(conv_messages);
+        client
+            .post(&endpoint)
+            .bearer_auth(api_key)
+            .json(&serde_json::json!({
+                "model": model,
+                "stream": true,
+                "messages": api_messages,
+            }))
+            .send()
+    };
 
     let response = tokio::select! {
         _ = cancel.cancelled() => {
@@ -1135,50 +1181,142 @@ async fn run_mobile_llm_chat_stream(
         return Err(format!("LLM API error ({status}): {body}"));
     }
 
-    let payload: serde_json::Value = response
-        .json()
-        .await
-        .map_err(|e| format!("Invalid LLM response JSON: {e}"))?;
-    let raw_reply = payload["choices"][0]["message"]["content"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
+    // Real SSE streaming (falls back to JSON if provider ignored stream: true)
+    use futures_util::StreamExt;
+    let mut raw_reply = String::new();
+    let mut splitter = meuxe_core::memory::TrailerSplitter::new();
+    let mut visible_accum = String::new();
+    let mut current_expression = "neutral".to_string();
+    let mut sentence_index: u32 = 0;
+    let mut sentence_buffer = String::new();
+    let mut sse_buf = String::new();
+    let mut saw_sse = false;
+
+    let mut byte_stream = response.bytes_stream();
+    while let Some(chunk_res) = tokio::select! {
+        _ = cancel.cancelled() => {
+            let _ = app.emit("chat:cancelled", serde_json::json!({ "request_id": request_id }));
+            return Ok(());
+        },
+        next = byte_stream.next() => next,
+    } {
+        let chunk = chunk_res.map_err(|e| format!("Stream read error: {e}"))?;
+        let text = String::from_utf8_lossy(&chunk);
+        sse_buf.push_str(&text);
+
+        while let Some(nl) = sse_buf.find('\n') {
+            let line = sse_buf[..nl].trim().to_string();
+            sse_buf.drain(..=nl);
+            if !line.starts_with("data:") {
+                continue;
+            }
+            saw_sse = true;
+            let data = line[5..].trim();
+            if data.is_empty() || data == "[DONE]" {
+                continue;
+            }
+            if let Ok(obj) = serde_json::from_str::<serde_json::Value>(data) {
+                let delta = if is_anthropic {
+                    obj["delta"]["text"].as_str().unwrap_or("")
+                } else {
+                    obj["choices"][0]["delta"]["content"].as_str().unwrap_or("")
+                };
+                if !delta.is_empty() {
+                    raw_reply.push_str(delta);
+                    let visible_part = splitter.feed(delta);
+                    if !visible_part.is_empty() {
+                        visible_accum.push_str(&visible_part);
+                        let clean_part = crate::commands::android_control::strip_android_tags(&visible_part);
+                        let clean_display = clean_text(&clean_part);
+                        if !clean_display.is_empty() {
+                            let _ = app.emit(
+                                "chat:text-chunk",
+                                serde_json::json!({
+                                    "request_id": request_id,
+                                    "text": clean_display,
+                                }),
+                            );
+                        }
+                        sentence_buffer.push_str(&clean_part);
+                        drain_buffer_sentences(
+                            &app,
+                            &state,
+                            &model_id,
+                            &mut current_expression,
+                            &tts_config,
+                            &request_id,
+                            &cancel,
+                            &mut sentence_index,
+                            &mut sentence_buffer,
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback if server returned a non-SSE JSON body
+    if !saw_sse && !sse_buf.trim().is_empty() {
+        if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&sse_buf) {
+            let full = if is_anthropic {
+                payload["content"][0]["text"].as_str().unwrap_or("").to_string()
+            } else {
+                payload["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string()
+            };
+            if !full.is_empty() {
+                raw_reply = full;
+                let part = splitter.feed(&raw_reply);
+                visible_accum.push_str(&part);
+                let clean_part = crate::commands::android_control::strip_android_tags(&part);
+                let clean_display = clean_text(&clean_part);
+                if !clean_display.is_empty() {
+                    let _ = app.emit(
+                        "chat:text-chunk",
+                        serde_json::json!({
+                            "request_id": request_id,
+                            "text": clean_display,
+                        }),
+                    );
+                }
+                sentence_buffer.push_str(&clean_part);
+            }
+        }
+    }
 
     if raw_reply.trim().is_empty() {
         return Err("LLM returned an empty response. Check your model name and API key.".to_string());
     }
 
-    // Execute any Android phone control tags before stripping them from display text.
+    // Execute Android phone control tags & [play_song:] on Android.
     crate::commands::android_control::execute_android_actions_from_reply(
         &app,
         &state.data_dir,
         &request_id,
         &raw_reply,
     );
+    #[cfg(target_os = "android")]
+    spawn_android_song_tag_player(&state.data_dir, &raw_reply);
 
-    let mut splitter = meuxe_core::memory::TrailerSplitter::new();
-    let mut visible_raw = splitter.feed(&raw_reply);
-    let (tail, _trailer) = splitter.finish();
-    visible_raw.push_str(&tail);
-
-    let visible_without_android = crate::commands::android_control::strip_android_tags(&visible_raw);
-
-    // Emit the exact event names `src/hooks/useChat.ts` listens for.
-    let display_text = clean_text(&visible_without_android);
-    if !display_text.is_empty() {
-        let _ = app.emit(
-            "chat:text-chunk",
-            serde_json::json!({
-                "request_id": request_id,
-                "text": display_text,
-            }),
-        );
+    let (tail, trailer) = splitter.finish();
+    if !tail.is_empty() {
+        visible_accum.push_str(&tail);
+        let clean_tail = crate::commands::android_control::strip_android_tags(&tail);
+        sentence_buffer.push_str(&clean_tail);
     }
 
-    // Emit sentence events (triggers Live2D expression changes, subtitle bar, and TTS).
-    let mut current_expression = "neutral".to_string();
-    let mut sentence_index: u32 = 0;
-    let mut sentence_buffer = visible_without_android.clone();
+    // Apply memory / mood / closeness trailer (fixes BUG-03!)
+    let mut state_update = serde_json::json!({});
+    let notes = trailer
+        .as_deref()
+        .and_then(meuxe_core::memory::parse_turn_notes);
+    if let Ok(snapshot) = state
+        .memory
+        .apply_turn(&character_id, &user_id, &user_message, notes)
+    {
+        state_update = serde_json::to_value(snapshot).unwrap_or_else(|_| serde_json::json!({}));
+    }
+
     drain_buffer_sentences(
         &app,
         &state,
@@ -1192,6 +1330,7 @@ async fn run_mobile_llm_chat_stream(
         true,
     );
 
+    let visible_without_android = crate::commands::android_control::strip_android_tags(&visible_accum);
     extract_and_save_custom_motions(&app, &state.data_dir, &raw_reply);
     let clean_reply = clean_text_for_memory(&visible_without_android);
     let _ = state
@@ -1205,7 +1344,7 @@ async fn run_mobile_llm_chat_stream(
         "chat:done",
         ChatDoneEvent {
             request_id,
-            state_update: serde_json::json!({}),
+            state_update,
         },
     );
     Ok(())
