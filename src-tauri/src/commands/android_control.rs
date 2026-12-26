@@ -418,10 +418,48 @@ fn open_app_impl(data_dir: &Path, target: &str) -> ShellResult {
     let cfg = load_config(data_dir);
     let use_root = cfg.root_enabled && cfg.root_granted;
     let q = sanitize_single_quoted(&pkg);
-    run_cmd(
-        &format!("monkey -p '{q}' -c android.intent.category.LAUNCHER 1"),
+    // Prefer `am start` over `monkey` (non-root `monkey` fails with "Unable to connect to window manager")
+    let am_res = run_cmd(
+        &format!("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p '{q}'"),
         use_root,
-    )
+    );
+    if am_res.ok {
+        return am_res;
+    }
+    let deep_link = match pkg.as_str() {
+        "com.google.android.youtube" => Some("https://www.youtube.com"),
+        "com.spotify.music" => Some("spotify://"),
+        "com.instagram.android" => Some("https://www.instagram.com"),
+        "com.whatsapp" => Some("whatsapp://"),
+        _ => None,
+    };
+    if let Some(url) = deep_link {
+        let uq = sanitize_single_quoted(url);
+        let url_res = run_cmd(&format!("am start -a android.intent.action.VIEW -d '{uq}'"), use_root);
+        if url_res.ok {
+            return url_res;
+        }
+    }
+    if use_root {
+        let monkey_res = run_cmd(
+            &format!("monkey -p '{q}' -c android.intent.category.LAUNCHER 1"),
+            true,
+        );
+        if monkey_res.ok {
+            return monkey_res;
+        }
+    }
+    ShellResult {
+        ok: false,
+        exit_code: am_res.exit_code,
+        stdout: String::new(),
+        stderr: if use_root {
+            am_res.stderr
+        } else {
+            format!("Could not launch {pkg} without root. Enable Root Power Mode in Settings → Phone.")
+        },
+        used_root: use_root,
+    }
 }
 
 fn media_action_keycode(action: &str) -> Option<i32> {
