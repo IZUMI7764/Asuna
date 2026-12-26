@@ -1,3 +1,6 @@
+import { isMobilePlatform } from "./platform";
+import { hasNativeAndroidBridge, speakNativeTts, stopNativeTts } from "./androidVoice";
+
 export interface SystemVoice {
   id: string;
   name: string;
@@ -34,6 +37,9 @@ function waitForVoices(synth: SpeechSynthesisLike): Promise<SpeechSynthesisVoice
 }
 
 export async function listSystemVoices(): Promise<SystemVoice[]> {
+  if (isMobilePlatform() && hasNativeAndroidBridge()) {
+    return [{ id: "android_default", name: "Android System Voice" }];
+  }
   const synth = synthesis();
   if (!synth) return [];
   const voices = await waitForVoices(synth);
@@ -44,10 +50,17 @@ export async function listSystemVoices(): Promise<SystemVoice[]> {
 }
 
 export function cancelSystemSpeech(): void {
+  if (isMobilePlatform() && hasNativeAndroidBridge()) {
+    stopNativeTts();
+    return;
+  }
   synthesis()?.cancel();
 }
 
 export function speak(text: string, voiceURI?: string): Promise<void> {
+  if (isMobilePlatform() && hasNativeAndroidBridge()) {
+    return speakNativeTts(text, 1.04, 1.06);
+  }
   const synth = synthesis();
   if (!synth) {
     return Promise.reject(new Error("This computer has no system voices available."));

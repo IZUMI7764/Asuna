@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Patch generated Tauri Android project (`src-tauri/gen/android`) with:
-- Full companion permissions + usesCleartextTraffic
-- MainActivity WebView autoplay TTS fix & mic/camera onPermissionRequest
-- Native Android system services so Asuna appears in:
-    * Default Digital Assistant menu (VoiceInteractionService)
-    * Accessibility menu (AccessibilityService)
-    * Notification Access menu (NotificationListenerService)
+- Full companion permissions + usesCleartextTraffic + allowBackup=false
+- `window.AsunaNative` (@JavascriptInterface) for real Android SpeechRecognizer,
+  TextToSpeech, runtime permission requests, and special-access status checks
+- Preserves Tauri's `RustWebChromeClient` completely (fixes file chooser / console!)
+- Registers Asuna in Default Assistant, Accessibility, and Notification Access menus
 """
 from pathlib import Path
 
@@ -27,9 +26,32 @@ PERMISSIONS = [
     "android.permission.RECEIVE_BOOT_COMPLETED",
     "android.permission.WAKE_LOCK",
     "android.permission.SYSTEM_ALERT_WINDOW",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+    "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
     "android.permission.WRITE_SETTINGS",
     "android.permission.ACCESS_NOTIFICATION_POLICY",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "com.android.alarm.permission.SET_ALARM",
+    "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
 ]
+
+QUERIES_XML = """    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+"""
 
 SERVICE_XML = """        <!-- Default Digital Assistant (VoiceInteractionService) -->
         <service
@@ -105,6 +127,7 @@ ACCESSIBILITY_XML = """<?xml version="1.0" encoding="utf-8"?>
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
     android:canTakeScreenshot="true"
+    android:description="Hands-free screen control and UI verification for Asuna"
     android:notificationTimeout="100" />
 """
 
@@ -180,25 +203,222 @@ class AsunaNotificationService : NotificationListenerService() {
 }
 """
 
+ASUNA_NATIVE_BRIDGE_KT = """package com.meuxe.app
+
+import android.Manifest
+import android.app.Activity
+import android.app.NotificationManager
+import android.app.role.RoleManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import org.json.JSONObject
+import java.util.Locale
+import java.util.UUID
+
+class AsunaNativeBridge(
+    private val activity: Activity,
+    private val webView: WebView,
+) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var recognizer: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+
+    init {
+        mainHandler.post { initTts("com.google.android.tts") }
+    }
+
+    private fun initTts(engine: String?) {
+        val listener = TextToSpeech.OnInitListener { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                tts?.language = Locale.US
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) { emitJs("window.__asunaOnTtsDone && window.__asunaOnTtsDone();") }
+                    @Deprecated("Deprecated")
+                    override fun onError(utteranceId: String?) { emitJs("window.__asunaOnTtsDone && window.__asunaOnTtsDone();") }
+                })
+                ttsReady = true
+            } else if (engine != null) {
+                initTts(null)
+            }
+        }
+        tts = if (engine != null) TextToSpeech(activity.applicationContext, listener, engine)
+        else TextToSpeech(activity.applicationContext, listener)
+    }
+
+    private fun emitJs(script: String) {
+        mainHandler.post { webView.evaluateJavascript(script, null) }
+    }
+
+    private fun jsQuote(value: String): String = JSONObject.quote(value)
+
+    private fun findExternalRecognitionService(): ComponentName? {
+        val intent = Intent("android.speech.RecognitionService")
+        val services = activity.packageManager.queryIntentServices(intent, PackageManager.GET_META_DATA)
+        val pick = services.firstOrNull {
+            it.serviceInfo.packageName != activity.packageName &&
+                it.serviceInfo.packageName.contains("google", ignoreCase = true)
+        } ?: services.firstOrNull { it.serviceInfo.packageName != activity.packageName }
+        return pick?.serviceInfo?.let { ComponentName(it.packageName, it.name) }
+    }
+
+    @JavascriptInterface
+    fun requestMicPermission() {
+        mainHandler.post {
+            ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.RECORD_AUDIO), 1001)
+        }
+    }
+
+    @JavascriptInterface
+    fun startStt(lang: String) {
+        mainHandler.post {
+            val hasMic = ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!hasMic) {
+                ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.RECORD_AUDIO), 1001)
+                emitJs("window.__asunaOnSttError && window.__asunaOnSttError(${jsQuote("Allow Microphone permission, then tap mic again.")});")
+                return@post
+            }
+            val provider = findExternalRecognitionService()
+            if (provider == null) {
+                emitJs("window.__asunaOnSttError && window.__asunaOnSttError(${jsQuote("No external speech engine installed (install Google Speech Services).")});")
+                return@post
+            }
+            runCatching { recognizer?.destroy() }
+            recognizer = SpeechRecognizer.createSpeechRecognizer(activity.applicationContext, provider).apply {
+                setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onError(error: Int) {
+                        val msg = when (error) {
+                            SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that — try again"
+                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected"
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission needed"
+                            else -> "Speech error ($error)"
+                        }
+                        runCatching { recognizer?.destroy() }
+                        recognizer = null
+                        emitJs("window.__asunaOnSttError && window.__asunaOnSttError(${jsQuote(msg)});")
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+                        emitJs("window.__asunaOnSttFinal && window.__asunaOnSttFinal(${jsQuote(text)});")
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
+                        if (text.isNotEmpty()) emitJs("window.__asunaOnSttPartial && window.__asunaOnSttPartial(${jsQuote(text)});")
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+            }
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (lang.isNotBlank()) lang else "en-US")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+            }
+            recognizer?.startListening(intent)
+        }
+    }
+
+    @JavascriptInterface
+    fun stopStt() {
+        mainHandler.post {
+            runCatching { recognizer?.cancel() }
+        }
+    }
+
+    @JavascriptInterface
+    fun ttsSpeak(text: String, rate: Double, pitch: Double) {
+        mainHandler.post {
+            if (!ttsReady || tts == null) {
+                emitJs("window.__asunaOnTtsDone && window.__asunaOnTtsDone();")
+                return@post
+            }
+            tts?.setSpeechRate(rate.toFloat().coerceIn(0.6f, 1.6f))
+            tts?.setPitch(pitch.toFloat().coerceIn(0.6f, 1.6f))
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
+        }
+    }
+
+    @JavascriptInterface
+    fun ttsStop() {
+        mainHandler.post { runCatching { tts?.stop() } }
+    }
+
+    @JavascriptInterface
+    fun getPermissionsJson(): String {
+        val nm = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val pm = activity.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val rm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) activity.getSystemService(RoleManager::class.java) else null
+        val notifListeners = Settings.Secure.getString(activity.contentResolver, "enabled_notification_listeners").orEmpty()
+        val a11yServices = Settings.Secure.getString(activity.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+        val obj = JSONObject().apply {
+            put("mic", ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+            put("camera", ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+            put("notifications", if (Build.VERSION.SDK_INT >= 33) ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED else true)
+            put("contacts", ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED)
+            put("calendar", ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED)
+            put("callPhone", ContextCompat.checkSelfPermission(activity, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED)
+            put("overlay", Settings.canDrawOverlays(activity))
+            put("accessibility", a11yServices.contains(activity.packageName))
+            put("notifListener", notifListeners.contains(activity.packageName))
+            put("defaultAssistant", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) rm?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true else false)
+            put("dnd", nm.isNotificationPolicyAccessGranted)
+            put("writeSettings", Settings.System.canWrite(activity))
+            put("batteryUnrestricted", pm.isIgnoringBatteryOptimizations(activity.packageName))
+        }
+        return obj.toString()
+    }
+
+    @JavascriptInterface
+    fun openPermSettings(kind: String) {
+        mainHandler.post {
+            val intent = when (kind) {
+                "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                "notifications" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                "overlay" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${activity.packageName}"))
+                "write_settings" -> Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${activity.packageName}"))
+                "dnd" -> Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                "battery" -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                "assistant" -> Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+                else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${activity.packageName}"))
+            }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { activity.startActivity(intent) }
+        }
+    }
+}
+"""
+
+# Preserves Tauri's RustWebChromeClient 100% intact (fixes MIC-3!)
 MAIN_ACTIVITY_OVERRIDE = """
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         webView.settings.mediaPlaybackRequiresUserGesture = false
-        val baseClient = webView.webChromeClient
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onPermissionRequest(request: PermissionRequest) {
-                runOnUiThread {
-                    val allowed = request.resources.filter {
-                        it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
-                        it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
-                    }.toTypedArray()
-                    if (allowed.isNotEmpty()) request.grant(allowed) else request.deny()
-                }
-            }
-            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                baseClient?.onProgressChanged(view, newProgress)
-            }
-        }
+        webView.addJavascriptInterface(AsunaNativeBridge(this, webView), "AsunaNative")
     }
 """
 
@@ -212,8 +432,14 @@ def patch_manifest() -> None:
     )
     if perm_lines:
         txt = txt.replace("</manifest>", perm_lines + "\n</manifest>")
+    if "android.speech.RecognitionService" not in txt:
+        txt = txt.replace("</manifest>", QUERIES_XML + "\n</manifest>")
     if "android:usesCleartextTraffic" not in txt:
         txt = txt.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
+    if 'android:allowBackup="true"' in txt:
+        txt = txt.replace('android:allowBackup="true"', 'android:allowBackup="false"')
+    elif "android:allowBackup=" not in txt:
+        txt = txt.replace("<application", '<application android:allowBackup="false"', 1)
     if "AsunaVoiceInteractionService" not in txt:
         txt = txt.replace("</application>", SERVICE_XML + "    </application>")
     MANIFEST.write_text(txt, encoding="utf-8")
@@ -226,7 +452,8 @@ def write_xml_and_services() -> None:
     (RES_XML / "accessibility_config.xml").write_text(ACCESSIBILITY_XML, encoding="utf-8")
     JAVA_ROOT.mkdir(parents=True, exist_ok=True)
     (JAVA_ROOT / "AsunaServices.kt").write_text(ASUNA_SERVICES_KT, encoding="utf-8")
-    print("Wrote res/xml configs and AsunaServices.kt")
+    (JAVA_ROOT / "AsunaNativeBridge.kt").write_text(ASUNA_NATIVE_BRIDGE_KT, encoding="utf-8")
+    print("Wrote res/xml configs, AsunaServices.kt, and AsunaNativeBridge.kt")
 
 
 def patch_main_activity() -> None:
@@ -236,14 +463,10 @@ def patch_main_activity() -> None:
         return
     p = matches[0]
     txt = p.read_text(encoding="utf-8")
-    if "mediaPlaybackRequiresUserGesture" in txt:
+    if "AsunaNativeBridge" in txt:
         print("MainActivity.kt already patched")
         return
-    imports = (
-        "import android.webkit.PermissionRequest\n"
-        "import android.webkit.WebChromeClient\n"
-        "import android.webkit.WebView\n"
-    )
+    imports = "import android.webkit.WebView\n"
     idx = txt.find("import ")
     if idx != -1:
         txt = txt[:idx] + imports + txt[idx:]

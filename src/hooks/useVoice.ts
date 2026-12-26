@@ -2,6 +2,14 @@ import { useState, useCallback, useRef, useEffect } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { transcribeVoiceLocal } from "../api/tauri";
 import { downloadWhisperModel, whisperModelStatus, type WhisperModelStatus } from "../api/whisper";
+import { isMobilePlatform } from "../lib/platform";
+import {
+  getNativePermissions,
+  hasNativeAndroidBridge,
+  requestNativeMicPermission,
+  startNativeStt,
+  stopNativeStt,
+} from "../lib/androidVoice";
 
 const SAMPLE_RATE = 16000;
 
@@ -128,6 +136,11 @@ export function useVoice() {
   }, []);
 
   const stopListening = useCallback(() => {
+    if (isMobilePlatform() && hasNativeAndroidBridge()) {
+      stopNativeStt();
+      setListening(false);
+      return;
+    }
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       mediaRecorderRef.current.stop();
       return;
@@ -165,6 +178,46 @@ export function useVoice() {
     async (onResult: (text: string) => void) => {
       if (listening) return;
       setError(null);
+
+      // Native Android SpeechRecognizer path (fixes MIC-1, MIC-2, MIC-4!)
+      if (isMobilePlatform() && hasNativeAndroidBridge()) {
+        const perms = getNativePermissions();
+        if (perms && !perms.mic) {
+          requestNativeMicPermission();
+          setError("Allow Microphone permission, then tap the mic again.");
+          return;
+        }
+        onResultRef.current = onResult;
+        setListening(true);
+        const started = startNativeStt(
+          {
+            onPartial: () => {},
+            onFinal: (text) => {
+              setListening(false);
+              if (text.trim()) {
+                onResultRef.current?.(text.trim());
+              } else {
+                setError("No speech detected. Try again.");
+              }
+            },
+            onError: (msg) => {
+              setListening(false);
+              setError(msg || "Didn't catch that. Try again.");
+            },
+          },
+          "en-US",
+        );
+        if (!started) {
+          setListening(false);
+          setError("Android speech recognizer unavailable.");
+        }
+        return;
+      }
+
+      if (isMobilePlatform()) {
+        setError("Install latest Android build with native mic bridge.");
+        return;
+      }
 
       try {
         const status = await whisperModelStatus();
@@ -357,6 +410,7 @@ export function useVoice() {
   }, []);
 
   useEffect(() => {
+    if (isMobilePlatform()) return;
     let cancelled = false;
     whisperModelStatus()
       .then((status) => {
